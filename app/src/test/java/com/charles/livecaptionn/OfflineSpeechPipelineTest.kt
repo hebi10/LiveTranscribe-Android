@@ -1,6 +1,7 @@
 package com.charles.livecaptionn
 
 import com.charles.livecaptionn.speech.*
+import com.charles.livecaptionn.service.CaptionTranslationQueue
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
@@ -50,6 +51,58 @@ class OfflineSpeechPipelineTest {
         assertEquals(listOf("今日は晴れです。", "散歩に行きます。"), results.map { it.text })
         assertEquals(1, results.map { it.audioWindowId }.distinct().size)
         assertTrue(results.all { it.isFinal })
+    }
+
+    @Test fun stablePreviewReachesTranslationWithoutASecondIdleDelay() = runTest {
+        val backend = FakeBackend().apply {
+            resultTexts = listOf("今日は晴れです。", "今日は晴れです。散歩に", "今日は晴れです。散歩に行きます。")
+        }
+        val translationInputs = mutableListOf<String>()
+        val translationQueue = CaptionTranslationQueue<SpeechResult>(backgroundScope) {
+            translationInputs += it.text
+        }
+        val pipeline = OfflineSpeechPipeline(
+            OfflineSttSession(backend, FakeGate()),
+            onResult = { translationQueue.submitFinal(it) },
+            workerContext = StandardTestDispatcher(testScheduler),
+            nowMs = { testScheduler.currentTime },
+        )
+        try {
+            advanceTimeBy(2_000)
+            pipeline.feed(pcm(32_000))
+            runCurrent()
+            assertTrue(translationInputs.isEmpty())
+            advanceTimeBy(2_000)
+            pipeline.feed(pcm(32_000))
+            runCurrent()
+            assertEquals(listOf("今日は晴れです。"), translationInputs)
+        } finally {
+            pipeline.finish()
+            translationQueue.finish()
+        }
+        assertEquals(listOf("今日は晴れです。", "散歩に行きます。"), translationInputs)
+    }
+
+    @Test fun silenceCloseToTheFinalBoundaryDoesNotStartACompetingPreview() = runTest {
+        val backend = FakeBackend()
+        val results = mutableListOf<SpeechResult>()
+        val pipeline = OfflineSpeechPipeline(
+            OfflineSttSession(backend, FakeGate()), results::add,
+            workerContext = StandardTestDispatcher(testScheduler),
+            nowMs = { testScheduler.currentTime },
+        )
+        try {
+            pipeline.feed(pcm(19_200))
+            pipeline.feed(pcm(12_800, amplitude = 0))
+            advanceTimeBy(301)
+            runCurrent()
+            assertEquals(0, backend.decoded)
+            pipeline.feed(pcm(3_200, amplitude = 0))
+            runCurrent()
+            assertEquals(listOf("日本語1"), results.map { it.text })
+        } finally {
+            pipeline.finish()
+        }
     }
 
     @Test fun autoDetectionUsesOnlyTheExactSegmentsThatSurviveTheBoundedQueue() = runTest {

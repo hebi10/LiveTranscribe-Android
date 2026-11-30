@@ -7,6 +7,8 @@ internal class StableSentenceCommitter {
     private var previousKey = ""
     private var previousText = ""
     private var committedKey = ""
+    private var committedSentenceCount = 0
+    private var alignedContinuationKey = ""
     private var closed = false
 
     fun accept(id: Long, hypothesis: String, isFinal: Boolean): SentenceCommitResult {
@@ -16,6 +18,8 @@ internal class StableSentenceCommitter {
             previousKey = ""
             previousText = ""
             committedKey = ""
+            committedSentenceCount = 0
+            alignedContinuationKey = ""
             closed = false
         }
         val text = hypothesis.trim()
@@ -24,10 +28,12 @@ internal class StableSentenceCommitter {
             else keyed.ends[committedKey.length - 1]
         if (!keyed.value.startsWith(committedKey) ||
             (committedKey.isNotEmpty() && extendsCommittedWord(text, committedEnd))) {
+            val result = if (isFinal) reconcileFinalContinuation(text, keyed.value)
+                else SentenceCommitResult(emptyList())
             previousKey = keyed.value
             previousText = text
             closed = isFinal
-            return SentenceCommitResult(emptyList(), revisionConflict = isFinal)
+            return result
         }
         var start = if (committedKey.isEmpty()) 0 else keyed.ends[committedKey.length - 1]
         if (committedKey.isNotEmpty()) {
@@ -49,8 +55,38 @@ internal class StableSentenceCommitter {
         }
         previousKey = keyed.value
         previousText = text
+        committedSentenceCount += output.size
+        val continuation = key(text.substring(start)).value
+        // A shorter preview can temporarily lose a confirmed alignment signal.
+        // Once another sentence is committed, the old anchor no longer applies.
+        if (continuation.length >= MIN_CONTINUATION_ANCHOR_LENGTH || output.isNotEmpty()) {
+            alignedContinuationKey = continuation
+        }
         closed = isFinal
         return SentenceCommitResult(output)
+    }
+
+    private fun reconcileFinalContinuation(text: String, finalKey: String): SentenceCommitResult {
+        val anchor = alignedContinuationKey.takeIf {
+            it.length >= MIN_CONTINUATION_ANCHOR_LENGTH && !committedKey.contains(it)
+        }
+        val anchorOffset = anchor?.let { finalKey.indexOf(it) } ?: -1
+        val ends = sentenceEnds(text)
+        val start = ends.getOrNull(committedSentenceCount - 1)
+        val boundary = start?.let { key(text.substring(0, it)).value.length }
+        // A substantial continuation must occur exactly once and start at the
+        // same number of completed sentences. Keep prior captions as displayed.
+        if (start == null || anchor == null || anchorOffset != boundary || finalKey.lastIndexOf(anchor) != boundary) {
+            val hasContinuation = anchorOffset >= 0 || (boundary != null && boundary < finalKey.length)
+            return SentenceCommitResult(emptyList(), revisionConflict = hasContinuation)
+        }
+        val remainingEnds = ends.drop(committedSentenceCount).toMutableList()
+        if (remainingEnds.lastOrNull() != text.length) remainingEnds += text.length
+        var cursor: Int = start
+        val recovered = remainingEnds.map { end ->
+            text.substring(cursor, end).trim().also { cursor = end }
+        }.filter { key(it).value.isNotEmpty() }
+        return SentenceCommitResult(recovered)
     }
 
     private data class Key(val value: String, val ends: List<Int>)
@@ -100,5 +136,9 @@ internal class StableSentenceCommitter {
         if (next in "'’-" && text.getOrNull(end + 1)?.isLetterOrDigit() == true) return true
         return next == '.' && text.getOrNull(end - 1)?.isDigit() == true &&
             text.getOrNull(end + 1)?.isDigit() == true
+    }
+
+    private companion object {
+        const val MIN_CONTINUATION_ANCHOR_LENGTH = 8
     }
 }

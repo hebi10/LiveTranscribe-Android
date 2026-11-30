@@ -1,6 +1,7 @@
 package com.charles.livecaptionn.speech
 
 import com.charles.livecaptionn.service.CaptionTranslationQueue
+import com.charles.livecaptionn.service.DEFAULT_PARTIAL_INTERVAL_MILLIS
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +51,7 @@ internal class OfflineSpeechPipeline(
     }
     private val queue = CaptionTranslationQueue<RecognitionWork>(
         scope = workerScope,
+        partialIntervalMillis = 0L,
         nowMs = nowMs,
         maxPendingFinals = 2,
         onFinalDropped = { onSkippedAudio() }
@@ -64,7 +66,11 @@ internal class OfflineSpeechPipeline(
         }
         val segments = segmenter.feedSegments(pcm, length, speech)
         segments.forEach { queue.submitFinal(RecognitionWork(it, nowMs())) }
-        val preview = if (queue.pendingFinalCount == 0) segmenter.previewSegment(previewIntervalBytes) else null
+        // The segmenter already throttles by newly captured audio. Skip previews close
+        // to the earliest final boundary instead of delaying each eligible preview.
+        val preview = if (queue.pendingFinalCount == 0) {
+            segmenter.previewSegment(previewIntervalBytes, minFinalLeadMillis = DEFAULT_PARTIAL_INTERVAL_MILLIS)
+        } else null
         if (preview != null) queue.submitPartial(RecognitionWork(preview, nowMs()))
         segments.isNotEmpty()
     }
