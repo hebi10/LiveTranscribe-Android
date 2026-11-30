@@ -17,6 +17,8 @@ import com.charles.livecaptionn.settings.BubbleCaptionOptions
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionDisplayMode
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -63,7 +65,10 @@ class SettingsDataStore(private val context: Context) : SettingsRepository {
                 aiCorrectionEnabled = p[AI_CORRECTION_ENABLED] ?: defaults.aiCorrectionEnabled,
                 correctionHighlightEnabled = p[CORRECTION_HIGHLIGHT_ENABLED] ?: defaults.correctionHighlightEnabled,
                 correctionHighlightColor = CorrectionHighlightPalette.normalizeColor(p[CORRECTION_COLOR]),
-                correctionHighlightDurationMs = CorrectionHighlightPalette.normalizeDuration(p[CORRECTION_DURATION] ?: defaults.correctionHighlightDurationMs)
+                correctionHighlightDurationMs = CorrectionHighlightPalette.normalizeDuration(p[CORRECTION_DURATION] ?: defaults.correctionHighlightDurationMs),
+                processingEngine = CaptionProcessingEngine.entries.firstOrNull { it.name == p[PROCESSING_ENGINE] }
+                    ?: defaults.processingEngine,
+                task = CaptionTask.entries.firstOrNull { it.name == p[CAPTION_TASK] } ?: defaults.task
             )
         }
 
@@ -99,6 +104,8 @@ class SettingsDataStore(private val context: Context) : SettingsRepository {
             p[CORRECTION_HIGHLIGHT_ENABLED] = next.correctionHighlightEnabled
             p[CORRECTION_COLOR] = CorrectionHighlightPalette.normalizeColor(next.correctionHighlightColor)
             p[CORRECTION_DURATION] = CorrectionHighlightPalette.normalizeDuration(next.correctionHighlightDurationMs)
+            p[PROCESSING_ENGINE] = next.processingEngine.name
+            p[CAPTION_TASK] = next.task.name
         }
 
         private val SOURCE = stringPreferencesKey("source")
@@ -130,5 +137,7 @@ class SettingsDataStore(private val context: Context) : SettingsRepository {
         private val CORRECTION_HIGHLIGHT_ENABLED = booleanPreferencesKey("correction_highlight_enabled")
         private val CORRECTION_COLOR = stringPreferencesKey("correction_highlight_color")
         private val CORRECTION_DURATION = intPreferencesKey("correction_highlight_duration_ms")
+        private val PROCESSING_ENGINE = stringPreferencesKey("caption_processing_engine")
+        private val CAPTION_TASK = stringPreferencesKey("caption_task")
     }
 }

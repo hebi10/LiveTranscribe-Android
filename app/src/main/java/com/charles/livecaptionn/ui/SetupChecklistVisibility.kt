@@ -6,6 +6,6 @@ internal fun MainSetupState.visibleChecklistSteps(showAll: Boolean): List<SetupS
     return buildList {
         add(SetupStep.AUDIO_PERMISSION)
         if (overlayPermissionRequired) add(SetupStep.OVERLAY_PERMISSION)
-        add(SetupStep.MODELS)
+        add(if (openAiConnection == null) SetupStep.MODELS else SetupStep.OPEN_AI_CONNECTION)
     }
 }

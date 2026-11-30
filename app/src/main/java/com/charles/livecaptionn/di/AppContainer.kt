@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import com.charles.livecaptionn.cloud.CloudCaptionClient
 import com.charles.livecaptionn.data.FileGlossaryRepository
 import com.charles.livecaptionn.data.FileCaptionProfileRepository
 import com.charles.livecaptionn.data.GlossaryRepository
@@ -25,6 +26,7 @@ import java.io.File
 
 class AppContainer(context: Context) {
     val settingsRepository: SettingsRepository = SettingsDataStore(context.applicationContext)
+    val cloudCaptionClient = CloudCaptionClient(context.applicationContext)
     val runtimeStore = CaptionRuntimeStore()
     val offlineModels = OfflineModelStore(File(context.noBackupFilesDir, "ai-models"))
     val translationRepository: TranslationRepository = LocalTranslationRepository {

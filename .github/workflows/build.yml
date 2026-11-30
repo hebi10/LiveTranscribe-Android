@@ -56,6 +56,14 @@ jobs:
         run: |
           python -m unittest discover -s scripts -p 'test_*.py'
           python -m unittest discover -s scripts/play/tests -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify caption relay with a mock upstream
+        working-directory: services/openai_caption_relay
+        run: |
+          npm ci --ignore-scripts
+          npm test
       - name: Validate reviewed Korean store text and real image inputs
         run: python scripts/play/listing.py check
       - name: Verify refreshed eight-screen Play assets against pinned screenshot hashes
