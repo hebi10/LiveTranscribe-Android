@@ -8,6 +8,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.ArrayDeque
 
+internal const val DEFAULT_PARTIAL_INTERVAL_MILLIS = 300L
+
 /**
  * Keeps at most [maxPendingFinals] waiting finals, in addition to the active translation.
  * Overflow replaces the oldest waiting final and reports it synchronously via [onFinalDropped]
@@ -15,7 +17,7 @@ import java.util.ArrayDeque
  */
 internal class CaptionTranslationQueue<T : Any>(
     scope: CoroutineScope,
-    private val partialIntervalMillis: Long = 300,
+    private val partialIntervalMillis: Long = DEFAULT_PARTIAL_INTERVAL_MILLIS,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val maxPendingFinals: Int = 2,
     private val onFinalDropped: (T) -> Unit = {},
@@ -31,20 +33,21 @@ internal class CaptionTranslationQueue<T : Any>(
     val pendingFinalCount: Int get() = synchronized(lock) { finals.size }
 
     init {
-        require(partialIntervalMillis > 0)
+        require(partialIntervalMillis >= 0)
         require(maxPendingFinals > 0)
         worker = scope.launch {
             var nextPartialAt = nowMs() + partialIntervalMillis
             while (true) {
                 coroutineContext.ensureActive()
-                val final = synchronized(lock) { finals.pollFirst() }
+                val final = synchronized(lock) {
+                    if (!accepting && finals.isEmpty()) return@launch
+                    finals.pollFirst()
+                }
                 if (final != null) {
                     coroutineContext.ensureActive()
                     translate(final)
                     continue
                 }
-                val active = synchronized(lock) { accepting }
-                if (!active) break
                 val hasPartial = synchronized(lock) { partial != null }
                 val remaining = (nextPartialAt - nowMs()).coerceAtLeast(0)
                 if (hasPartial && remaining == 0L) {

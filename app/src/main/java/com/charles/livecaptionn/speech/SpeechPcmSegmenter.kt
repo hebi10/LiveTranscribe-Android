@@ -52,9 +52,12 @@ internal class SpeechPcmSegmenter {
         return outputs
     }
 
-    fun previewSegment(minNewBytes: Int = PREVIEW_BYTES): SpeechAudioWindow? {
+    fun previewSegment(minNewBytes: Int = PREVIEW_BYTES, minFinalLeadMillis: Long = 0L): SpeechAudioWindow? {
         require(minNewBytes > 0)
+        require(minFinalLeadMillis >= 0L)
         if (finished || audio.size() - lastPreviewBytes < minNewBytes || voicedBytes <= lastPreviewVoicedBytes) return null
+        val bytesBeforeFinal = minOf(MAX_BYTES - audio.size(), SILENCE_BYTES - silentBytes)
+        if (bytesBeforeFinal.toLong() * 1_000 / PCM_BYTES_PER_SECOND < minFinalLeadMillis) return null
         lastPreviewBytes = audio.size()
         lastPreviewVoicedBytes = voicedBytes
         return SpeechAudioWindow(windowId, audio.toByteArray(), isFinal = false)
@@ -110,7 +113,8 @@ internal class SpeechPcmSegmenter {
     }
 
     private companion object {
-        const val MAX_BYTES = 16000 * 2 * 8
+        const val PCM_BYTES_PER_SECOND = 16_000 * 2
+        const val MAX_BYTES = PCM_BYTES_PER_SECOND * 8
         const val SILENCE_BYTES = 32000
         const val LEADING_BYTES = 16000
         const val MIN_SPEECH_BYTES = 8000

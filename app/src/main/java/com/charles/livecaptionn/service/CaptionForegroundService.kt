@@ -416,7 +416,7 @@ class CaptionForegroundService : Service() {
                 detectLanguage = if (autoDetect) app.container.languageIdentifier::detect else null,
                 onRevisionConflict = {
                     app.container.runtimeStore.update {
-                        if (it.sessionId != captionSessionId) it else it.copy(
+                        if (it.sessionId != captionSessionId) it else recordSkippedSpeechSegment(it).copy(
                             infoMessage = "이미 확정한 문장과 인식 결과가 달라 남은 구간을 생략했습니다."
                         )
                     }

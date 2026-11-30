@@ -252,7 +252,7 @@ internal fun withRuntimeError(runtime: CaptionRuntimeState, message: String?): C
     if (runtime.stopping && message == null) runtime else runtime.copy(lastError = message)
 
 internal fun captionBacklogMessage(translations: Int, speech: Int): String? = listOfNotNull(
-    if (speech > 0) "음성 인식이 밀려 대기 중인 음성 구간 ${speech}개를 생략했습니다." else null,
+    if (speech > 0) "음성 구간 ${speech}개에서 인식 내용 일부를 표시하지 못했습니다." else null,
     translationBacklogMessage(translations)
 ).takeIf { it.isNotEmpty() }?.joinToString("\n")
 
