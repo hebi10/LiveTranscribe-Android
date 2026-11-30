@@ -16,10 +16,13 @@ import com.charles.livecaptionn.service.manuallySelectedCaptionLanguage
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.AppThemeMode
 import com.charles.livecaptionn.settings.CaptionPlacement
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.BubbleSide
 import com.charles.livecaptionn.settings.BubbleCaptionOptions
 import com.charles.livecaptionn.settings.RecognitionLanguages
+import com.charles.livecaptionn.cloud.OpenAiKeyResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,7 +54,9 @@ class MainViewModel(
         }
         viewModelScope.launch {
             container.runtimeStore.state.collect { runtime ->
+                val statusChanged = mutable.value.runtime.status != runtime.status
                 mutable.value = mutable.value.copy(runtime = runtime)
+                if (statusChanged) refreshOpenAiKeyState()
             }
         }
         viewModelScope.launch {
@@ -61,11 +66,14 @@ class MainViewModel(
         }
         viewModelScope.launch {
             container.settingsRepository.settingsFlow
-                .map { it.sourceLanguageCode }
+                .map { it.processingEngine to it.sourceLanguageCode }
                 .distinctUntilChanged()
-                .collect { code -> refreshModelPreparationState(code) }
+                .collect { (engine, code) ->
+                    if (engine == CaptionProcessingEngine.OFFLINE) refreshModelPreparationState(code)
+                }
         }
         refreshPermissionState()
+        refreshOpenAiKeyState()
     }
 
     fun refreshPermissionState() {
@@ -129,7 +137,10 @@ class MainViewModel(
     }
 
     fun refreshModelPreparationState() {
-        refreshModelPreparationState(mutable.value.settings.sourceLanguageCode)
+        val settings = mutable.value.settings
+        if (settings.processingEngine == CaptionProcessingEngine.OFFLINE) {
+            refreshModelPreparationState(settings.sourceLanguageCode)
+        }
     }
 
     private fun refreshModelPreparationState(sourceCode: String) {
@@ -145,6 +156,58 @@ class MainViewModel(
         viewModelScope.launch {
             container.settingsRepository.update {
                 if (container.runtimeStore.state.value.running) it else it.copy(audioSource = source)
+            }
+        }
+    }
+
+    fun selectProcessingEngine(engine: CaptionProcessingEngine) {
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                val runtime = container.runtimeStore.state.value
+                if (runtime.running || runtime.stopping) it else it.copy(processingEngine = engine)
+            }
+        }
+    }
+
+    fun selectCaptionTask(task: CaptionTask) {
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                val runtime = container.runtimeStore.state.value
+                if (runtime.running || runtime.stopping) it else it.copy(task = task)
+            }
+        }
+    }
+
+    fun refreshOpenAiKeyState() {
+        mutable.value = mutable.value.copy(hasOpenAiApiKey = container.cloudCaptionClient.hasApiKey)
+    }
+
+    fun saveOpenAiApiKey(key: String) {
+        val runtime = container.runtimeStore.state.value
+        if (runtime.running || runtime.stopping) return
+        updateOpenAiKey(removing = false) { container.cloudCaptionClient.saveApiKey(key) }
+    }
+
+    fun removeOpenAiApiKey() {
+        updateOpenAiKey(removing = true) { container.cloudCaptionClient.removeApiKey() }
+    }
+
+    private fun updateOpenAiKey(removing: Boolean, operation: suspend () -> OpenAiKeyResult) {
+        if (mutable.value.openAiKeyBusy) return
+        mutable.value = mutable.value.copy(openAiKeyBusy = true, openAiKeyError = null)
+        viewModelScope.launch {
+            try {
+                val error = when (operation()) {
+                    OpenAiKeyResult.SUCCESS -> null
+                    OpenAiKeyResult.INVALID_KEY -> "OpenAI API 키 형식을 확인한 뒤 다시 입력하세요."
+                    OpenAiKeyResult.STORAGE_FAILURE -> if (removing)
+                        "기기에서 API 키를 삭제하지 못했습니다. 다시 시도하세요."
+                    else "기기에 API 키를 저장하지 못했습니다. 다시 시도하세요."
+                }
+                mutable.value = mutable.value.copy(openAiKeyError = error)
+            } finally {
+                refreshOpenAiKeyState()
+                mutable.value = mutable.value.copy(openAiKeyBusy = false)
             }
         }
     }

@@ -122,6 +122,50 @@ class PrivacyAuditTest(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("Forbidden behavior", result.stderr)
 
+    def test_only_pinned_caption_websocket_dependency_is_permitted(self):
+        build = self.root / "app/build.gradle.kts"
+        declaration = 'implementation("com.squareup.okhttp3:okhttp:5.4.0")'
+        text = build.read_text(encoding="utf-8")
+        if declaration not in text:
+            build.write_text(text + "\n" + declaration + "\n", encoding="utf-8")
+        result = self.audit()
+        self.assertEqual(0, result.returncode, result.stderr)
+        build.write_text(build.read_text(encoding="utf-8") +
+                         '\nimplementation("com.squareup.okhttp3:logging-interceptor:5.4.0")\n', encoding="utf-8")
+        self.assertNotEqual(0, self.audit().returncode)
+
+    def test_caption_network_library_cannot_be_used_from_the_service(self):
+        path = self.root / "app/src/main/java/com/charles/livecaptionn/RetainAudio.kt"
+        path.write_text("import okhttp3.OkHttpClient\n", encoding="utf-8")
+        result = self.audit()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Forbidden behavior", result.stderr)
+
+    def test_openai_address_cannot_be_used_outside_caption_transport(self):
+        path = self.root / "app/src/main/java/com/charles/livecaptionn/OpenAiOutsideTransport.kt"
+        path.write_text('const val URL = "wss://api.openai.com/v1/realtime"\n', encoding="utf-8")
+        result = self.audit()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("OpenAI address", result.stderr)
+
+    def test_caption_transport_accepts_only_the_two_fixed_wss_addresses(self):
+        path = self.root / "app/src/main/java/com/charles/livecaptionn/cloud/OpenAiCaptionTransport.kt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = (
+            'import okhttp3.OkHttpClient\n'
+            'val asr = "wss://api.openai.com/v1/realtime?intent=transcription"\n'
+            'val translation = "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate"\n'
+            'val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)'
+            '.retryOnConnectionFailure(false).build()\n'
+        )
+        path.write_text(text, encoding="utf-8")
+        result = self.audit()
+        self.assertEqual(0, result.returncode, result.stderr)
+        path.write_text(text.replace("wss://api.openai.com", "https://example.test"), encoding="utf-8")
+        result = self.audit()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("fixed WSS endpoints", result.stderr)
+
     def write_browser_link(self, code):
         path = self.root / "app/src/main/java/com/charles/livecaptionn/ui/MainScreen.kt"
         path.parent.mkdir(parents=True, exist_ok=True)

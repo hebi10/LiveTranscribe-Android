@@ -1,6 +1,9 @@
 package com.charles.livecaptionn.ui
 
 import com.charles.livecaptionn.service.CaptionRuntimeState
+import com.charles.livecaptionn.settings.CaptionPlacement
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.translation.ModelSetupStage
 import com.charles.livecaptionn.translation.TranslationModelState
@@ -220,5 +223,37 @@ class MainSetupStateTest {
 
         assertTrue(setup.isVisible)
         assertEquals(AudioPermissionAction.REQUEST, setup.audioPermissionAction)
+    }
+
+    @Test fun bothOpenAiTasksSkipOfflineModelsWhenAnApiKeyIsRegistered() {
+        for (task in CaptionTask.entries) {
+            val online = MainUiState(
+                settings = ready.settings.copy(processingEngine = CaptionProcessingEngine.OPENAI, task = task),
+                micPermissionGranted = true,
+                overlayPermissionGranted = true
+            )
+            assertFalse(online.canStart)
+            assertEquals(SetupStep.OPEN_AI_KEY, online.setupState().nextStep)
+            assertFalse(online.setupState().canPrepareModels)
+            val withKey = online.copy(hasOpenAiApiKey = true)
+            assertTrue(withKey.canStart)
+            assertTrue(withKey.setupState().isComplete)
+            assertFalse(SetupStep.MODELS in withKey.setupState().visibleChecklistSteps(showAll = true))
+            assertFalse(withKey.copy(openAiKeyBusy = true).canStart)
+            assertFalse(withKey.copy(micPermissionGranted = false).canStart)
+            assertFalse(withKey.copy(overlayPermissionGranted = false).canStart)
+            assertTrue(withKey.copy(overlayPermissionGranted = false,
+                settings = withKey.settings.copy(captionPlacement = CaptionPlacement.SPLIT_SCREEN)).canStart)
+        }
+    }
+
+    @Test fun offlineEngineKeepsItsExistingModelRequirementsForBothTasks() {
+        for (task in CaptionTask.entries) {
+            val offline = ready.copy(settings = ready.settings.copy(task = task))
+            assertTrue(offline.canStart)
+            val missing = offline.copy(translationModel = TranslationModelState("en", ModelSetupStage.NOT_DOWNLOADED))
+            assertFalse(missing.canStart)
+            assertEquals(SetupStep.MODELS, missing.setupState().nextStep)
+        }
     }
 }
