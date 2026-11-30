@@ -2,6 +2,8 @@ package com.charles.livecaptionn.overlay
 
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.settings.CaptionDisplayMode
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionTask
 
 /** Transient scroll-back only: independent of the disk history preference. */
 const val MAX_OVERLAY_MESSAGES = 40
@@ -15,13 +17,15 @@ fun overlayCaptionMessages(
     runtime: CaptionRuntimeState,
     stableCaptions: Boolean = true
 ): List<OverlayCaptionMessage> = runtime.transcriptLines.mapNotNull { line ->
-    val translated = line.translatedText.trim()
-    val committed = line.isFinal && line.finalTranslationCommitted
-    if (translated.isBlank() || (stableCaptions && !committed)) null
+    val recognitionOnly = runtime.captionTask == CaptionTask.TRANSCRIBE
+    val displayText = (if (recognitionOnly) line.originalText else line.translatedText).trim()
+    val committed = line.isFinal && (recognitionOnly || line.finalTranslationCommitted)
+    val waitForFinal = stableCaptions && runtime.processingEngine != CaptionProcessingEngine.OPENAI
+    if (displayText.isBlank() || (waitForFinal && !committed)) null
     else OverlayCaptionMessage(
         id = line.id,
-        originalText = line.originalText.trim(),
-        translatedText = translated,
+        originalText = if (recognitionOnly) "" else line.originalText.trim(),
+        translatedText = displayText,
         isFinal = committed,
         correctionRanges = line.correctionRanges,
         correctionHighlightUntilMs = line.correctionHighlightUntilMs

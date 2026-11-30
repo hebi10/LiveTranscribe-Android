@@ -2,10 +2,19 @@ package com.charles.livecaptionn.ui
 
 /** Keeps permission-only requests separate from a requested caption session. */
 class CaptionStartGate(savedStage: String? = null) {
-    private enum class Stage { IDLE, CHECKING, PERMISSION_ONLY, START_PERMISSION, PROJECTION, SERVICE, CANCELED_AUDIO, CANCELED_PROJECTION }
+    private enum class Stage {
+        IDLE, CHECKING, CONSENT, PERMISSION_ONLY, START_PERMISSION, PROJECTION, SERVICE,
+        CANCELED_AUDIO, CANCELED_PROJECTION
+    }
     private var stage = Stage.entries.firstOrNull { it.name == savedStage } ?: Stage.IDLE
+    private var cloudConsent = false
     val busy: Boolean get() = stage != Stage.IDLE
-    val savedStage: String get() = stage.name
+    val savedStage: String get() = when {
+        stage == Stage.CONSENT || cloudConsent && stage == Stage.CHECKING -> Stage.IDLE.name
+        cloudConsent && stage == Stage.START_PERMISSION -> Stage.CANCELED_AUDIO.name
+        cloudConsent && stage == Stage.PROJECTION -> Stage.CANCELED_PROJECTION.name
+        else -> stage.name
+    }
     val checking: Boolean get() = stage == Stage.CHECKING
     val servicePending: Boolean get() = stage == Stage.SERVICE
 
@@ -13,6 +22,24 @@ class CaptionStartGate(savedStage: String? = null) {
         if (busy) return false
         stage = Stage.CHECKING
         return true
+    }
+
+    fun awaitCloudConsent(): Boolean {
+        if (!checking || cloudConsent) return false
+        stage = Stage.CONSENT
+        return true
+    }
+
+    fun acceptCloudConsent(): Boolean {
+        if (stage != Stage.CONSENT) return false
+        cloudConsent = true
+        stage = Stage.CHECKING
+        return true
+    }
+
+    fun takeCloudConsent(): Boolean {
+        if (!checking && !servicePending) return false
+        return cloudConsent.also { cloudConsent = false }
     }
 
     fun requestAudioPermission(forStart: Boolean): Boolean {
@@ -29,6 +56,7 @@ class CaptionStartGate(savedStage: String? = null) {
     fun audioPermissionResult(granted: Boolean): Boolean {
         val resumeStart = granted && stage == Stage.START_PERMISSION
         stage = if (resumeStart) Stage.CHECKING else Stage.IDLE
+        if (!resumeStart) cloudConsent = false
         return resumeStart
     }
 
@@ -37,11 +65,13 @@ class CaptionStartGate(savedStage: String? = null) {
     fun projectionResult(granted: Boolean): Boolean {
         val start = granted && stage == Stage.PROJECTION
         stage = if (start) Stage.SERVICE else Stage.IDLE
+        if (!start) cloudConsent = false
         return start
     }
 
     fun serviceRequested() { stage = Stage.SERVICE }
     fun cancel() {
+        cloudConsent = false
         stage = when (stage) {
             Stage.PERMISSION_ONLY, Stage.START_PERMISSION, Stage.CANCELED_AUDIO -> Stage.CANCELED_AUDIO
             Stage.PROJECTION, Stage.CANCELED_PROJECTION -> Stage.CANCELED_PROJECTION

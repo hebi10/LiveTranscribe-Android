@@ -1,5 +1,9 @@
 package com.charles.livecaptionn.settings
 
+enum class CaptionProcessingEngine { OFFLINE, OPENAI }
+
+enum class CaptionTask { TRANSLATE, TRANSCRIBE }
+
 data class CaptionSettings(
     val sourceLanguageCode: String = RecognitionLanguages.AUTO,
     val targetLanguageCode: String = "ko",
@@ -29,7 +33,9 @@ data class CaptionSettings(
     val aiCorrectionEnabled: Boolean = true,
     val correctionHighlightEnabled: Boolean = true,
     val correctionHighlightColor: String = CorrectionHighlightPalette.DEFAULT_COLOR,
-    val correctionHighlightDurationMs: Int = CorrectionHighlightPalette.DEFAULT_DURATION_MS
+    val correctionHighlightDurationMs: Int = CorrectionHighlightPalette.DEFAULT_DURATION_MS,
+    val processingEngine: CaptionProcessingEngine = CaptionProcessingEngine.OFFLINE,
+    val task: CaptionTask = CaptionTask.TRANSLATE
 ) {
     companion object {
         const val DEFAULT_OVERLAY_WIDTH_DP = 340

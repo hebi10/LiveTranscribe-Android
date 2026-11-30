@@ -5,6 +5,8 @@ import com.charles.livecaptionn.overlay.MAX_OVERLAY_MESSAGES
 import com.charles.livecaptionn.overlay.OverlayUiState
 import com.charles.livecaptionn.overlay.overlayCaptionMessages
 import com.charles.livecaptionn.settings.CaptionSettings
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.RecognitionLanguages
 
 /**
@@ -136,9 +138,45 @@ internal fun overlayTranscriptText(runtime: CaptionRuntimeState, stableCaptions:
 /** Finals never wait for or depend on the partial-preview preference. */
 internal fun shouldTranslateCaption(isFinal: Boolean, stableCaptions: Boolean): Boolean = isFinal || !stableCaptions
 
+/** An ASR-only or already translated line has no second processing stage. */
+internal fun applyDirectCaption(
+    runtime: CaptionRuntimeState,
+    lineId: Long,
+    text: String,
+    isFinal: Boolean
+): CaptionRuntimeState {
+    val existing = runtime.transcriptLines.firstOrNull { it.id == lineId }
+    if (existing?.isFinal == true) return runtime
+    val remaining = runtime.transcriptLines.filterNot { it.id == lineId }
+    val recognized = runtime.captionTask == CaptionTask.TRANSCRIBE
+    val ordered = if (text.isBlank()) remaining else (remaining + CaptionRuntimeLine(
+        id = lineId,
+        originalText = if (recognized) text else "",
+        translatedText = if (recognized) "" else text,
+        isFinal = isFinal
+    )).sortedBy { it.id }
+    val retained = (ordered.filter { it.isFinal }.takeLast(MAX_OVERLAY_MESSAGES) +
+        ordered.filterNot { it.isFinal }.takeLast(8)).sortedBy { it.id }
+    return runtime.copy(
+        transcriptLines = retained,
+        originalText = retained.lastOrNull()?.originalText.orEmpty(),
+        translatedText = retained.lastOrNull()?.translatedText.orEmpty()
+    )
+}
+
+internal fun discardDirectDrafts(runtime: CaptionRuntimeState): CaptionRuntimeState {
+    val lines = runtime.transcriptLines.filter { it.isFinal }
+    return runtime.copy(
+        transcriptLines = lines,
+        originalText = lines.lastOrNull()?.originalText.orEmpty(),
+        translatedText = lines.lastOrNull()?.translatedText.orEmpty()
+    )
+}
+
 /** Build source and translated display text from the same eligible snapshots. */
 internal fun buildOverlayUiState(runtime: CaptionRuntimeState, settings: CaptionSettings): OverlayUiState {
-    val messages = overlayCaptionMessages(runtime, settings.stableCaptions)
+    val stableCaptions = settings.stableCaptions && runtime.processingEngine != CaptionProcessingEngine.OPENAI
+    val messages = overlayCaptionMessages(runtime, stableCaptions)
     val captions = messages.takeLast(if (settings.readingFocusMode &&
         settings.captionDisplayMode == com.charles.livecaptionn.settings.CaptionDisplayMode.CAPTIONS) 1
         else MAX_CAPTION_MESSAGES)
@@ -149,7 +187,7 @@ internal fun buildOverlayUiState(runtime: CaptionRuntimeState, settings: Caption
         messages = messages,
         displayMode = settings.captionDisplayMode,
         readingFocusMode = settings.readingFocusMode,
-        stableCaptions = settings.stableCaptions,
+        stableCaptions = stableCaptions,
         recognizing = runtime.recognizing,
         translating = runtime.translating,
         controlsExpanded = settings.overlayControlsExpanded,
