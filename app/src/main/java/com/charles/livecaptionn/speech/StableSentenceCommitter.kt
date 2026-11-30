@@ -77,8 +77,13 @@ internal class StableSentenceCommitter {
         // A substantial continuation must occur exactly once and start at the
         // same number of completed sentences. Keep prior captions as displayed.
         if (start == null || anchor == null || anchorOffset != boundary || finalKey.lastIndexOf(anchor) != boundary) {
-            val hasContinuation = anchorOffset >= 0 || (boundary != null && boundary < finalKey.length)
-            return SentenceCommitResult(emptyList(), revisionConflict = hasContinuation)
+            // A missing boundary cannot rule out a continuation. Terminal
+            // punctuation can also belong to a substantially longer merged sentence.
+            val mayHaveMergedContinuation = anchor != null &&
+                finalKey.length - committedKey.length >= MIN_CONTINUATION_ANCHOR_LENGTH
+            val unresolved = finalKey.isNotEmpty() &&
+                (boundary == null || boundary < finalKey.length || anchorOffset >= 0 || mayHaveMergedContinuation)
+            return SentenceCommitResult(emptyList(), revisionConflict = unresolved)
         }
         val remainingEnds = ends.drop(committedSentenceCount).toMutableList()
         if (remainingEnds.lastOrNull() != text.length) remainingEnds += text.length

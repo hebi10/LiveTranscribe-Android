@@ -121,6 +121,24 @@ class StableSentenceCommitterTest {
         assertTrue(result.revisionConflict)
     }
 
+    @Test fun aMergedRewriteSignalsAnOmissionEvenWhenThePriorContinuationWasRewritten() {
+        val mergedFinal = "The storm moved north and we will arrive tomorrow"
+        val candidates = listOf(
+            "The storm moved south. We will get there" to mergedFinal,
+            "The storm moved south. We will get there" to "$mergedFinal.",
+            "The storm moved south." to mergedFinal,
+        )
+        for ((preview, final) in candidates) {
+            val committer = StableSentenceCommitter()
+            committer.accept(1, "The storm moved south.", false)
+            assertEquals(listOf("The storm moved south."), committer.accept(1, preview, false).sentences)
+            val result = committer.accept(1, final, true)
+            assertTrue(final, result.revisionConflict)
+            assertTrue(result.sentences.isEmpty())
+            assertEquals(SentenceCommitResult(emptyList()), committer.accept(1, final, true))
+        }
+    }
+
     @Test fun aRepeatedOrDisplacedContinuationIsTooAmbiguousToPublish() {
         for (final in listOf(
             "The storm moved north. We will get there tomorrow. We will get there soon.",
