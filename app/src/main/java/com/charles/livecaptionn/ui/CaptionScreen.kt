@@ -57,6 +57,8 @@ import com.charles.livecaptionn.overlay.OverlayScrollPosition
 import com.charles.livecaptionn.overlay.visibleOverlayMessages
 import com.charles.livecaptionn.service.buildOverlayUiState
 import com.charles.livecaptionn.settings.CaptionDisplayMode
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.RecognitionLanguages
 
 private val CaptionReaderSaver = listSaver<CaptionReadingState, Any>(
@@ -102,12 +104,17 @@ fun CaptionScreen(
     val running = ui.runtime.running
     val stopping = ui.runtime.stopping
     val busy = running || startPending
+    val currentTask = if (running || stopping || messages.isNotEmpty()) ui.runtime.captionTask else ui.settings.task
+    val currentEngine = if (running || stopping || messages.isNotEmpty()) ui.runtime.processingEngine
+        else ui.settings.processingEngine
+    val captionAction = if (currentTask == CaptionTask.TRANSCRIBE) "자막" else "번역"
+    val startAction = if (ui.settings.task == CaptionTask.TRANSCRIBE) "자막 시작" else "번역 시작"
     val notice = listOfNotNull(ui.runtime.actionableNotice, ui.runtime.restartNotice,
         ui.runtime.information).distinct().joinToString("\n\n")
     val suggestion = ui.runtime.suggestedLanguageCode
     val status = when {
         startPending -> "시작 준비 중"
-        !running && messages.isNotEmpty() && ui.runtime.lastError == null -> "번역 완료"
+        !running && messages.isNotEmpty() && ui.runtime.lastError == null -> "$captionAction 완료"
         else -> ui.runtime.phaseLabel
     }
     val foreground = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -132,6 +139,7 @@ fun CaptionScreen(
                         if (!compact) Text(when {
                             suggestion != null -> "언어 전환 추천 · 자세히"
                             notice.isNotBlank() -> "알림 · 자세히 보기"
+                            currentEngine == CaptionProcessingEngine.OPENAI -> "OpenAI · 분할 자막"
                             else -> "분할 자막"
                         }, style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -143,11 +151,11 @@ fun CaptionScreen(
                         enabled = !stopping && !startPending, modifier = Modifier.size(48.dp)) {
                         val paused = ui.runtime.paused || !busy
                         Icon(if (paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
-                            contentDescription = if (!busy) { if (ui.canStart) "번역 시작" else "시작 준비" }
-                            else if (paused) "번역 계속" else "번역 일시정지")
+                            contentDescription = if (!busy) { if (ui.canStart) startAction else "시작 준비" }
+                            else if (paused) "$captionAction 계속" else "$captionAction 일시정지")
                     }
                     if (busy) IconButton(onClick = onStop, enabled = !stopping, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Outlined.Stop, contentDescription = if (startPending) "시작 취소" else "번역 종료")
+                        Icon(Icons.Outlined.Stop, contentDescription = if (startPending) "시작 취소" else "$captionAction 종료")
                     }
                     IconButton(onClick = { showMore = true }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.MoreVert, contentDescription = "자막 설정 및 더 보기")
@@ -167,15 +175,15 @@ fun CaptionScreen(
                                 style = if (compact) MaterialTheme.typography.titleMedium
                                     else MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold)
-                            Text(if (busy) "음성이 인식되면 번역 자막이 여기에 표시됩니다."
-                                else if (compact) "번역 후 함께 볼 앱을 선택하세요."
-                                else "번역을 시작하고 함께 볼 앱을 선택하세요. 화면 비율은 Android 분할선에서 조절합니다.",
+                            Text(if (busy) "음성이 인식되면 자막이 여기에 표시됩니다."
+                                else if (compact) "시작 후 함께 볼 앱을 선택하세요."
+                                else "자막을 시작하고 함께 볼 앱을 선택하세요. 화면 비율은 Android 분할선에서 조절합니다.",
                                 modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (!busy) Button(onClick = if (ui.canStart) onStart else onSettings,
                                 modifier = Modifier.heightIn(min = 48.dp), shape = RectangleShape) {
-                                Text(if (ui.canStart) "번역 시작" else "시작 준비")
+                                Text(if (ui.canStart) startAction else "시작 준비")
                             }
                             if (compactHeight) {
                                 TextButton(onClick = onChooseApp, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -289,7 +297,12 @@ fun CaptionScreen(
         onDismissRequest = { showDetails = false }, shape = RectangleShape, title = { Text(status) },
         text = {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
-                Text(notice.ifBlank { "음성 인식과 번역은 기기에서 처리됩니다. 함께 볼 앱을 선택해도 캡처 대상이 그 앱으로 제한되지는 않습니다." })
+                Text(notice.ifBlank {
+                    val processing = if (currentEngine == CaptionProcessingEngine.OPENAI)
+                        "OpenAI 엔진은 동의한 음성을 연결 서버를 거쳐 전송합니다."
+                    else "음성 인식과 번역은 기기에서 처리됩니다."
+                    "$processing 함께 볼 앱을 선택해도 캡처 대상이 그 앱으로 제한되지는 않습니다."
+                })
                 if (suggestion != null) {
                     Text("${RecognitionLanguages.koreanLabel(suggestion)} 음성으로 전환할까요?", Modifier.padding(top = 16.dp))
                     TextButton(onClick = { onAcceptLanguage(suggestion); showDetails = false },

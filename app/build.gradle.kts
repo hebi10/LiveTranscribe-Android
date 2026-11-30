@@ -44,6 +44,13 @@ val subscriptionId = "remove_ads"
 val integrityProjectNumber = providers.gradleProperty("playIntegrityCloudProjectNumber")
     .orElse(providers.environmentVariable("PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER")).orElse("0")
     .get().trim().toLongOrNull()?.takeIf { it > 0L } ?: 0L
+// Public origin only. A build without an approved relay origin keeps OpenAI unavailable.
+val openAiCaptionRelayOrigin = providers.gradleProperty("openAiCaptionRelayUrl")
+    .orElse(providers.environmentVariable("OPENAI_CAPTION_RELAY_URL")).orElse("").get().trim()
+val captionRelayOriginPattern = Regex("""https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}/?""")
+require(openAiCaptionRelayOrigin.isEmpty() || captionRelayOriginPattern.matches(openAiCaptionRelayOrigin)) {
+    "OPENAI_CAPTION_RELAY_URL must be an HTTPS origin without paths, query, or credentials"
+}
 
 android {
     namespace = "com.charles.livecaptionn"
@@ -65,6 +72,7 @@ android {
         buildConfigField("String", "REMOVE_ADS_SUBSCRIPTION_ID", "\"" + subscriptionId + "\"")
         buildConfigField("String", "BILLING_VERIFIER_URL",
             "\"" + (if (trustedVerifierEndpoint) verifierEndpoint else "") + "\"")
+        buildConfigField("String", "OPENAI_CAPTION_RELAY_URL", "\"" + openAiCaptionRelayOrigin.trimEnd('/') + "\"")
     }
 
     signingConfigs {
@@ -154,6 +162,7 @@ dependencies {
     implementation("androidx.fragment:fragment:1.9.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
     implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.6.0")
     implementation("com.google.android.ump:user-messaging-platform:4.0.0")
     implementation("com.android.billingclient:billing-ktx:9.1.0")

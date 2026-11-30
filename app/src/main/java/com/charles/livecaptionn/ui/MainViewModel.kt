@@ -16,10 +16,13 @@ import com.charles.livecaptionn.service.manuallySelectedCaptionLanguage
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.AppThemeMode
 import com.charles.livecaptionn.settings.CaptionPlacement
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.BubbleSide
 import com.charles.livecaptionn.settings.BubbleCaptionOptions
 import com.charles.livecaptionn.settings.RecognitionLanguages
+import com.charles.livecaptionn.cloud.CloudPairingResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,7 +54,9 @@ class MainViewModel(
         }
         viewModelScope.launch {
             container.runtimeStore.state.collect { runtime ->
+                val statusChanged = mutable.value.runtime.status != runtime.status
                 mutable.value = mutable.value.copy(runtime = runtime)
+                if (statusChanged) refreshOpenAiConnection()
             }
         }
         viewModelScope.launch {
@@ -61,11 +66,14 @@ class MainViewModel(
         }
         viewModelScope.launch {
             container.settingsRepository.settingsFlow
-                .map { it.sourceLanguageCode }
+                .map { it.processingEngine to it.sourceLanguageCode }
                 .distinctUntilChanged()
-                .collect { code -> refreshModelPreparationState(code) }
+                .collect { (engine, code) ->
+                    if (engine == CaptionProcessingEngine.OFFLINE) refreshModelPreparationState(code)
+                }
         }
         refreshPermissionState()
+        refreshOpenAiConnection()
     }
 
     fun refreshPermissionState() {
@@ -129,7 +137,10 @@ class MainViewModel(
     }
 
     fun refreshModelPreparationState() {
-        refreshModelPreparationState(mutable.value.settings.sourceLanguageCode)
+        val settings = mutable.value.settings
+        if (settings.processingEngine == CaptionProcessingEngine.OFFLINE) {
+            refreshModelPreparationState(settings.sourceLanguageCode)
+        }
     }
 
     private fun refreshModelPreparationState(sourceCode: String) {
@@ -145,6 +156,65 @@ class MainViewModel(
         viewModelScope.launch {
             container.settingsRepository.update {
                 if (container.runtimeStore.state.value.running) it else it.copy(audioSource = source)
+            }
+        }
+    }
+
+    fun selectProcessingEngine(engine: CaptionProcessingEngine) {
+        if (engine == CaptionProcessingEngine.OPENAI && !container.cloudCaptionClient.isConfigured) return
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                val runtime = container.runtimeStore.state.value
+                if (runtime.running || runtime.stopping) it else it.copy(processingEngine = engine)
+            }
+        }
+    }
+
+    fun selectCaptionTask(task: CaptionTask) {
+        viewModelScope.launch {
+            container.settingsRepository.update {
+                val runtime = container.runtimeStore.state.value
+                if (runtime.running || runtime.stopping) it else it.copy(task = task)
+            }
+        }
+    }
+
+    fun refreshOpenAiConnection() {
+        val client = container.cloudCaptionClient
+        mutable.value = mutable.value.copy(openAiConnection = when {
+            !client.isConfigured -> OpenAiConnection.UNAVAILABLE
+            client.isPaired -> OpenAiConnection.PAIRED
+            else -> OpenAiConnection.UNPAIRED
+        })
+    }
+
+    fun pairOpenAi(code: String) {
+        updateOpenAiPairing(disconnect = false) { container.cloudCaptionClient.pair(code) }
+    }
+
+    fun disconnectOpenAi() {
+        updateOpenAiPairing(disconnect = true) { container.cloudCaptionClient.revokePairing() }
+    }
+
+    private fun updateOpenAiPairing(disconnect: Boolean, operation: suspend () -> CloudPairingResult) {
+        if (mutable.value.openAiPairingBusy) return
+        mutable.value = mutable.value.copy(openAiPairingBusy = true, openAiPairingError = null)
+        viewModelScope.launch {
+            try {
+                val error = when (operation()) {
+                    CloudPairingResult.SUCCESS -> null
+                    CloudPairingResult.UNAVAILABLE -> "이 빌드에서는 OpenAI 연결을 사용할 수 없습니다."
+                    CloudPairingResult.INVALID_CODE -> "연결 코드는 영문자, 숫자, 밑줄, 하이픈으로 된 16자리입니다."
+                    CloudPairingResult.REJECTED -> "사용할 수 없는 코드입니다. 관리자에게 새 연결 코드를 요청하세요."
+                    CloudPairingResult.NETWORK_FAILURE -> if (disconnect)
+                        "서버 연결을 해제하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요."
+                    else "연결 서버에 접속할 수 없습니다. 인터넷 연결을 확인하고 다시 시도하세요."
+                    CloudPairingResult.STORAGE_FAILURE -> "기기에 연결 상태를 저장하지 못했습니다. 다시 시도하세요."
+                }
+                mutable.value = mutable.value.copy(openAiPairingError = error)
+            } finally {
+                refreshOpenAiConnection()
+                mutable.value = mutable.value.copy(openAiPairingBusy = false)
             }
         }
     }

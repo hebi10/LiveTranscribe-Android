@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -81,6 +82,7 @@ import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.AppThemeMode
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionDisplayMode
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.BubbleCaptionOptions
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.speech.RecognitionStatus
@@ -98,6 +100,7 @@ fun MainScreen(
     onOpenCaptions: () -> Unit,
     onOpenCaptionTools: () -> Unit,
     onCancelModelPreparation: () -> Unit,
+    onDisconnectOpenAi: () -> Unit = {},
     startPending: Boolean = false,
     audioPermissionSettingsRequired: Boolean = false,
     subscription: SubscriptionUiState = SubscriptionUiState(),
@@ -112,7 +115,8 @@ fun MainScreen(
     val ui by viewModel.state.collectAsStateWithLifecycle()
     val sessionBusy = ui.runtime.running || ui.runtime.stopping || startPending
     val setup = ui.setupState(startPending, audioPermissionSettingsRequired)
-    val languageLabel = if (ui.settings.sourceLanguageCode == RecognitionLanguages.AUTO)
+    val automaticOnlineTranslation = ui.usesOpenAi && ui.settings.task == CaptionTask.TRANSLATE
+    val languageLabel = if (automaticOnlineTranslation || ui.settings.sourceLanguageCode == RecognitionLanguages.AUTO)
         "언어 자동 감지" else "${RecognitionLanguages.koreanLabel(ui.settings.sourceLanguageCode)} 고정"
     val inputLabel = if (ui.settings.audioSource == AudioSource.SYSTEM) "동영상 음성" else "마이크"
     val placementLabel = when (ui.settings.captionPlacement) {
@@ -120,7 +124,7 @@ fun MainScreen(
         CaptionPlacement.POPUP -> "팝업"
         CaptionPlacement.BUBBLE -> "버블 자막"
     }
-    val selectionLabel = "$placementLabel · $inputLabel · $languageLabel → 한국어"
+    val selectionLabel = "$placementLabel · $inputLabel · $languageLabel"
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -135,6 +139,7 @@ fun MainScreen(
 
     val action = ui.homeAction(startPending)
     var showAdvancedSettings by rememberSaveable { mutableStateOf(false) }
+    var showOpenAiPairing by remember { mutableStateOf(false) }
     val statusLabel = when {
         ui.runtime.stopping -> ui.runtime.phaseLabel
         startPending -> "권한 확인 및 시작 준비 중"
@@ -145,6 +150,17 @@ fun MainScreen(
     val titleStyle = MaterialTheme.typography.titleLarge
     val titleBarHeight = with(LocalDensity.current) {
         maxOf(TopAppBarDefaults.TopAppBarExpandedHeight, titleStyle.lineHeight.toDp() * 2 + 8.dp)
+    }
+
+    if (showOpenAiPairing && ui.openAiConnection == OpenAiConnection.UNPAIRED && !sessionBusy &&
+        !ui.openAiPairingBusy) {
+        OpenAiConnectionDialog(
+            onPair = { code ->
+                showOpenAiPairing = false
+                viewModel.pairOpenAi(code)
+            },
+            onDismiss = { showOpenAiPairing = false }
+        )
     }
 
     Scaffold(
@@ -226,10 +242,17 @@ fun MainScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                "기기 내 실시간 자막",
+                if (ui.usesOpenAi) "OpenAI 실시간 자막" else "기기 내 실시간 자막",
                 modifier = Modifier.align(Alignment.CenterHorizontally),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            CaptionProcessingSettings(
+                ui = ui,
+                canChange = !sessionBusy && !ui.openAiPairingBusy,
+                onTask = viewModel::selectCaptionTask,
+                onEngine = viewModel::selectProcessingEngine,
+                onDisconnect = onDisconnectOpenAi
             )
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -241,12 +264,17 @@ fun MainScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (!setup.isVisible) {
-                        Text("번역 언어", style = MaterialTheme.typography.titleMedium)
+                        val engine = if (ui.runtime.running || ui.runtime.stopping)
+                            ui.runtime.processingEngine else ui.settings.processingEngine
+                        val task = if (ui.runtime.running || ui.runtime.stopping)
+                            ui.runtime.captionTask else ui.settings.task
+                        Text("${engine.optionLabel} · ${task.optionLabel}",
+                            style = MaterialTheme.typography.titleMedium)
                         Text(selectionLabel, fontWeight = FontWeight.Medium)
                         Text(statusLabel, style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
-                        Text("선택한 번역 방식", style = MaterialTheme.typography.labelMedium,
+                        Text("선택한 자막 설정", style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(selectionLabel, style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium)
@@ -276,7 +304,9 @@ fun MainScreen(
                             onRequestAudioPermission = onRequestAudioPermission,
                             onOpenOverlaySettings = onOpenOverlaySettings,
                             onPrepareModels = viewModel::prepareSelectedTranslationModel,
-                            onCancelModelPreparation = onCancelModelPreparation
+                            onCancelModelPreparation = onCancelModelPreparation,
+                            onRequestOpenAiPairing = { showOpenAiPairing = true },
+                            openAiPairingBusy = ui.openAiPairingBusy
                         )
                     }
                 }
@@ -369,7 +399,7 @@ fun MainScreen(
                 }
                 Text(if (ui.settings.audioSource == AudioSource.SYSTEM)
                     "앱에서 캡처를 허용한 동영상 소리만 인식합니다."
-                    else "마이크로 들어오는 주변 음성을 번역합니다.",
+                    else "마이크로 들어오는 주변 음성을 사용합니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -377,7 +407,7 @@ fun MainScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("음성 언어", style = MaterialTheme.typography.titleMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                if (!automaticOnlineTranslation) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     for ((code, label) in listOf(
                         RecognitionLanguages.AUTO to "자동 감지",
@@ -398,9 +428,12 @@ fun MainScreen(
                         ) { Text(label) }
                     }
                 }
-                Text("번역 결과: 한국어", fontWeight = FontWeight.Medium)
+                Text(if (ui.settings.task == CaptionTask.TRANSLATE) "번역 결과: 한국어" else "인식한 언어로 자막 표시",
+                    fontWeight = FontWeight.Medium)
                 Text(
-                    if (ui.settings.sourceLanguageCode == RecognitionLanguages.AUTO)
+                    if (automaticOnlineTranslation)
+                        "OpenAI가 입력 언어를 자동으로 감지합니다."
+                    else if (ui.settings.sourceLanguageCode == RecognitionLanguages.AUTO)
                         "음성을 구간별로 감지합니다. 짧거나 여러 언어가 섞인 발화는 정확하지 않을 수 있습니다."
                     else "선택한 언어로 인식합니다. 여러 언어가 섞이면 자동 감지를 선택하세요.",
                     style = MaterialTheme.typography.bodySmall,
@@ -686,7 +719,9 @@ fun MainScreen(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         shape = RectangleShape
                     ) { Text("저장된 번역 기록 관리") }
-                    Text("음성 인식·번역은 기기에서 처리합니다. 광고 SDK는 동의 및 구독 상태를 확인한 후 홈에서만 사용하며, 음성·자막은 광고·결제 요청에 포함하지 않습니다.",
+                    Text(if (ui.openAiConnection != OpenAiConnection.UNAVAILABLE)
+                        "오프라인 엔진은 기기에서 처리합니다. OpenAI 엔진은 동의한 세션의 음성을 연결 서버를 거쳐 전송하며 온라인 자막은 기록에 저장하지 않습니다. 음성·자막은 광고·결제 요청에 포함하지 않습니다."
+                    else "음성 인식·번역은 기기에서 처리합니다. 광고 SDK는 동의 및 구독 상태를 확인한 후 홈에서만 사용하며, 음성·자막은 광고·결제 요청에 포함하지 않습니다.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick = {
@@ -710,7 +745,9 @@ private fun StartSetupGuidance(
     onRequestAudioPermission: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onPrepareModels: () -> Unit,
-    onCancelModelPreparation: () -> Unit
+    onCancelModelPreparation: () -> Unit,
+    onRequestOpenAiPairing: () -> Unit,
+    openAiPairingBusy: Boolean
 ) {
     var showAllDetails by rememberSaveable(setup.isComplete) { mutableStateOf(false) }
     val deviceContext = LocalContext.current
@@ -728,7 +765,9 @@ private fun StartSetupGuidance(
             modifier = Modifier.fillMaxWidth()
         )
         if (setup.isComplete) {
-            Text("필수 권한과 모델 준비가 완료되었습니다. 아래에서 번역을 시작할 수 있습니다.",
+            Text(if (setup.openAiConnection == OpenAiConnection.PAIRED)
+                "OpenAI 연결과 권한 준비가 완료되었습니다. 아래에서 자막을 시작할 수 있습니다."
+            else "필수 권한과 모델 준비가 완료되었습니다. 아래에서 자막을 시작할 수 있습니다.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(
@@ -746,6 +785,28 @@ private fun StartSetupGuidance(
         }
 
         if (visibleSteps.isNotEmpty()) {
+            val connection = setup.openAiConnection
+            if (SetupStep.OPEN_AI_CONNECTION in visibleSteps && connection != null) SetupChecklistItem(
+                title = "OpenAI 연결",
+                status = when (connection) {
+                    OpenAiConnection.PAIRED -> "연결됨"
+                    OpenAiConnection.UNPAIRED -> "일회용 코드 필요"
+                    OpenAiConnection.UNAVAILABLE -> "이 빌드에서 사용 불가"
+                },
+                completed = connection == OpenAiConnection.PAIRED,
+                next = setup.nextStep == SetupStep.OPEN_AI_CONNECTION
+            ) {
+                if (connection == OpenAiConnection.UNPAIRED) {
+                    Button(onClick = onRequestOpenAiPairing, enabled = !openAiPairingBusy,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RectangleShape) {
+                        Text("연결 코드 입력")
+                    }
+                } else if (connection == OpenAiConnection.UNAVAILABLE) {
+                    Text("자막을 시작하려면 오프라인 엔진을 선택하세요.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             val audioReady = setup.audioPermissionAction == AudioPermissionAction.GRANTED
             val audioNext = setup.nextStep == SetupStep.AUDIO_PERMISSION
             if (SetupStep.AUDIO_PERMISSION in visibleSteps) SetupChecklistItem(
@@ -884,7 +945,7 @@ private fun NextSetupAction(
                 ) { Text(setup.modelActionLabel() ?: "모델 다운로드 (약 2.1GB)") }
             }
         }
-        null -> Unit
+        SetupStep.OPEN_AI_CONNECTION, null -> Unit
     }
 }
 

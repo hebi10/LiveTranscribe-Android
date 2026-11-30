@@ -65,4 +65,36 @@ class CaptionStartGateTest {
         assertTrue(restored.busy)
         assertTrue(restored.audioPermissionResult(granted = true))
     }
+
+    @Test fun deniedCloudConsentCannotRequestPermissionsOrBeReused() {
+        val gate = CaptionStartGate()
+        assertTrue(gate.begin())
+        assertTrue(gate.awaitCloudConsent())
+        assertFalse(gate.requestAudioPermission(forStart = true))
+        assertFalse(gate.takeCloudConsent())
+        gate.cancel()
+        assertFalse(gate.acceptCloudConsent())
+        assertTrue(gate.begin())
+        assertFalse(gate.takeCloudConsent())
+    }
+
+    @Test fun cloudConsentIsConsumedOnceAndDoesNotSurviveRecreation() {
+        val gate = CaptionStartGate()
+        gate.begin()
+        gate.awaitCloudConsent()
+        assertFalse(CaptionStartGate(gate.savedStage).busy)
+        assertTrue(gate.acceptCloudConsent())
+        assertTrue(gate.requestAudioPermission(forStart = true))
+        val restoredAudio = CaptionStartGate(gate.savedStage)
+        assertTrue(restoredAudio.busy)
+        assertFalse(restoredAudio.audioPermissionResult(granted = true))
+        assertTrue(gate.audioPermissionResult(granted = true))
+        gate.awaitProjection()
+        val restoredProjection = CaptionStartGate(gate.savedStage)
+        assertTrue(restoredProjection.busy)
+        assertFalse(restoredProjection.projectionResult(granted = true))
+        assertTrue(gate.projectionResult(granted = true))
+        assertTrue(gate.takeCloudConsent())
+        assertFalse(gate.takeCloudConsent())
+    }
 }

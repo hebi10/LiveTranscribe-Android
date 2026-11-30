@@ -38,10 +38,13 @@ import com.charles.livecaptionn.service.MediaProjectionHolder
 import com.charles.livecaptionn.service.preparedCaptionStart
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.CaptionPlacement
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.ui.AudioPermissionAction
 import com.charles.livecaptionn.ui.audioPermissionAction
 import com.charles.livecaptionn.ui.CaptionStartGate
+import com.charles.livecaptionn.ui.OpenAiStartConsent
 import com.charles.livecaptionn.ui.HistoryScreen
 import com.charles.livecaptionn.ui.CaptionScreen
 import com.charles.livecaptionn.ui.CaptionToolsScreen
@@ -76,6 +79,8 @@ class MainActivity : ComponentActivity() {
     private var companionLaunchPending = false
     private var startGate = CaptionStartGate()
     private var startPending by mutableStateOf(false)
+    private var pendingCaptionSettings: CaptionSettings? = null
+    private var cloudConsentSettings by mutableStateOf<CaptionSettings?>(null)
     private var completedAudioPermissionRequest = false
     private var audioPermissionSettingsRequired by mutableStateOf(false)
     private lateinit var mainViewModel: MainViewModel
@@ -93,9 +98,12 @@ class MainActivity : ComponentActivity() {
             val resumeStart = startGate.audioPermissionResult(granted)
             syncStartPending()
             if (resumeStart) continueStartCaptioning()
-            else if (!granted) setError(if (audioPermissionSettingsRequired)
-                "음성 녹음 권한이 거부되었습니다. 앱 설정에서 마이크 권한을 허용해 주세요."
-                else "영상 음성과 마이크 인식 모두 음성 녹음 권한이 필요합니다.")
+            else {
+                pendingCaptionSettings = null
+                if (!granted) setError(if (audioPermissionSettingsRequired)
+                    "음성 녹음 권한이 거부되었습니다. 앱 설정에서 마이크 권한을 허용해 주세요."
+                    else "영상 음성과 마이크 인식 모두 음성 녹음 권한이 필요합니다.")
+            }
         }
 
     private val mediaProjectionLauncher =
@@ -105,10 +113,16 @@ class MainActivity : ComponentActivity() {
             val start = startGate.projectionResult(granted)
             syncStartPending()
             if (start) {
-                MediaProjectionHolder.set(result.resultCode, result.data!!.clone() as Intent)
-                startCaptionService(AudioSource.SYSTEM)
-            } else if (requested && !granted) {
-                setError("시스템 오디오 캡처 권한이 허용되지 않았습니다.")
+                lifecycleScope.launch {
+                    val settings = pendingCaptionSettings
+                        ?: (application as LiveCaptionApp).container.settingsRepository.settingsFlow.first()
+                    if (!startGate.servicePending) return@launch
+                    MediaProjectionHolder.set(result.resultCode, result.data!!.clone() as Intent)
+                    startCaptionService(settings.copy(audioSource = AudioSource.SYSTEM))
+                }
+            } else {
+                pendingCaptionSettings = null
+                if (requested && !granted) setError("시스템 오디오 캡처 권한이 허용되지 않았습니다.")
             }
         }
 
@@ -133,8 +147,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             app.container.runtimeStore.state.collect { runtime ->
                 if (runtime.running || runtime.status == RecognitionStatus.ERROR) {
-                    startGate.cancel()
-                    syncStartPending()
+                    cancelCaptionStart()
                 }
             }
         }
@@ -220,6 +233,7 @@ class MainActivity : ComponentActivity() {
                                         showCaptions = false
                                         showCaptionTools = true
                                     },
+                                    onDisconnectOpenAi = ::disconnectOpenAi,
                                     onCancelModelPreparation = vm::cancelModelPreparation,
                                     startPending = startPending,
                                     audioPermissionSettingsRequired = audioPermissionSettingsRequired,
@@ -246,6 +260,19 @@ class MainActivity : ComponentActivity() {
                             message = splitHelpMessage,
                             onDismiss = { showSplitHelp = false }
                         )
+                        cloudConsentSettings?.let { settings ->
+                            OpenAiStartConsent(
+                                source = settings.audioSource,
+                                task = settings.task,
+                                onAccept = {
+                                    if (startGate.acceptCloudConsent()) {
+                                        cloudConsentSettings = null
+                                        continueStartCaptioning()
+                                    }
+                                },
+                                onDismiss = ::cancelCaptionStart
+                            )
+                        }
                     }
                 }
             }
@@ -277,8 +304,7 @@ class MainActivity : ComponentActivity() {
         showCaptions = false
         showCaptionTools = false
         // Cancel the existing gate, retaining canceled pending permission results until delivered.
-        startGate.cancel()
-        syncStartPending()
+        cancelCaptionStart()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -294,6 +320,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (::subscriptionController.isInitialized) subscriptionController.refresh()
+        if (::mainViewModel.isInitialized) mainViewModel.refreshOpenAiConnection()
         refreshAudioPermissionAction()
         if (companionLaunchPending) {
             companionLaunchPending = false
@@ -327,8 +354,7 @@ class MainActivity : ComponentActivity() {
         refreshAudioPermissionAction()
         if (audioPermissionSettingsRequired) {
             // A settings return only refreshes permission state; starting always needs another tap.
-            startGate.cancel()
-            syncStartPending()
+            cancelCaptionStart()
             try {
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             } catch (_: RuntimeException) {
@@ -343,7 +369,8 @@ class MainActivity : ComponentActivity() {
 
     private fun startCaptioning() {
         val container = (application as LiveCaptionApp).container
-        if (container.runtimeStore.state.value.running || !startGate.begin()) return
+        val runtime = container.runtimeStore.state.value
+        if (runtime.running || runtime.stopping || mainViewModel.state.value.openAiPairingBusy || !startGate.begin()) return
         container.runtimeStore.update(::preparedCaptionStart)
         syncStartPending()
         continueStartCaptioning()
@@ -352,8 +379,22 @@ class MainActivity : ComponentActivity() {
     private fun continueStartCaptioning() {
         val app = application as LiveCaptionApp
         lifecycleScope.launch {
-            if (!startGate.busy) return@launch
-            val settings = app.container.settingsRepository.settingsFlow.first()
+            if (!startGate.checking) return@launch
+            val settings = pendingCaptionSettings ?: app.container.settingsRepository.settingsFlow.first()
+            if (!startGate.checking) return@launch
+            if (settings.processingEngine == CaptionProcessingEngine.OPENAI) {
+                val connectionError = openAiConnectionError()
+                if (connectionError != null) {
+                    setError(connectionError)
+                    return@launch
+                }
+                if (startGate.awaitCloudConsent()) {
+                    pendingCaptionSettings = settings
+                    cloudConsentSettings = settings
+                    return@launch
+                }
+            }
+            pendingCaptionSettings = settings
             if (settings.captionPlacement != CaptionPlacement.SPLIT_SCREEN &&
                 !Settings.canDrawOverlays(this@MainActivity)) {
                 setError("다른 앱 위에 표시 권한을 먼저 허용해 주세요.")
@@ -367,8 +408,7 @@ class MainActivity : ComponentActivity() {
                 requestMicrophonePermission(forStart = true)
                 return@launch
             }
-            if (!app.container.offlineModels.isReady() ||
-                !app.container.translationModels.isReady(settings.sourceLanguageCode)) {
+            if (!hasRequiredOfflineModels(settings)) {
                 mainViewModel.refreshModelPreparationState()
                 setError("음성·번역 모델 준비가 필요합니다. 앱의 '모델 다운로드'를 먼저 완료해 주세요.")
                 return@launch
@@ -386,24 +426,46 @@ class MainActivity : ComponentActivity() {
                     syncStartPending()
                     mediaProjectionLauncher.launch(capture)
                 }
-                AudioSource.MIC -> startCaptionService(AudioSource.MIC)
+                AudioSource.MIC -> startCaptionService(settings)
             }
         }
     }
 
     private fun setError(message: String) {
-        startGate.cancel()
-        syncStartPending()
+        cancelCaptionStart()
         (application as LiveCaptionApp).container.runtimeStore.update {
             it.copy(running = false, status = RecognitionStatus.ERROR, lastError = message)
         }
     }
 
-    private fun startCaptionService(source: AudioSource) {
+    private fun hasRequiredOfflineModels(settings: CaptionSettings): Boolean {
+        if (settings.processingEngine == CaptionProcessingEngine.OPENAI) return true
         val container = (application as LiveCaptionApp).container
+        return container.offlineModels.isReady() &&
+            container.translationModels.isReady(settings.sourceLanguageCode)
+    }
+
+    private fun openAiConnectionError(): String? {
+        val client = (application as LiveCaptionApp).container.cloudCaptionClient
+        return when {
+            !client.isConfigured -> "이 빌드에서는 OpenAI 엔진을 사용할 수 없습니다. 오프라인 엔진을 선택하세요."
+            !client.isPaired -> "OpenAI 연결이 필요합니다. 앱에서 일회용 연결 코드를 등록하세요."
+            else -> null
+        }
+    }
+
+    private fun startCaptionService(settings: CaptionSettings) {
+        val usesOpenAi = settings.processingEngine == CaptionProcessingEngine.OPENAI
+        if (usesOpenAi) {
+            val connectionError = openAiConnectionError()
+            if (connectionError != null || !startGate.takeCloudConsent()) {
+                MediaProjectionHolder.clear()
+                setError(connectionError ?: "OpenAI로 음성을 보내려면 새로운 자막 시작 요청에서 동의해 주세요.")
+                return
+            }
+        }
         // Permission results may arrive after files changed; never trust a stale READY screen.
-        if (!container.offlineModels.isReady() ||
-            !container.translationModels.isReady(mainViewModel.state.value.settings.sourceLanguageCode)) {
+        if (!hasRequiredOfflineModels(settings)) {
             MediaProjectionHolder.clear()
             mainViewModel.refreshModelPreparationState()
             setError("음성·번역 모델 준비가 필요합니다. 앱의 '모델 다운로드'를 먼저 완료해 주세요.")
@@ -413,12 +475,15 @@ class MainActivity : ComponentActivity() {
         syncStartPending()
         val intent = Intent(this, CaptionForegroundService::class.java).apply {
             action = CaptionForegroundService.ACTION_START
-            putExtra(CaptionForegroundService.EXTRA_AUDIO_SOURCE, source.name)
+            putExtra(CaptionForegroundService.EXTRA_AUDIO_SOURCE, settings.audioSource.name)
+            putExtra(CaptionForegroundService.EXTRA_PROCESSING_ENGINE, settings.processingEngine.name)
+            putExtra(CaptionForegroundService.EXTRA_CAPTION_TASK, settings.task.name)
+            if (usesOpenAi) putExtra(CaptionForegroundService.EXTRA_OPENAI_CONSENT, true)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
             else startService(intent)
-            if (mainViewModel.state.value.settings.captionPlacement == CaptionPlacement.SPLIT_SCREEN) {
+            if (settings.captionPlacement == CaptionPlacement.SPLIT_SCREEN) {
                 showCaptions = true
                 showHistory = false
             }
@@ -428,14 +493,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun stopCaptionService() {
-        val servicePending = startGate.servicePending
+    private fun cancelCaptionStart() {
+        pendingCaptionSettings = null
+        cloudConsentSettings = null
         startGate.cancel()
         syncStartPending()
-        if (!servicePending && !(application as LiveCaptionApp).container.runtimeStore.state.value.running) return
+    }
+
+    private fun stopCaptionService(stopAction: String = CaptionForegroundService.ACTION_STOP) {
+        val servicePending = startGate.servicePending
+        cancelCaptionStart()
+        val runtime = (application as LiveCaptionApp).container.runtimeStore.state.value
+        if (!servicePending && !runtime.running && !runtime.stopping) return
         startService(Intent(this, CaptionForegroundService::class.java).apply {
-            action = CaptionForegroundService.ACTION_STOP
+            action = stopAction
         })
+    }
+
+    private fun disconnectOpenAi() {
+        val runtime = (application as LiveCaptionApp).container.runtimeStore.state.value
+        if (((runtime.running || runtime.stopping) && runtime.processingEngine == CaptionProcessingEngine.OPENAI) ||
+            pendingCaptionSettings?.processingEngine == CaptionProcessingEngine.OPENAI) {
+            runCatching { stopCaptionService(CaptionForegroundService.ACTION_REVOKE_CLOUD_CONSENT) }
+        }
+        mainViewModel.disconnectOpenAi()
     }
     private fun sendCaptionAction(action: String, languageCode: String? = null) {
         val runtime = (application as LiveCaptionApp).container.runtimeStore.state.value

@@ -1,6 +1,8 @@
 package com.charles.livecaptionn.service
 
 import com.charles.livecaptionn.settings.CaptionPlacement
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.overlay.MAX_OVERLAY_MESSAGES
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.speech.RecognitionStatus
@@ -74,7 +76,9 @@ data class CaptionRuntimeState(
     /** Queue wait plus translation compute time for the most recently completed request. */
     val translationElapsedMs: Long = 0L,
     val recognitionLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
-    val translationLatency: CaptionLatencyWindow = CaptionLatencyWindow()
+    val translationLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
+    val processingEngine: CaptionProcessingEngine = CaptionProcessingEngine.OFFLINE,
+    val captionTask: CaptionTask = CaptionTask.TRANSLATE
 ) {
     val phase: CaptionPhase get() = when {
         stopping -> CaptionPhase.STOPPING
@@ -202,13 +206,21 @@ internal fun completedCaptionSession(
     recognitionElapsedMs: Long = 0L,
     translationElapsedMs: Long = 0L,
     recognitionLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
-    translationLatency: CaptionLatencyWindow = CaptionLatencyWindow()
+    translationLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
+    processingEngine: CaptionProcessingEngine = CaptionProcessingEngine.OFFLINE,
+    captionTask: CaptionTask = CaptionTask.TRANSLATE
 ): CaptionRuntimeState {
     val error = terminalFailure ?: previousFailure ?: if (!drained)
         "번역 종료 시간이 초과되어 마지막 일부 문장이 저장되지 않았습니다." else null
     val completedLines = if (sessionPlacement == CaptionPlacement.SPLIT_SCREEN)
-        retainedLines.filter { it.isFinal && it.finalTranslationCommitted &&
-            it.originalText.isNotBlank() && it.translatedText.isNotBlank() }.takeLast(MAX_OVERLAY_MESSAGES)
+        retainedLines.filter { line ->
+            line.isFinal && when {
+                captionTask == CaptionTask.TRANSCRIBE -> line.originalText.isNotBlank()
+                processingEngine == CaptionProcessingEngine.OPENAI ->
+                    line.finalTranslationCommitted && line.translatedText.isNotBlank()
+                else -> line.finalTranslationCommitted && line.originalText.isNotBlank() && line.translatedText.isNotBlank()
+            }
+        }.takeLast(MAX_OVERLAY_MESSAGES)
             .map { it.copy(correctionRanges = emptyList(), correctionHighlightUntilMs = 0L) }
         else emptyList()
     return CaptionRuntimeState(
@@ -221,6 +233,8 @@ internal fun completedCaptionSession(
         translationElapsedMs = translationElapsedMs,
         recognitionLatency = recognitionLatency,
         translationLatency = translationLatency,
+        processingEngine = processingEngine,
+        captionTask = captionTask,
         status = if (error == null) RecognitionStatus.IDLE else RecognitionStatus.ERROR,
         lastError = error,
         restartLanguageCode = restartLanguageCode,

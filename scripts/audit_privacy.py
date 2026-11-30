@@ -7,12 +7,14 @@ root = Path(__file__).resolve().parents[1]
 app = root / "app"
 manifest = (app / "src/main/AndroidManifest.xml").read_text(encoding="utf-8")
 build = (app / "build.gradle.kts").read_text(encoding="utf-8")
+caption_websocket_dependency = r'^\s*implementation\("com\.squareup\.okhttp3:okhttp:5\.4\.0"\)\s*$'
+build_without_caption_websocket = re.sub(caption_websocket_dependency, "", build, count=1, flags=re.MULTILINE)
 blocked_dependencies = (
     "firebase", "play-services-ads", "retrofit", "okhttp",
     "work-runtime", "google-services", "mlkit", "play-services"
 )
 for item in blocked_dependencies:
-    if item in build.lower():
+    if item in build_without_caption_websocket.lower():
         raise SystemExit(f"Forbidden runtime dependency: {item}")
 android = "{http://schemas.android.com/apk/res/android}"
 tools = "{http://schemas.android.com/tools}"
@@ -57,14 +59,15 @@ history_store = app / "src/main/java/com/charles/livecaptionn/data/TranscriptHis
 if "context.noBackupFilesDir" not in history_store.read_text(encoding="utf-8"):
     raise SystemExit("Transcript history must use noBackupFilesDir")
 bad_patterns = (
-    r'\bokhttp3\.',
     r'\bretrofit2\.',
     r'\bFirebaseApp\b',
     r'\bIntent\.ACTION_SEND\b',
     r'\bBuildConfig\.UPDATE_REPO_OWNER\b',
-    r'\bHttpLoggingInterceptor\b'
+    r'\bHttpLoggingInterceptor\b',
+    r'api\.openai\.com'
 )
 transport = app / "src/main/java/com/charles/livecaptionn/models/ModelDownloadTransport.kt"
+caption_transport = app / "src/main/java/com/charles/livecaptionn/cloud/RelayCaptionTransport.kt"
 monetization_root = app / "src/main/java/com/charles/livecaptionn/monetization"
 purchase_transport = monetization_root / "PurchaseVerifier.kt"
 if not all(value in build for value in (
@@ -79,6 +82,8 @@ if not all(value in build for value in (
 network_pattern = r'\b(?:java\.net\.(?:URL|HttpURLConnection|Socket)|javax\.net\.ssl\.HttpsURLConnection)\b'
 for path in (app / "src/main/java").rglob("*.kt"):
     text = path.read_text(encoding="utf-8")
+    if path != caption_transport and re.search(r'\bokhttp3\.', text):
+        raise SystemExit(f"Forbidden behavior in {path.relative_to(root)}: caption relay transport must stay isolated")
     if path == transport:
         if not re.search(r'requestMethod\s*=\s*"GET"', text) or not re.search(r'doOutput\s*=\s*false', text):
             raise SystemExit("Model transport must use GET without a request body")
@@ -111,6 +116,6 @@ assert (root / "scripts/prepare_language_id.py").exists(), "Language ID model in
 assert (root / "app/src/main/java/com/charles/livecaptionn/speech/OfflineSpokenLanguageIdentifier.kt").exists()
 assert (root / "app/src/main/java/com/charles/livecaptionn/translation/TranslationModelSetup.kt").exists()
 assert (root / "app/src/main/java/com/charles/livecaptionn/speech/LanguageRecommendationTracker.kt").exists()
-print("OK: model GET and isolated HTTPS purchase-token verification / Play Integrity only; caption/audio isolation and backup exclusions checked")
+print("OK: isolated model GET, billing and caption relay network boundaries; backup exclusions checked")
 print("Static source audit only: SDK internals/telemetry, merged manifest and device traffic unverified")
 
