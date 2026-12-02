@@ -35,7 +35,7 @@ internal class CaptureLifecycle(
         true
     }
 
-    suspend fun stop() = withContext(NonCancellable) {
+    suspend fun stop(afterInterrupt: suspend () -> Unit = {}) = withContext(NonCancellable) {
         stopMutex.withLock {
             val current = synchronized(lock) {
                 stopping = true
@@ -45,7 +45,11 @@ internal class CaptureLifecycle(
                 try {
                     current.second?.requestStop { current.first?.cancel() }
                 } finally {
-                    current.first?.join()
+                    try {
+                        afterInterrupt()
+                    } finally {
+                        current.first?.join()
+                    }
                 }
             } finally {
                 synchronized(lock) {

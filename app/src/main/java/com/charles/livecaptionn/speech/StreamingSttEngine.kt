@@ -10,8 +10,10 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.CoroutineContext
 import androidx.core.content.ContextCompat
 import com.charles.livecaptionn.settings.AudioSource
@@ -24,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /** Captures PCM continuously; local recognition runs in a separate bounded worker. */
@@ -53,6 +56,7 @@ internal class StreamingSttEngine(
 
     private val lifecycle = CaptureLifecycle(scope, Dispatchers.IO)
     private val signals = CaptureSignalState(onError, { statusMutable.value = it }, onHint)
+    private val projectionStopped = AtomicBoolean(false)
 
     override fun start() {
         lifecycle.start { owner ->
@@ -63,7 +67,7 @@ internal class StreamingSttEngine(
 
     override suspend fun stop() {
         preventCloudInput()
-        lifecycle.stop()
+        lifecycle.stop { withContext(Dispatchers.IO) { stopMediaProjection() } }
         val drained = cloud?.finish() ?: true
         signals.stopped()?.let { throw IllegalStateException(it) }
         check(drained) { "OpenAI에서 마지막 음성 구간의 처리를 완료하지 못했습니다." }
@@ -86,7 +90,14 @@ internal class StreamingSttEngine(
     override fun resume() {
         if (!lifecycle.isRunning) return
         cloud?.resume()
-        signals.resume()
+        signals.resume(listening = cloud == null)
+    }
+
+    private fun stopMediaProjection() {
+        val projection = mediaProjection ?: return
+        if (projectionStopped.compareAndSet(false, true)) {
+            try { projection.stop() } catch (_: RuntimeException) { }
+        }
     }
 
     private suspend fun runCapture(owner: CaptureLifecycle.Owner) {
@@ -157,9 +168,10 @@ internal class StreamingSttEngine(
                 signals.fail(defaultMessage)
             }
         } finally {
-            // Only this owning worker finalizes and releases resources. stop() joins it.
+            // Capture resources are independent of the copied audio in the native queue.
             owner.clearInterrupt()
             try { record?.stop() } catch (_: Throwable) {}
+            try { record?.release() } catch (_: Throwable) {}
             try {
                 try {
                     pipeline?.finish()
@@ -170,10 +182,10 @@ internal class StreamingSttEngine(
                     signals.fail(failure.message ?: "마지막 음성 구간을 처리하지 못했습니다.")
                 }
             } finally {
-                try { record?.release() } catch (_: Throwable) {}
-                if (pipeline == null) localSession?.close()
-                if (audioSource == AudioSource.SYSTEM) {
-                    try { mediaProjection?.stop() } catch (_: Throwable) {}
+                try {
+                    if (pipeline == null) localSession?.close()
+                } finally {
+                    stopMediaProjection()
                 }
             }
         }
@@ -186,10 +198,13 @@ internal class StreamingSttEngine(
     ) {
         val buffer = ByteArray(CHUNK_BYTES)
         var silentChunkStreak = 0
-        var sawAnyAudioEver = false
+        val playbackSignal = if (audioSource == AudioSource.SYSTEM) PlaybackSignalWatchdog { missing ->
+            signals.hint(NO_CAPTURABLE_AUDIO_MESSAGE.takeIf { missing })
+        } else null
         val intervalPcm = ByteArrayOutputStream()
         var voicedChunks = 0
         val audioBoundary = CaptureAudioBoundary(signals, resumeGenerationAtStart) {
+            playbackSignal?.reset()
             pipeline?.pauseBoundary()
             intervalPcm.reset()
             voicedChunks = 0
@@ -207,6 +222,7 @@ internal class StreamingSttEngine(
             }
 
             if (cloud != null && !cloud.isReady) {
+                signals.connecting()
                 if (!cloud.awaitReady()) {
                     delay(20)
                     continue
@@ -216,7 +232,8 @@ internal class StreamingSttEngine(
                     if (signals.paused || !cloud.isReady) break
                 }
                 if (!audioBoundary.acceptRead() || !cloud.isReady) continue
-                signals.ready()
+                playbackSignal?.reset()
+                signals.ready(listening = false)
             }
 
             val read = record.read(buffer, 0, buffer.size)
@@ -226,33 +243,18 @@ internal class StreamingSttEngine(
                 throw IllegalStateException("오디오 읽기에 실패했습니다 ($read). 오디오 소스를 확인하고 다시 시작해 주세요.")
             }
             if (!audioBoundary.acceptRead()) continue
+            val avgAbs = averageAbsAmplitude(buffer, read)
+            playbackSignal?.observe(hasSignal = avgAbs > 0, nowMs = SystemClock.elapsedRealtime())
             if (read == 0) {
                 delay(10)
                 continue
             }
 
-            val avgAbs = averageAbsAmplitude(buffer, read)
             val isSilent = avgAbs < SILENCE_AVERAGE_ABS_THRESHOLD
-
-            if (isSilent) {
-                silentChunkStreak += 1
-                // For system audio, flag when we've been silent for a long time so the
-                // user knows nothing is actually playing.
-                if (audioSource == AudioSource.SYSTEM &&
-                    !sawAnyAudioEver &&
-                    silentChunkStreak >= SILENT_CHUNKS_BEFORE_SYSTEM_HINT
-                ) {
-                    signals.hint(NO_CAPTURABLE_AUDIO_MESSAGE)
-                }
-            } else {
-                silentChunkStreak = 0
-                sawAnyAudioEver = true
-                signals.hint(null)
-            }
+            silentChunkStreak = if (isSilent) silentChunkStreak + 1 else 0
 
             if (cloud != null) {
-                cloud.offerPcm(buffer, read)
-                signals.listening()
+                if (cloud.offerPcm(buffer, read)) signals.listening()
                 continue
             }
 
@@ -358,9 +360,8 @@ internal class StreamingSttEngine(
         private const val MIN_LANGUAGE_AUDIO_BYTES = SAMPLE_RATE * 2
         private const val MAX_LANGUAGE_AUDIO_BYTES = SAMPLE_RATE * 2 * 15
         private const val SILENCE_AVERAGE_ABS_THRESHOLD = 120
-        private const val SILENT_CHUNKS_BEFORE_SYSTEM_HINT = 30 // ~3s of silence
         private const val NO_CAPTURABLE_AUDIO_MESSAGE =
-            "영상 앱을 재생하고 음소거를 해제해 주세요. 캡처가 허용된 앱만 지원합니다."
+            "캡처된 재생 소리가 없습니다. 영상의 재생과 음소거 상태를 확인해 주세요. 일부 앱은 소리 캡처를 제한합니다."
 
         private fun averageAbsAmplitude(pcmData: ByteArray, length: Int): Int {
             var sum = 0L

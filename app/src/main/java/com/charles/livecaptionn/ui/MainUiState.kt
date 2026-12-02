@@ -4,6 +4,7 @@ import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.translation.TranslationModelState
 import com.charles.livecaptionn.translation.ModelSetupStage
@@ -16,12 +17,21 @@ data class MainUiState(
     val translationModel: TranslationModelState = TranslationModelState(),
     val hasOpenAiApiKey: Boolean = false,
     val openAiKeyBusy: Boolean = false,
-    val openAiKeyError: String? = null
+    val openAiKeyError: String? = null,
+    val recognitionModel: TranslationModelState = TranslationModelState()
 ) {
-    /** Automatic and fixed language modes share the same speech and translation model files. */
+    val selectedOfflineModel: TranslationModelState get() =
+        if (settings.task == CaptionTask.TRANSCRIBE) recognitionModel else translationModel
+    val activeModelDownload: Pair<CaptionTask, TranslationModelState>? get() = when {
+        translationModel.stage == ModelSetupStage.DOWNLOADING -> CaptionTask.TRANSLATE to translationModel
+        recognitionModel.stage == ModelSetupStage.DOWNLOADING -> CaptionTask.TRANSCRIBE to recognitionModel
+        else -> null
+    }
     val modelReady: Boolean get() = RecognitionLanguages.isValidMode(settings.sourceLanguageCode) &&
+        selectedOfflineModel.stage == ModelSetupStage.READY
+    val translationReady: Boolean get() = RecognitionLanguages.isValidMode(settings.sourceLanguageCode) &&
         translationModel.stage == ModelSetupStage.READY
-    val translationReady: Boolean get() = modelReady
+    val hasLastCaptions: Boolean get() = !runtime.running && !runtime.stopping && runtime.transcriptLines.isNotEmpty()
     val usesOpenAi: Boolean get() = settings.processingEngine == CaptionProcessingEngine.OPENAI
     val overlayPermissionRequired: Boolean get() = settings.captionPlacement != CaptionPlacement.SPLIT_SCREEN
     val placementSelectionEnabled: Boolean get() = !runtime.running && !runtime.stopping

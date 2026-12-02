@@ -31,6 +31,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import com.charles.livecaptionn.cloud.OPENAI_KEY_FORMAT
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
@@ -111,6 +112,7 @@ private fun CaptionOption(label: String, isSelected: Boolean, enabled: Boolean, 
 @Composable
 internal fun OpenAiApiKeyDialog(hasRegisteredKey: Boolean, onSave: (String) -> Unit, onDismiss: () -> Unit) {
     var enteredKey by remember { mutableStateOf("") }
+    var invalidFormat by remember { mutableStateOf(false) }
     val dismiss = {
         enteredKey = ""
         onDismiss()
@@ -124,9 +126,16 @@ internal fun OpenAiApiKeyDialog(hasRegisteredKey: Boolean, onSave: (String) -> U
             Column(Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("본인의 OpenAI API 프로젝트에서 발급한 키를 입력하세요. 키는 이 기기에 암호화해 저장합니다. 유효 여부는 자막을 시작할 때 확인합니다.")
-                OutlinedTextField(value = enteredKey, onValueChange = { enteredKey = it },
+                OutlinedTextField(value = enteredKey, onValueChange = {
+                    enteredKey = it
+                    invalidFormat = false
+                },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("OpenAI API 키") },
+                    isError = invalidFormat,
+                    supportingText = if (invalidFormat) {
+                        { Text("OpenAI API 프로젝트에서 발급한 키 형식을 확인해 주세요.") }
+                    } else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     visualTransformation = PasswordVisualTransformation())
             }
@@ -134,8 +143,12 @@ internal fun OpenAiApiKeyDialog(hasRegisteredKey: Boolean, onSave: (String) -> U
         confirmButton = {
             Button(onClick = {
                 val key = enteredKey.trim()
-                enteredKey = ""
-                onSave(key)
+                if (OPENAI_KEY_FORMAT.matches(key)) {
+                    enteredKey = ""
+                    onSave(key)
+                } else {
+                    invalidFormat = true
+                }
             }, shape = RectangleShape,
                 enabled = enteredKey.isNotBlank(), modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("저장")
@@ -174,6 +187,9 @@ internal fun OpenAiStartConsent(
             Column(Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("$result 위해 $audio 데이터를 OpenAI에 직접 실시간으로 전송합니다.")
+                if (source == AudioSource.SYSTEM) {
+                    Text("같은 기기에서 동시에 재생되는 다른 앱의 소리도 캡처가 허용된 경우 함께 전송될 수 있습니다.")
+                }
                 Text("API 사용료는 등록한 키가 속한 OpenAI 프로젝트에 청구됩니다.")
                 Text("앱은 온라인 음성과 자막을 기록으로 저장하지 않습니다. 일시정지하거나 중지하면 새 음성 전송을 멈춥니다.")
             }

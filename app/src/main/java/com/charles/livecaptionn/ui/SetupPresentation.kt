@@ -1,6 +1,16 @@
 package com.charles.livecaptionn.ui
 
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.translation.ModelSetupStage
+
+internal fun MainSetupState.modelDownloadSize(): String {
+    if (totalBytes <= 0 && modelTask == CaptionTask.TRANSLATE) return "약 2.1GB"
+    if (totalBytes <= 0) return "약 990MB"
+    val megabytes = ((totalBytes + 500_000L) / 1_000_000L).coerceAtLeast(1L)
+    if (megabytes < 1_000L) return "약 ${megabytes}MB"
+    val tenths = (megabytes + 50L) / 100L
+    return "약 ${tenths / 10}.${tenths % 10}GB"
+}
 
 internal fun MainSetupState.modelStatusLabel(): String = when (modelStage) {
     ModelSetupStage.READY -> "준비 완료"
@@ -10,7 +20,7 @@ internal fun MainSetupState.modelStatusLabel(): String = when (modelStage) {
         else "모델 다운로드 중"
     ModelSetupStage.ERROR -> "모델 준비 오류 · 복구 필요"
     ModelSetupStage.NOT_DOWNLOADED, null ->
-        if (canResumeModelPreparation) "이어받기 가능" else "다운로드 필요 · 약 2.1GB"
+        if (canResumeModelPreparation) "이어받기 가능" else "다운로드 필요 · ${modelDownloadSize()}"
 }
 
 internal fun MainSetupState.modelActionLabel(): String? {
@@ -18,7 +28,7 @@ internal fun MainSetupState.modelActionLabel(): String? {
     return when {
         canResumeModelPreparation -> "모델 다운로드 이어받기"
         modelStage == ModelSetupStage.ERROR -> "모델 다운로드 다시 시도"
-        else -> "모델 다운로드 (약 2.1GB)"
+        else -> "모델 다운로드 (${modelDownloadSize()})"
     }
 }
 
@@ -68,10 +78,10 @@ internal fun MainSetupState.overlayPermissionGuidance(): String =
 /** The message never presents a download as installed until integrity verification succeeds. */
 internal fun MainSetupState.modelStageGuidance(): String? = when (modelStage) {
     ModelSetupStage.CHECKING ->
-        "다운로드한 파일을 검증하고 있습니다. 완료되기 전에는 번역을 시작할 수 없습니다."
+        "다운로드한 파일을 검증하고 있습니다. 완료되기 전에는 자막을 시작할 수 없습니다."
     ModelSetupStage.DOWNLOADING ->
         if ((downloadProgress ?: 0f) >= 1f)
-            "다운로드된 파일을 확인하고 있습니다. 파일 검증이 끝나야 번역을 시작할 수 있습니다."
+            "다운로드된 파일을 확인하고 있습니다. 파일 검증이 끝나야 자막을 시작할 수 있습니다."
         else "다운로드 중에는 앱을 열어 두세요. 중단해도 남은 파일부터 이어받을 수 있습니다."
     ModelSetupStage.READY ->
         "자동 감지·일본어·영어는 검증된 같은 모델을 사용합니다."
@@ -85,7 +95,7 @@ internal fun MainSetupState.modelPreparationGuidance(): String = when {
         "연결·저장 공간을 확인한 뒤 다시 시도해 주세요."
     canResumeModelPreparation ->
         "이전 다운로드에서 이어받습니다. 네트워크 연결을 확인해 주세요."
-    else -> "처음 사용할 때 약 2.1GB를 다운로드합니다. Wi-Fi와 충분한 저장 공간을 확인해 주세요. 모바일 데이터 사용 시 요금이 발생할 수 있습니다."
+    else -> "처음 사용할 때 ${modelDownloadSize()}를 다운로드합니다. Wi-Fi와 충분한 저장 공간을 확인해 주세요. 모바일 데이터 사용 시 요금이 발생할 수 있습니다."
 }
 
 /** Estimates only missing model bytes; the downloader performs the authoritative space check. */

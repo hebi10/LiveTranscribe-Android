@@ -247,13 +247,26 @@ class MainSetupStateTest {
         }
     }
 
-    @Test fun offlineEngineKeepsItsExistingModelRequirementsForBothTasks() {
-        for (task in CaptionTask.entries) {
-            val offline = ready.copy(settings = ready.settings.copy(task = task))
-            assertTrue(offline.canStart)
-            val missing = offline.copy(translationModel = TranslationModelState("en", ModelSetupStage.NOT_DOWNLOADED))
-            assertFalse(missing.canStart)
-            assertEquals(SetupStep.MODELS, missing.setupState().nextStep)
-        }
+    @Test fun readySpeechCanStartWhileTranslationDownloadRemainsObservable() {
+        val offline = ready.copy(
+            settings = ready.settings.copy(task = CaptionTask.TRANSCRIBE),
+            recognitionModel = TranslationModelState("en", ModelSetupStage.READY),
+            translationModel = TranslationModelState("en", ModelSetupStage.DOWNLOADING)
+        )
+        assertTrue(offline.canStart)
+        assertEquals(CaptionTask.TRANSLATE, offline.activeModelDownload?.first)
+        assertEquals(ModelSetupStage.READY, offline.setupState().modelStage)
+
+        val translate = offline.copy(settings = offline.settings.copy(task = CaptionTask.TRANSLATE))
+        assertFalse(translate.canStart)
+        assertEquals(SetupStep.MODELS, translate.setupState().nextStep)
+
+        val online = translate.copy(
+            settings = translate.settings.copy(processingEngine = CaptionProcessingEngine.OPENAI),
+            hasOpenAiApiKey = true
+        )
+        assertTrue(online.canStart)
+        assertEquals(CaptionTask.TRANSLATE, online.activeModelDownload?.first)
+        assertFalse(online.setupState().canCancelModelPreparation)
     }
 }

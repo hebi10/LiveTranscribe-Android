@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.MoreVert
@@ -91,9 +92,14 @@ fun CaptionScreen(
     onAcceptLanguage: (String) -> Unit,
     onDismissLanguage: () -> Unit,
     startPending: Boolean = false,
+    reviewOnly: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val presentation = buildOverlayUiState(ui.runtime, ui.settings)
+    val displaySettings = if (reviewOnly) ui.settings.copy(
+        captionDisplayMode = CaptionDisplayMode.CHAT,
+        readingFocusMode = false
+    ) else ui.settings
+    val presentation = buildOverlayUiState(ui.runtime, displaySettings)
     val messages = visibleOverlayMessages(presentation)
     val reader = rememberSaveable(saver = CaptionReaderSaver) { CaptionReadingState(sessionId = ui.runtime.sessionId) }
     var readingView by remember { mutableStateOf<CaptionReadingView?>(null) }
@@ -133,31 +139,35 @@ fun CaptionScreen(
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
                     .padding(start = if (compact) 8.dp else 16.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
+                    if (reviewOnly) IconButton(onClick = onSettings, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "홈으로")
+                    }
                     Column(Modifier.weight(1f).heightIn(min = 48.dp)
                         .clickable(onClickLabel = "상태와 알림 보기", role = Role.Button) { showDetails = true }
                         .padding(vertical = 8.dp)) {
-                        if (!compact) Text(when {
+                        if (!compact && !reviewOnly) Text(when {
                             suggestion != null -> "언어 전환 추천 · 자세히"
                             notice.isNotBlank() -> "알림 · 자세히 보기"
                             currentEngine == CaptionProcessingEngine.OPENAI -> "OpenAI · 분할 자막"
                             else -> "분할 자막"
                         }, style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                        Text(if (compact && (suggestion != null || notice.isNotBlank())) "알림 · $status" else status,
+                        Text(if (reviewOnly) "마지막 자막"
+                            else if (compact && (suggestion != null || notice.isNotBlank())) "알림 · $status" else status,
                             style = MaterialTheme.typography.labelLarge, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton(onClick = if (busy) onPauseResume else if (ui.canStart) onStart else onSettings,
+                    if (!reviewOnly) IconButton(onClick = if (busy) onPauseResume else if (ui.canStart) onStart else onSettings,
                         enabled = !stopping && !startPending, modifier = Modifier.size(48.dp)) {
                         val paused = ui.runtime.paused || !busy
                         Icon(if (paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
                             contentDescription = if (!busy) { if (ui.canStart) startAction else "시작 준비" }
                             else if (paused) "$captionAction 계속" else "$captionAction 일시정지")
                     }
-                    if (busy) IconButton(onClick = onStop, enabled = !stopping, modifier = Modifier.size(48.dp)) {
+                    if (busy && !reviewOnly) IconButton(onClick = onStop, enabled = !stopping, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.Stop, contentDescription = if (startPending) "시작 취소" else "$captionAction 종료")
                     }
-                    IconButton(onClick = { showMore = true }, modifier = Modifier.size(48.dp)) {
+                    if (!reviewOnly) IconButton(onClick = { showMore = true }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.MoreVert, contentDescription = "자막 설정 및 더 보기")
                     }
                 }
@@ -171,21 +181,22 @@ fun CaptionScreen(
                                     vertical = if (compactHeight) 8.dp else 24.dp),
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Text(if (busy) "자막 대기 중" else "영상 옆에, 자막만",
+                            Text(if (reviewOnly) "남아 있는 자막이 없습니다"
+                                else if (busy) "자막 대기 중" else "영상 옆에, 자막만",
                                 style = if (compact) MaterialTheme.typography.titleMedium
                                     else MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold)
-                            Text(if (busy) "음성이 인식되면 자막이 여기에 표시됩니다."
+                            if (!reviewOnly) Text(if (busy) "음성이 인식되면 자막이 여기에 표시됩니다."
                                 else if (compact) "시작 후 함께 볼 앱을 선택하세요."
                                 else "자막을 시작하고 함께 볼 앱을 선택하세요. 화면 비율은 Android 분할선에서 조절합니다.",
                                 modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (!busy) Button(onClick = if (ui.canStart) onStart else onSettings,
+                            if (!busy && !reviewOnly) Button(onClick = if (ui.canStart) onStart else onSettings,
                                 modifier = Modifier.heightIn(min = 48.dp), shape = RectangleShape) {
                                 Text(if (ui.canStart) startAction else "시작 준비")
                             }
-                            if (compactHeight) {
+                            if (compactHeight && !reviewOnly) {
                                 TextButton(onClick = onChooseApp, modifier = Modifier.heightIn(min = 48.dp)) {
                                     Text("함께 볼 앱 선택")
                                 }
@@ -200,10 +211,10 @@ fun CaptionScreen(
                             modifier = Modifier.fillMaxSize(),
                             update = { view ->
                                 view.onFollowingChanged = { following = it }
-                                view.render(messages, ui.settings.showOriginal &&
-                                    !(ui.settings.readingFocusMode && ui.settings.captionDisplayMode == CaptionDisplayMode.CAPTIONS),
-                                    ui.settings.textSizeSp, foreground, secondary, correctionColor,
-                                    ui.settings.readingFocusMode && ui.settings.captionDisplayMode == CaptionDisplayMode.CAPTIONS)
+                                view.render(messages, displaySettings.showOriginal &&
+                                    !(displaySettings.readingFocusMode && displaySettings.captionDisplayMode == CaptionDisplayMode.CAPTIONS),
+                                    displaySettings.textSizeSp, foreground, secondary, correctionColor,
+                                    displaySettings.readingFocusMode && displaySettings.captionDisplayMode == CaptionDisplayMode.CAPTIONS)
                             }
                         )
                     }
@@ -219,7 +230,7 @@ fun CaptionScreen(
                         }
                     }
                 }
-                if (!compactHeight) {
+                if (!compactHeight && !reviewOnly) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RectangleShape) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -236,7 +247,7 @@ fun CaptionScreen(
             }
         }
     }
-    if (showMore) AlertDialog(
+    if (showMore && !reviewOnly) AlertDialog(
         onDismissRequest = { showMore = false },
         shape = RectangleShape,
         title = { Text("자막 보기") },

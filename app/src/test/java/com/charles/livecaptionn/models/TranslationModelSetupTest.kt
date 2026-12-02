@@ -1,11 +1,13 @@
 package com.charles.livecaptionn.models
 
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.translation.ModelSetupStage
 import com.charles.livecaptionn.translation.TranslationModelSetup
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -80,6 +82,62 @@ class TranslationModelSetupTest {
             assertEquals("ja", setup.state.value.sourceCode)
             assertEquals(ModelSetupStage.READY, setup.state.value.stage)
         } finally { release.countDown(); scope.cancel() }
+    }
+
+    @Test fun recognitionDownloadsOnlySpeechAndRemainsReadyDuringTranslationPreparation() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val translationEntered = CountDownLatch(1)
+        val releaseTranslation = CountDownLatch(1)
+        val translationSpec = spec.copy(id = "translation", relativePath = "models/translate.bin",
+            url = spec.url.replace("model.bin", "translate.bin"), requiredForSpeech = false)
+        val requested = CopyOnWriteArrayList<String>()
+        val transport = object : ModelDownloadTransport {
+            override fun newCall(url: String, offset: Long) = object : ModelDownloadCall {
+                override fun execute(): ModelDownloadResponse {
+                    requested.add(url)
+                    if (url == translationSpec.url) {
+                        translationEntered.countDown()
+                        check(releaseTranslation.await(5, TimeUnit.SECONDS))
+                    }
+                    return object : ModelDownloadResponse {
+                        override val statusCode = 200
+                        override val contentRange: String? = null
+                        override val contentLength = spec.sizeBytes
+                        override val body = ByteArrayInputStream(bytes)
+                        override fun close() = body.close()
+                    }
+                }
+
+                override fun cancel() { if (url == translationSpec.url) releaseTranslation.countDown() }
+            }
+        }
+        try {
+            val setup = TranslationModelSetup(
+                OfflineModelStore(temporary.root, listOf(spec, translationSpec), transport) { Long.MAX_VALUE }, scope)
+            setup.prepare("en", CaptionTask.TRANSCRIBE)
+            assertEquals(listOf(spec.url), requested.toList())
+            assertTrue(setup.isReady("en", CaptionTask.TRANSCRIBE))
+            assertFalse(setup.isReady("en", CaptionTask.TRANSLATE))
+            assertEquals(spec.sizeBytes, setup.stateFor(CaptionTask.TRANSCRIBE).value.totalBytes)
+            assertEquals(spec.sizeBytes * 2, setup.state.value.totalBytes)
+
+            val translation = launch(Dispatchers.IO) { setup.prepare("en", CaptionTask.TRANSLATE) }
+            try {
+                assertTrue(translationEntered.await(3, TimeUnit.SECONDS))
+                setup.refresh("ja", CaptionTask.TRANSCRIBE)
+                assertTrue(setup.isReady("ja", CaptionTask.TRANSCRIBE))
+                assertEquals(ModelSetupStage.READY, setup.stateFor(CaptionTask.TRANSCRIBE).value.stage)
+                assertEquals(ModelSetupStage.DOWNLOADING, setup.stateFor(CaptionTask.TRANSLATE).value.stage)
+            } finally {
+                releaseTranslation.countDown()
+            }
+            withTimeout(3_000) { translation.join() }
+            assertTrue(setup.isReady("ja", CaptionTask.TRANSLATE))
+            assertEquals(listOf(spec.url, translationSpec.url), requested.toList())
+        } finally {
+            releaseTranslation.countDown()
+            scope.cancel()
+        }
     }
 
     private fun store(stream: InputStream): OfflineModelStore {

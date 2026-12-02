@@ -12,14 +12,21 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.charles.livecaptionn.service.CaptionRuntimeState
+import com.charles.livecaptionn.service.applyDirectCaption
+import com.charles.livecaptionn.service.completedCaptionSession
+import com.charles.livecaptionn.settings.CaptionPlacement
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -69,7 +76,7 @@ class PlayStoreCaptureTest {
             compose.onAllNodesWithText("모델 다운로드 (약 2.1GB)")
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("모델 다운로드 (약 2.1GB)").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("모델 다운로드 (약 2.1GB)").assertIsDisplayed()
         compose.onNodeWithText("2. 다른 앱 위에 자막 표시").assertDoesNotExist()
         compose.onNodeWithText("처음 사용할 때 약 2.1GB를 다운로드합니다. Wi-Fi와 충분한 저장 공간을 확인해 주세요. 모바일 데이터 사용 시 요금이 발생할 수 있습니다.")
             .assertExists()
@@ -84,7 +91,7 @@ class PlayStoreCaptureTest {
 
         compose.onNodeWithText("세부 설정 열기").performScrollTo().performClick()
         compose.onNodeWithText("개인정보처리방침 (외부 브라우저)").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("번역 기록 저장").assertIsOff()
+        compose.onNodeWithText("오프라인 번역 기록 저장").assertIsOff()
         capture(directory, "04-privacy-settings.png")
 
         compose.onNodeWithContentDescription("번역 기록").performClick()
@@ -99,6 +106,36 @@ class PlayStoreCaptureTest {
         compose.onNodeWithText("자막 화면 미리 보기").performScrollTo().performClick()
         compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
         capture(directory, "06-split-caption-preview.png")
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("OpenAI").performScrollTo().performClick()
+        compose.waitUntil(timeoutMillis = 15_000) {
+            compose.onAllNodesWithText("API 키 등록").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("API 키 등록").assertIsDisplayed().performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("wrong-format")
+        compose.onNodeWithText("저장").performClick()
+        compose.onNodeWithText("OpenAI API 키 등록").assertIsDisplayed()
+        compose.onNodeWithText("OpenAI API 프로젝트에서 발급한 키 형식을 확인해 주세요.").assertIsDisplayed()
+        compose.onNodeWithText("취소").performClick()
+        compose.onNodeWithText("오프라인").performScrollTo().performClick()
+        compose.activityRule.scenario.onActivity { activity ->
+            val store = (activity.application as LiveCaptionApp).container.runtimeStore
+            val cloud = CaptionRuntimeState(processingEngine = CaptionProcessingEngine.OPENAI)
+            val final = applyDirectCaption(cloud, 41, "마지막 자막 검증", true)
+            store.update { completedCaptionSession(null, null, true,
+                sessionPlacement = CaptionPlacement.POPUP, retainedLines = final.transcriptLines,
+                processingEngine = CaptionProcessingEngine.OPENAI) }
+        }
+        compose.waitUntil(timeoutMillis = 15_000) {
+            compose.onAllNodesWithText("마지막 자막 보기").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("마지막 자막 보기").assertIsDisplayed().performClick()
+        compose.onNodeWithText("마지막 자막").assertIsDisplayed()
+        compose.waitUntil(timeoutMillis = 15_000) {
+            instrumentation.uiAutomation.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByText("마지막 자막 검증")?.isNotEmpty() == true
+        }
+        compose.onNodeWithContentDescription("홈으로").performClick()
         exportBrandGraphics(context, directory)
 
         val manifest = JSONObject().apply {

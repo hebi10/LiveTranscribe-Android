@@ -1,5 +1,6 @@
 package com.charles.livecaptionn.ui
 
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.translation.ModelSetupStage
 
 internal enum class SetupStep { AUDIO_PERMISSION, OVERLAY_PERMISSION, MODELS, OPEN_AI_KEY }
@@ -15,7 +16,8 @@ internal data class MainSetupState(
     val audioPermissionAction: AudioPermissionAction = AudioPermissionAction.GRANTED,
     val overlayPermissionNeeded: Boolean = false,
     val overlayPermissionRequired: Boolean = true,
-    val openAiKeyRegistered: Boolean? = null
+    val openAiKeyRegistered: Boolean? = null,
+    val modelTask: CaptionTask = CaptionTask.TRANSLATE
 ) {
     val totalSteps: Int get() = if (overlayPermissionRequired) 3 else 2
     val completedSteps: Int get() =
@@ -46,14 +48,15 @@ internal fun MainUiState.setupState(
     audioPermissionSettingsRequired: Boolean = false
 ): MainSetupState {
     if (runtime.running || runtime.stopping || startPending) return MainSetupState()
-    val stage = translationModel.stage.takeUnless { usesOpenAi }
+    val model = selectedOfflineModel
+    val stage = model.stage.takeUnless { usesOpenAi }
     return MainSetupState(
         isVisible = true,
         modelStage = stage,
-        modelMessage = translationModel.message.takeIf { stage != null && stage != ModelSetupStage.READY },
-        downloadedBytes = if (stage == null) 0 else translationModel.downloadedBytes.coerceAtLeast(0),
-        totalBytes = if (stage == null) 0 else translationModel.totalBytes.coerceAtLeast(0),
-        currentFile = translationModel.currentFile.takeIf { stage == ModelSetupStage.DOWNLOADING },
+        modelMessage = model.message.takeIf { stage != null && stage != ModelSetupStage.READY },
+        downloadedBytes = if (stage == null) 0 else model.downloadedBytes.coerceAtLeast(0),
+        totalBytes = if (stage == null) 0 else model.totalBytes.coerceAtLeast(0),
+        currentFile = model.currentFile.takeIf { stage == ModelSetupStage.DOWNLOADING },
         audioPermissionAction = when {
             micPermissionGranted -> AudioPermissionAction.GRANTED
             audioPermissionSettingsRequired -> AudioPermissionAction.OPEN_SETTINGS
@@ -61,6 +64,7 @@ internal fun MainUiState.setupState(
         },
         overlayPermissionNeeded = overlayPermissionRequired && !overlayPermissionGranted,
         overlayPermissionRequired = overlayPermissionRequired,
-        openAiKeyRegistered = hasOpenAiApiKey.takeIf { usesOpenAi }
+        openAiKeyRegistered = hasOpenAiApiKey.takeIf { usesOpenAi },
+        modelTask = settings.task
     )
 }

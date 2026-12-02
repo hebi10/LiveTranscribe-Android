@@ -52,11 +52,12 @@ internal class CloudSpeechPipeline(
         return connection
     }
 
-    fun offerPcm(audio: ByteArray, length: Int) = synchronized(lock) {
-        val connection = current ?: return@synchronized
-        if (inputEnabled && connection.ready && !connection.session.offerPcm(audio, length)) {
-            fail(connection, "connection")
-        }
+    fun offerPcm(audio: ByteArray, length: Int): Boolean = synchronized(lock) {
+        val connection = current ?: return@synchronized false
+        if (!inputEnabled || !connection.ready) return@synchronized false
+        if (connection.session.offerPcm(audio, length)) return@synchronized true
+        fail(connection, "connection")
+        false
     }
 
     fun pause() = synchronized(lock) {

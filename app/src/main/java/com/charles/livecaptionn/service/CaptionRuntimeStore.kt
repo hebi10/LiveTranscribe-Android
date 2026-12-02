@@ -67,7 +67,7 @@ data class CaptionRuntimeState(
     val suggestedLanguageCode: String? = null,
     val changingLanguageCode: String? = null,
     val restartLanguageCode: String? = null,
-    /** Fixed by the service at session start; retained with completed split captions. */
+    /** Fixed by the service at session start; retained with reviewable final captions. */
     val sessionPlacement: CaptionPlacement? = null,
     /** Process-local generation, changed only when the service starts a new capture session. */
     val sessionId: Long = 0L,
@@ -90,7 +90,15 @@ data class CaptionRuntimeState(
         else -> CaptionPhase.IDLE
     }
 
-    val phaseLabel: String get() = captionPhaseLabel(phase, recognizing, translating)
+    val phaseLabel: String get() {
+        val currentPhase = phase
+        if (running && processingEngine == CaptionProcessingEngine.OPENAI) {
+            if (currentPhase == CaptionPhase.PREPARING) return "OpenAI 연결 중"
+            if (currentPhase == CaptionPhase.WAITING) return if (captureHint.isNullOrBlank())
+                "OpenAI 음성 전송 중" else "OpenAI 연결 유지 · 재생 소리 없음"
+        }
+        return captionPhaseLabel(currentPhase, recognizing, translating)
+    }
 
     /** Only actionable capture hints/errors need space in the collapsed overlay. */
     val actionableNotice: String? get() = lastError?.takeIf { it.isNotBlank() }
@@ -107,6 +115,32 @@ data class CaptionRuntimeState(
         captionProcessingTimesMessage(recognitionElapsedMs, translationElapsedMs),
         captionLatencySummary(recognitionLatency, translationLatency))
         .takeIf { it.isNotEmpty() }?.joinToString("\n")
+}
+
+internal enum class CaptionNotificationPauseAction { PAUSE, RESUME }
+
+internal data class CaptionNotificationPresentation(
+    val message: String,
+    val pauseAction: CaptionNotificationPauseAction?
+)
+
+internal fun captionNotificationPresentation(runtime: CaptionRuntimeState): CaptionNotificationPresentation {
+    if (runtime.stopping) return CaptionNotificationPresentation("마지막 자막 처리 중", null)
+    val online = runtime.processingEngine == CaptionProcessingEngine.OPENAI
+    if (runtime.paused || runtime.status == RecognitionStatus.PAUSED) {
+        val message = if (online) "일시정지 · OpenAI 음성 전송 중지" else "일시정지"
+        return CaptionNotificationPresentation(message, CaptionNotificationPauseAction.RESUME)
+    }
+    val task = if (runtime.captionTask == CaptionTask.TRANSCRIBE) "음성 인식" else "한국어 번역"
+    val message = when {
+        online && !runtime.captureHint.isNullOrBlank() -> "OpenAI 연결 유지 · 재생 소리 없음"
+        online && runtime.status == RecognitionStatus.LISTENING -> "OpenAI $task · 음성 전송 중"
+        online -> "OpenAI 연결 중 · $task"
+        !runtime.captureHint.isNullOrBlank() -> "재생 소리 대기 중"
+        runtime.status != RecognitionStatus.LISTENING -> "$task 준비 중"
+        else -> "$task 중"
+    }
+    return CaptionNotificationPresentation(message, CaptionNotificationPauseAction.PAUSE)
 }
 
 private fun captionProcessingTimesMessage(recognitionMs: Long, translationMs: Long): String? {
@@ -212,7 +246,9 @@ internal fun completedCaptionSession(
 ): CaptionRuntimeState {
     val error = terminalFailure ?: previousFailure ?: if (!drained)
         "번역 종료 시간이 초과되어 마지막 일부 문장이 저장되지 않았습니다." else null
-    val completedLines = if (sessionPlacement == CaptionPlacement.SPLIT_SCREEN)
+    val canReview = sessionPlacement == CaptionPlacement.SPLIT_SCREEN ||
+        (sessionPlacement != null && terminalFailure == null)
+    val completedLines = if (canReview)
         retainedLines.filter { line ->
             line.isFinal && when {
                 captionTask == CaptionTask.TRANSCRIBE -> line.originalText.isNotBlank()

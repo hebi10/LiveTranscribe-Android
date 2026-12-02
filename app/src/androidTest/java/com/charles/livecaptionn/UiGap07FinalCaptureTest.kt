@@ -74,7 +74,10 @@ class UiGap07FinalCaptureTest {
             captures.add(fileName)
         }
 
-        compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed()
+        compose.waitUntil(timeoutMillis = 15_000) {
+            runCatching { compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed() }.isSuccess
+        }
+        compose.onNodeWithText("음성 캡처 권한 허용").assertIsDisplayed()
 
         // App theme defaults to DARK; toggling Android night mode alone is not a UI theme test.
         compose.onNodeWithText("세부 설정 열기").performScrollTo().performClick()

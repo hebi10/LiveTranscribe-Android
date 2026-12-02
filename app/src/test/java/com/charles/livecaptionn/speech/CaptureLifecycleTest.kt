@@ -18,6 +18,7 @@ class CaptureLifecycleTest {
         val resource = FakeResource()
         val lifecycle = CaptureLifecycle(this)
         var captureStarted = false
+        var captureStopped = false
         lifecycle.start { owner ->
             try {
                 // Native model constructors cannot be interrupted by coroutine cancellation.
@@ -30,8 +31,10 @@ class CaptureLifecycleTest {
             }
         }
         runCurrent()
-        val stopping = launch { lifecycle.stop() }
+        val stopping = launch { lifecycle.stop { captureStopped = true } }
         runCurrent()
+        assertTrue(captureStopped)
+        assertFalse(resource.closed)
         assertFalse(stopping.isCompleted)
         assertFalse(lifecycle.start { error("restart during shutdown") })
         loading.complete(Unit)
@@ -53,11 +56,11 @@ class CaptureLifecycleTest {
             }
         }
         runCurrent()
-        lifecycle.stop()
+        lifecycle.stop { order += "stop capture" }
         order += "stop returned"
-        assertEquals(listOf("interrupt", "tail final", "release", "stop returned"), order)
+        assertEquals(listOf("interrupt", "stop capture", "tail final", "release", "stop returned"), order)
         lifecycle.stop()
-        assertEquals(4, order.size)
+        assertEquals(5, order.size)
     }
 
     @Test fun failedStartupReleasesResourceAndAllowsRestart() = runTest {
