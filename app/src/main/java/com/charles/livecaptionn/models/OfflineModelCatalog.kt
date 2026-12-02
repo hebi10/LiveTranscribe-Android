@@ -36,7 +36,9 @@ object OfflineModelCatalog {
         OfflineModelFile(
             "hymt_model", "translation/Hy-MT2-1.8B-Q4_K_M.gguf",
             "https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/a0c709d9fac510f2c807aa3af52872340dc37a4a/Hy-MT2-1.8B-Q4_K_M.gguf",
-            1133080448L, "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699"
+            1133080448L, "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699",
+            requiredForSpeech = false
         )
     )
+    val speechFiles: List<OfflineModelFile> = files.filter { it.requiredForSpeech }
 }

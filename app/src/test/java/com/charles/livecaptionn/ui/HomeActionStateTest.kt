@@ -2,6 +2,7 @@ package com.charles.livecaptionn.ui
 
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.settings.CaptionPlacement
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.translation.ModelSetupStage
 import com.charles.livecaptionn.translation.TranslationModelState
 import org.junit.Assert.assertEquals
@@ -16,14 +17,13 @@ class HomeActionStateTest {
         translationModel = TranslationModelState("auto", ModelSetupStage.READY)
     )
 
-    @Test fun firstLaunchRequiresPreparationAndCannotStart() {
+    @Test fun firstLaunchOffersTheNextPermissionInThePrimaryAction() {
         val action = MainUiState().homeAction(startPending = false)
-        assertEquals(HomeActionKind.BLOCKED, action.kind)
-        assertEquals("준비 후 번역 시작", action.label)
-        assertFalse(action.enabled)
+        assertEquals("음성 캡처 권한 허용", action.label)
+        assertTrue(action.enabled)
     }
 
-    @Test fun preparedPopupAndSplitUseTheExistingStartLabels() {
+    @Test fun preparedPlacementNamesMatchTheStartAction() {
         val popup = ready.homeAction(startPending = false)
         assertEquals(HomeActionKind.START, popup.kind)
         assertEquals("팝업 자막 시작", popup.label)
@@ -32,6 +32,10 @@ class HomeActionStateTest {
             captionPlacement = CaptionPlacement.SPLIT_SCREEN
         )).homeAction(startPending = false)
         assertEquals("분할 자막 시작", split.label)
+        val bubble = ready.copy(settings = ready.settings.copy(
+            captionPlacement = CaptionPlacement.BUBBLE
+        )).homeAction(startPending = false)
+        assertEquals("버블 자막 시작", bubble.label)
     }
 
     @Test fun pendingStartUsesCancelEvenIfTheModelIsReady() {
@@ -62,11 +66,26 @@ class HomeActionStateTest {
         assertEquals("번역 다시 시작", action.label)
     }
 
-    @Test fun revokedPermissionDisablesStartButDoesNotChangeStoredSettings() {
+    @Test fun revokedPermissionOffersRecoveryWithoutChangingStoredSettings() {
         val original = ready.settings
         val action = ready.copy(micPermissionGranted = false).homeAction(false)
-        assertEquals(HomeActionKind.BLOCKED, action.kind)
-        assertFalse(action.enabled)
+        assertEquals("음성 캡처 권한 허용", action.label)
+        assertTrue(action.enabled)
         assertEquals(original, ready.settings)
+    }
+
+    @Test fun missingOpenAiKeyOffersRegistrationBeforeCapturePermissions() {
+        val ui = MainUiState(settings = ready.settings.copy(processingEngine = CaptionProcessingEngine.OPENAI))
+        val action = ui.homeAction(false)
+        assertEquals("API 키 등록", action.label)
+        assertTrue(action.enabled)
+    }
+
+    @Test fun verifiedDownloadInProgressCanBePausedFromThePrimaryAction() {
+        val action = ready.copy(translationModel = TranslationModelState(
+            stage = ModelSetupStage.DOWNLOADING, totalBytes = 100, downloadedBytes = 25
+        )).homeAction(false)
+        assertEquals("다운로드 일시 중지", action.label)
+        assertTrue(action.enabled)
     }
 }

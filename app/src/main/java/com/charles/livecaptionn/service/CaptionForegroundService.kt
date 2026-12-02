@@ -58,7 +58,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -112,6 +114,7 @@ class CaptionForegroundService : Service() {
         // ACTION_START ever running. Initializing here guarantees `app` is set
         // no matter which action arrives first.
         app = application as LiveCaptionApp
+        createNotificationChannels()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -156,6 +159,8 @@ class CaptionForegroundService : Service() {
                 }
             }
             ACTION_PAUSE_RESUME -> togglePause()
+            ACTION_NOTIFICATION_PAUSE -> if (!paused) togglePause()
+            ACTION_NOTIFICATION_RESUME -> if (paused) togglePause()
             ACTION_TOGGLE_MINIMIZE -> toggleMinimized()
             ACTION_ACCEPT_LANGUAGE -> intent.getStringExtra(EXTRA_LANGUAGE_CODE)?.let(::acceptLanguageSuggestion)
             ACTION_DISMISS_LANGUAGE -> {
@@ -207,6 +212,10 @@ class CaptionForegroundService : Service() {
 
     private fun startFlow(intent: Intent) {
         if (stopping || !captionSessionActive.compareAndSet(false, true)) return
+        val requestedEngine = intent.getStringExtra(EXTRA_PROCESSING_ENGINE)
+            ?.let { runCatching { CaptionProcessingEngine.valueOf(it) }.getOrNull() }
+        val requestedTask = intent.getStringExtra(EXTRA_CAPTION_TASK)
+            ?.let { runCatching { CaptionTask.valueOf(it) }.getOrNull() }
         translationReleased = false
         correctionJob?.cancel()
         correctionJob = null
@@ -217,16 +226,17 @@ class CaptionForegroundService : Service() {
                 recognizing = false, translating = false, captureHint = null, infoMessage = null,
                 suggestedLanguageCode = null, changingLanguageCode = null, restartLanguageCode = null,
                 status = if (paused) RecognitionStatus.PAUSED else RecognitionStatus.PROCESSING,
-                lastError = null, skippedTranslations = 0, skippedSpeechSegments = 0)
+                lastError = null, skippedTranslations = 0, skippedSpeechSegments = 0,
+                processingEngine = requestedEngine ?: CaptionProcessingEngine.OFFLINE,
+                captionTask = requestedTask ?: CaptionTask.TRANSLATE)
         }
-        ownedSessionId = app.container.runtimeStore.state.value.sessionId
+        val sessionId = app.container.runtimeStore.state.value.sessionId
+        ownedSessionId = sessionId
+        getSystemService(NotificationManager::class.java)?.cancel(ERROR_NOTIFICATION_ID)
+        observeNotificationUpdates(sessionId)
         setupJob = serviceScope.launch {
             val captionSessionId = app.container.runtimeStore.state.value.sessionId
             val settings = app.container.settingsRepository.settingsFlow.first()
-            val requestedEngine = intent.getStringExtra(EXTRA_PROCESSING_ENGINE)
-                ?.let { runCatching { CaptionProcessingEngine.valueOf(it) }.getOrNull() }
-            val requestedTask = intent.getStringExtra(EXTRA_CAPTION_TASK)
-                ?.let { runCatching { CaptionTask.valueOf(it) }.getOrNull() }
             val engineMode = requestedEngine ?: settings.processingEngine
             val task = requestedTask ?: settings.task
             val online = engineMode == CaptionProcessingEngine.OPENAI
@@ -246,7 +256,6 @@ class CaptionForegroundService : Service() {
             app.container.runtimeStore.update {
                 it.copy(sessionPlacement = sessionPlacement, processingEngine = engineMode, captionTask = task)
             }
-            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification())
             if (sessionPlacement != CaptionPlacement.SPLIT_SCREEN) {
                 if (!Settings.canDrawOverlays(this@CaptionForegroundService)) {
                     Log.e("CaptionService", "Overlay permission missing.")
@@ -272,8 +281,9 @@ class CaptionForegroundService : Service() {
             val sttLanguageCode = RecognitionLanguages.normalizeMode(settings.sourceLanguageCode)
             val autoDetect = sttLanguageCode == RecognitionLanguages.AUTO
 
-            if (!online && !app.container.offlineModels.isReady()) {
-                failAndStop("음성 인식·번역 모델을 먼저 준비해 주세요.")
+            if (!online && !app.container.translationModels.isReady(sttLanguageCode, task)) {
+                failAndStop(if (task == CaptionTask.TRANSCRIBE) "음성 인식 모델을 먼저 준비해 주세요."
+                    else "음성 인식·번역 모델을 먼저 준비해 주세요.")
                 return@launch
             }
 
@@ -283,10 +293,6 @@ class CaptionForegroundService : Service() {
             }
 
             if (translatesLocally) {
-                if (!app.container.translationModels.isReady(sttLanguageCode)) {
-                    failAndStop("음성 인식·번역 모델을 먼저 준비해 주세요.")
-                    return@launch
-                }
                 try {
                     app.container.translationRepository.prewarm(sttLanguageCode, "ko")
                 } catch (cancelled: CancellationException) {
@@ -747,8 +753,10 @@ class CaptionForegroundService : Service() {
         app.container.runtimeStore.update {
             it.copy(
                 paused = paused,
+                captureHint = null,
                 status = when {
                     paused -> RecognitionStatus.PAUSED
+                    it.processingEngine == CaptionProcessingEngine.OPENAI -> RecognitionStatus.PROCESSING
                     pauseController.hasStarted -> RecognitionStatus.LISTENING
                     else -> RecognitionStatus.PROCESSING
                 }
@@ -815,8 +823,9 @@ class CaptionForegroundService : Service() {
         correctionJob = null
         val sessionId = ownedSessionId
         if (sessionId == null) {
-            if (error != null) app.container.runtimeStore.update {
-                failedCaptionStartup(it, startupAttemptSessionId, error)
+            if (error != null) {
+                app.container.runtimeStore.update { failedCaptionStartup(it, startupAttemptSessionId, error) }
+                if (onlineStartRequested) showTerminalNotification(error)
             }
             captionSessionActive.set(false)
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -842,6 +851,8 @@ class CaptionForegroundService : Service() {
         if (cleanupJob != null) return
         val sessionId = ownedSessionId
         cleanupJob = serviceScope.launch(NonCancellable) {
+            val waitingMessage = if (onlineStartRequested) "OpenAI에서 마지막 자막을 받고 있습니다."
+                else NATIVE_STOP_WAIT_MESSAGE
             setupJob?.cancelAndJoin()
             setupJob = null
             languageSamples?.close()
@@ -862,15 +873,16 @@ class CaptionForegroundService : Service() {
                 },
                 onWaiting = {
                     app.container.runtimeStore.update {
-                        if (it.sessionId == sessionId) it.copy(infoMessage = NATIVE_STOP_WAIT_MESSAGE) else it
+                        if (it.sessionId == sessionId) it.copy(infoMessage = waitingMessage) else it
                     }
                 },
                 onFailure = {
-                    failureMessage = failureMessage ?: "음성 인식 종료 중 오류가 발생했습니다."
+                    failureMessage = failureMessage ?: if (onlineStartRequested)
+                        "OpenAI에서 마지막 자막을 완료하지 못했습니다." else "음성 인식 종료 중 오류가 발생했습니다."
                 }
             )
             app.container.runtimeStore.update {
-                if (it.sessionId == sessionId && it.infoMessage == NATIVE_STOP_WAIT_MESSAGE) it.copy(infoMessage = null) else it
+                if (it.sessionId == sessionId && it.infoMessage == waitingMessage) it.copy(infoMessage = null) else it
             }
             speechEngine = null
             releaseUnstartedProjection()
@@ -901,6 +913,10 @@ class CaptionForegroundService : Service() {
             }
             if (!destroyed) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
+                val completed = app.container.runtimeStore.state.value
+                if (onlineStartRequested && completed.sessionId == sessionId) {
+                    completed.lastError?.let(::showTerminalNotification)
+                }
                 stopSelf()
             }
         }
@@ -946,54 +962,124 @@ class CaptionForegroundService : Service() {
         app.container.translationRepository.close()
     }
 
-    private fun buildNotification(): Notification {
-        createNotificationChannel()
+    private fun observeNotificationUpdates(sessionId: Long) {
+        serviceScope.launch {
+            app.container.runtimeStore.state.map { runtime ->
+                if (runtime.sessionId == sessionId && runtime.running) {
+                    captionNotificationPresentation(runtime) to runtime.sessionPlacement
+                } else null
+            }.distinctUntilChanged().collect { update ->
+                if (update != null && !destroyed) {
+                    postNotification(NOTIF_ID, buildNotification(update.first, update.second))
+                }
+            }
+        }
+    }
+
+    private fun buildNotification(
+        presentation: CaptionNotificationPresentation = captionNotificationPresentation(
+            app.container.runtimeStore.state.value.takeIf { it.sessionId == ownedSessionId } ?:
+                CaptionRuntimeState(processingEngine = if (onlineStartRequested)
+                    CaptionProcessingEngine.OPENAI else CaptionProcessingEngine.OFFLINE)
+        ),
+        placement: CaptionPlacement? = if (ownedSessionId == null) null else sessionPlacement
+    ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
-            if (sessionPlacement == CaptionPlacement.SPLIT_SCREEN) putExtra(MainActivity.EXTRA_OPEN_CAPTIONS, true)
+            val destination = if (placement == CaptionPlacement.SPLIT_SCREEN)
+                MainActivity.EXTRA_OPEN_CAPTIONS else MainActivity.EXTRA_OPEN_MAIN
+            putExtra(destination, true)
         }
         val pending = PendingIntent.getActivity(
             this, 0, openIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val pauseIntent = PendingIntent.getService(
-            this, 2,
-            Intent(this, CaptionForegroundService::class.java).apply { action = ACTION_PAUSE_RESUME },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val stopIntent = PendingIntent.getService(
-            this, 3,
-            Intent(this, CaptionForegroundService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val uiStrings = KoreanUiStrings.values
-        val runtime = app.container.runtimeStore.state.value
-        val operation = if (runtime.captionTask == CaptionTask.TRANSCRIBE) "음성 인식" else "한국어 번역"
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(uiStrings["Captioning in progress"])
-            .setContentText(if (runtime.processingEngine == CaptionProcessingEngine.OPENAI && runtime.running) {
-                "온라인 $operation · OpenAI"
-            } else if (runtime.captionTask == CaptionTask.TRANSCRIBE) "음성 인식 중"
-            else uiStrings["Listening and translating speech."])
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(KoreanUiStrings.values["Captioning in progress"])
+            .setContentText(presentation.message)
             .setSmallIcon(R.drawable.ic_overlay_captions)
             .setContentIntent(pending)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .addAction(R.drawable.ic_overlay_pause, uiStrings["Pause/Resume"], pauseIntent)
-            .addAction(R.drawable.ic_overlay_close, uiStrings["Stop"], stopIntent)
-            .build()
+
+        presentation.pauseAction?.let { action ->
+            val resume = action == CaptionNotificationPauseAction.RESUME
+            val pauseIntent = PendingIntent.getService(
+                this, 2,
+                Intent(this, CaptionForegroundService::class.java).apply {
+                    this.action = if (resume) ACTION_NOTIFICATION_RESUME else ACTION_NOTIFICATION_PAUSE
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val stopIntent = PendingIntent.getService(
+                this, 3,
+                Intent(this, CaptionForegroundService::class.java).apply { this.action = ACTION_STOP },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            if (resume) builder.addAction(R.drawable.ic_overlay_play, "재개", pauseIntent)
+            else builder.addAction(R.drawable.ic_overlay_pause, "일시정지", pauseIntent)
+            builder.addAction(R.drawable.ic_overlay_close, "종료", stopIntent)
+        }
+        return builder.build()
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        val channel = NotificationChannel(
+    private fun showTerminalNotification(message: String) {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_OPEN_MAIN, true)
+        }
+        val openApp = PendingIntent.getActivity(
+            this, 4, openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = NotificationCompat.Builder(this, ERROR_CHANNEL_ID)
+            .setContentTitle("OpenAI 자막이 종료되었습니다")
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setSmallIcon(R.drawable.ic_overlay_captions)
+            .setContentIntent(openApp)
+            .addAction(R.drawable.ic_overlay_captions, "앱 열기", openApp)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setTimeoutAfter(ERROR_NOTIFICATION_DURATION_MS)
+            .build()
+        if (!postNotification(ERROR_NOTIFICATION_ID, notification)) {
+            Toast.makeText(this, "OpenAI 자막이 종료됐습니다. 앱을 열어 이유를 확인해 주세요.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun postNotification(id: Int, notification: Notification): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED) return false
+        val manager = getSystemService(NotificationManager::class.java) ?: return false
+        if (!manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel(notification.channelId)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            return false
+        }
+        return try {
+            manager.notify(id, notification)
+            true
+        } catch (_: SecurityException) {
+            // Notification permission can change while the foreground session is running.
+            false
+        }
+    }
+
+    private fun createNotificationChannels() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val ongoing = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.notification_channel_name),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = getString(R.string.notification_channel_desc)
         }
-        nm.createNotificationChannel(channel)
+        val terminal = NotificationChannel(
+            ERROR_CHANNEL_ID,
+            "자막 오류",
+            NotificationManager.IMPORTANCE_DEFAULT
+        )
+        manager.createNotificationChannels(listOf(ongoing, terminal))
     }
 
     companion object {
@@ -1010,9 +1096,15 @@ class CaptionForegroundService : Service() {
         const val EXTRA_CAPTION_TASK = "caption.extra.TASK"
         const val EXTRA_OPENAI_CONSENT = "caption.extra.OPENAI_CONSENT"
 
-        private const val CHANNEL_ID = "caption_channel"
+        private const val ACTION_NOTIFICATION_PAUSE = "caption.action.PAUSE"
+        private const val ACTION_NOTIFICATION_RESUME = "caption.action.RESUME"
+        internal const val CHANNEL_ID = "caption_channel"
+        internal const val ERROR_CHANNEL_ID = "caption_errors"
         private const val NOTIF_ID = 2001
-        private const val NATIVE_STOP_WAIT_MESSAGE = "음성 인식 종료를 기다리고 있습니다. 엔진 작업이 끝나면 종료됩니다."
+        private const val ERROR_NOTIFICATION_ID = 2002
+        private const val ERROR_NOTIFICATION_DURATION_MS = 25_000L
+        private const val NATIVE_STOP_WAIT_MESSAGE =
+            "음성 입력을 중단하고 남은 자막을 처리 중입니다. 계속 멈춰 있으면 Android 앱 설정에서 강제 종료한 뒤 다시 열 수 있습니다."
                     }
 }
 

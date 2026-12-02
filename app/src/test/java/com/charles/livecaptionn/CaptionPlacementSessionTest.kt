@@ -33,12 +33,18 @@ class CaptionPlacementSessionTest {
         assertEquals(RecognitionStatus.ERROR, completed.status)
     }
 
-    @Test fun popupCompletionNeverRetainsCaptionContent() {
-        val completed = completedCaptionSession(null, null, true,
-            sessionPlacement = CaptionPlacement.POPUP, retainedLines = lines)
-        assertTrue(completed.transcriptLines.isEmpty())
-        assertEquals("", completed.originalText)
-        assertEquals("", completed.translatedText)
+    @Test fun normalPopupAndBubbleCompletionKeepsLastConfirmedRowsForInAppViewing() {
+        val partial = CaptionRuntimeLine(46, "draft source", "draft translation")
+        for (placement in listOf(CaptionPlacement.POPUP, CaptionPlacement.BUBBLE)) {
+            val completed = completedCaptionSession(null, null, true,
+                sessionPlacement = placement, retainedLines = lines + partial)
+            assertEquals((6L..45L).toList(), completed.transcriptLines.map { it.id })
+            assertEquals("source 45", completed.originalText)
+            assertEquals("translation 45", completed.translatedText)
+            assertEquals(placement, completed.sessionPlacement)
+            assertFalse(completed.running)
+            assertTrue(startedCaptionSession(completed).transcriptLines.isEmpty())
+        }
     }
 
     @Test fun permissionPreparationKeepsRetainedContentUntilServiceActuallyStarts() {

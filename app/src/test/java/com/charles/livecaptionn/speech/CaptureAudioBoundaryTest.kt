@@ -27,6 +27,24 @@ class CaptureAudioBoundaryTest {
         assertNull(hint)
     }
 
+    @Test fun cloudReadinessAndResumeWaitForAcceptedPcmBeforeListening() {
+        var status = RecognitionStatus.IDLE
+        val signals = CaptureSignalState({}, { status = it })
+        signals.connecting()
+        assertEquals(RecognitionStatus.PROCESSING, status)
+        signals.ready(listening = false)
+        assertEquals(RecognitionStatus.PROCESSING, status)
+        signals.listening()
+        assertEquals(RecognitionStatus.LISTENING, status)
+        signals.pause()
+        signals.connecting()
+        assertEquals(RecognitionStatus.PAUSED, status)
+        signals.resume(listening = false)
+        assertEquals(RecognitionStatus.PROCESSING, status)
+        signals.listening()
+        assertEquals(RecognitionStatus.LISTENING, status)
+    }
+
     @Test fun pauseAndResumeAfterRecorderStartStillDrainBeforeTheFirstRead() {
         val signals = CaptureSignalState({}, {})
         val resumeGenerationAtStart = signals.resumeGeneration

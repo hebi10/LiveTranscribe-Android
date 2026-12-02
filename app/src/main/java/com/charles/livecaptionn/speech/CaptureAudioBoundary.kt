@@ -31,12 +31,20 @@ internal class CaptureSignalState(
         if (fatalError == null) onHint(message)
     }
 
-    fun ready() = synchronized(lock) {
+    fun ready(listening: Boolean = true) = synchronized(lock) {
         if (fatalError == null) {
             onError(null)
             onHint(null)
-            onStatus(if (paused) RecognitionStatus.PAUSED else RecognitionStatus.LISTENING)
+            onStatus(when {
+                paused -> RecognitionStatus.PAUSED
+                listening -> RecognitionStatus.LISTENING
+                else -> RecognitionStatus.PROCESSING
+            })
         }
+    }
+
+    fun connecting() = synchronized(lock) {
+        if (fatalError == null && !paused) onStatus(RecognitionStatus.PROCESSING)
     }
 
     fun listening() = synchronized(lock) {
@@ -51,11 +59,11 @@ internal class CaptureSignalState(
         }
     }
 
-    fun resume() = synchronized(lock) {
+    fun resume(listening: Boolean = true) = synchronized(lock) {
         if (fatalError == null) {
             paused = false
             resumeGeneration++
-            onStatus(RecognitionStatus.LISTENING)
+            onStatus(if (listening) RecognitionStatus.LISTENING else RecognitionStatus.PROCESSING)
         }
     }
 

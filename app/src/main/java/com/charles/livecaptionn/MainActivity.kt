@@ -2,6 +2,8 @@ package com.charles.livecaptionn
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionConfig
@@ -29,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -69,6 +72,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private var showHistory by mutableStateOf(false)
     private var showCaptions by mutableStateOf(false)
+    private var reviewLastCaptions by mutableStateOf(false)
     private var showCaptionTools by mutableStateOf(false)
     private var showAppPicker by mutableStateOf(false)
     private var loadingApps by mutableStateOf(false)
@@ -83,6 +87,7 @@ class MainActivity : ComponentActivity() {
     private var cloudConsentSettings by mutableStateOf<CaptionSettings?>(null)
     private var completedAudioPermissionRequest = false
     private var audioPermissionSettingsRequired by mutableStateOf(false)
+    private var captionNotificationsEnabled by mutableStateOf(false)
     private lateinit var mainViewModel: MainViewModel
     private lateinit var subscriptionController: SubscriptionController
     private lateinit var adsConsent: AdsConsentController
@@ -104,6 +109,11 @@ class MainActivity : ComponentActivity() {
                     "음성 녹음 권한이 거부되었습니다. 앱 설정에서 마이크 권한을 허용해 주세요."
                     else "영상 음성과 마이크 인식 모두 음성 녹음 권한이 필요합니다.")
             }
+        }
+
+    private val captionNotificationLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            refreshCaptionNotifications()
         }
 
     private val mediaProjectionLauncher =
@@ -131,8 +141,10 @@ class MainActivity : ComponentActivity() {
         completedAudioPermissionRequest = savedInstanceState?.getBoolean("audio_permission_requested") == true ||
             getPreferences(MODE_PRIVATE).getBoolean("audio_permission_requested", false)
         refreshAudioPermissionAction()
+        refreshCaptionNotifications()
         showHistory = savedInstanceState?.getBoolean("show_history") ?: false
         showCaptions = savedInstanceState?.getBoolean("show_captions") ?: false
+        reviewLastCaptions = savedInstanceState?.getBoolean("review_last_captions") ?: false
         showCaptionTools = savedInstanceState?.getBoolean("show_caption_tools") ?: false
         companionLaunchPending = savedInstanceState?.getBoolean("companion_launch_pending") ?: false
         startGate = CaptionStartGate(savedInstanceState?.getString("start_stage"))
@@ -175,7 +187,7 @@ class MainActivity : ComponentActivity() {
                                 when {
                                     showCaptionTools -> showCaptionTools = false
                                     showHistory -> showHistory = false
-                                    else -> showCaptions = false
+                                    else -> closeCaptions()
                                 }
                             }
                             if (showCaptionTools) {
@@ -196,7 +208,7 @@ class MainActivity : ComponentActivity() {
                                     ui = ui,
                                     onPauseResume = { sendCaptionAction(CaptionForegroundService.ACTION_PAUSE_RESUME) },
                                     onStop = { stopCaptionService() },
-                                    onSettings = { showCaptions = false },
+                                    onSettings = ::closeCaptions,
                                     onChooseApp = { chooseCompanionApp() },
                                     onSplitHelp = { splitHelpMessage = null; showSplitHelp = true },
                                     onShowOriginalChange = vm::updateShowOriginal,
@@ -208,6 +220,7 @@ class MainActivity : ComponentActivity() {
                                         CaptionForegroundService.ACTION_ACCEPT_LANGUAGE, code) },
                                     onDismissLanguage = { sendCaptionAction(CaptionForegroundService.ACTION_DISMISS_LANGUAGE) },
                                     startPending = startPending,
+                                    reviewOnly = reviewLastCaptions,
                                     modifier = Modifier.weight(1f)
                                 )
                                 }
@@ -223,11 +236,16 @@ class MainActivity : ComponentActivity() {
                                 MainScreen(
                                     viewModel = vm,
                                     onRequestAudioPermission = { requestMicrophonePermission() },
-                                    onOpenOverlaySettings = { vm.openOverlayPermissionSettings(this@MainActivity) },
+                                    onOpenOverlaySettings = {
+                                        if (!vm.openOverlayPermissionSettings(this@MainActivity)) {
+                                            setError("자막 표시 권한 설정을 열 수 없습니다. 화면 배치에서 분할 화면을 선택해 주세요.")
+                                        }
+                                    },
                                     onStart = { startCaptioning() },
                                     onStop = { stopCaptionService() },
                                     onHistory = { showHistory = true },
-                                    onOpenCaptions = { showHistory = false; showCaptions = true },
+                                    onOpenCaptions = { openCaptions(reviewOnly = false) },
+                                    onReviewCaptions = { openCaptions(reviewOnly = true) },
                                     onOpenCaptionTools = {
                                         showHistory = false
                                         showCaptions = false
@@ -238,6 +256,8 @@ class MainActivity : ComponentActivity() {
                                     onCancelModelPreparation = vm::cancelModelPreparation,
                                     startPending = startPending,
                                     audioPermissionSettingsRequired = audioPermissionSettingsRequired,
+                                    onEnableCaptionNotifications = if (captionNotificationsEnabled) null
+                                        else ::enableCaptionNotifications,
                                     subscription = subscription,
                                     consent = consent,
                                     onMonthlySubscription = { subscriptionController.purchase(this@MainActivity, "monthly",
@@ -295,14 +315,13 @@ class MainActivity : ComponentActivity() {
     private fun consumeOpenMainIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_OPEN_CAPTIONS, false) == true) {
             intent.removeExtra(EXTRA_OPEN_CAPTIONS)
-            showCaptions = true
-            showHistory = false
+            openCaptions(reviewOnly = false)
             showCaptionTools = false
         }
         if (intent?.getBooleanExtra(EXTRA_OPEN_MAIN, false) != true) return
         intent.removeExtra(EXTRA_OPEN_MAIN)
         showHistory = false
-        showCaptions = false
+        closeCaptions()
         showCaptionTools = false
         // Cancel the existing gate, retaining canceled pending permission results until delivered.
         cancelCaptionStart()
@@ -311,6 +330,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("show_history", showHistory)
         outState.putBoolean("show_captions", showCaptions)
+        outState.putBoolean("review_last_captions", reviewLastCaptions)
         outState.putBoolean("show_caption_tools", showCaptionTools)
         outState.putBoolean("companion_launch_pending", companionLaunchPending)
         outState.putString("start_stage", startGate.savedStage)
@@ -323,6 +343,7 @@ class MainActivity : ComponentActivity() {
         if (::subscriptionController.isInitialized) subscriptionController.refresh()
         if (::mainViewModel.isInitialized) mainViewModel.refreshOpenAiKeyState()
         refreshAudioPermissionAction()
+        refreshCaptionNotifications()
         if (companionLaunchPending) {
             companionLaunchPending = false
             if (!isInMultiWindowMode) {
@@ -348,6 +369,56 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshAudioPermissionAction() {
         audioPermissionSettingsRequired = currentAudioPermissionAction() == AudioPermissionAction.OPEN_SETTINGS
+    }
+
+    private fun openCaptions(reviewOnly: Boolean) {
+        reviewLastCaptions = reviewOnly
+        showHistory = false
+        showCaptions = true
+    }
+
+    private fun closeCaptions() {
+        showCaptions = false
+        reviewLastCaptions = false
+    }
+
+    private fun refreshCaptionNotifications() {
+        captionNotificationsEnabled =
+            NotificationManagerCompat.from(this).areNotificationsEnabled() && blockedCaptionChannel() == null
+    }
+
+    private fun blockedCaptionChannel(): String? {
+        val notifications = getSystemService(NotificationManager::class.java) ?: return null
+        return listOf(CaptionForegroundService.CHANNEL_ID, CaptionForegroundService.ERROR_CHANNEL_ID)
+            .firstOrNull { notifications.getNotificationChannel(it)?.importance == NotificationManager.IMPORTANCE_NONE }
+    }
+
+    private fun enableCaptionNotifications() {
+        refreshCaptionNotifications()
+        if (captionNotificationsEnabled || startGate.busy) return
+        val preferences = getPreferences(MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED &&
+            (!preferences.getBoolean("caption_notifications_requested", false) ||
+                shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))) {
+            preferences.edit().putBoolean("caption_notifications_requested", true).apply()
+            captionNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            val blockedChannel = blockedCaptionChannel()
+                .takeIf { NotificationManagerCompat.from(this).areNotificationsEnabled() }
+            val intent = if (blockedChannel != null) Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, blockedChannel)
+            else Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            try {
+                startActivity(intent)
+            } catch (_: ActivityNotFoundException) {
+                setError("알림 설정을 열 수 없습니다. Android 설정에서 앱 알림을 허용해 주세요.")
+            } catch (_: SecurityException) {
+                setError("알림 설정을 열 수 없습니다. Android 설정에서 앱 알림을 허용해 주세요.")
+            }
+        }
     }
 
     private fun requestMicrophonePermission(forStart: Boolean = false) {
@@ -410,7 +481,7 @@ class MainActivity : ComponentActivity() {
             }
             if (!hasRequiredOfflineModels(settings)) {
                 mainViewModel.refreshModelPreparationState()
-                setError("음성·번역 모델 준비가 필요합니다. 앱의 '모델 다운로드'를 먼저 완료해 주세요.")
+                setError("선택한 자막 작업의 모델 다운로드를 먼저 완료해 주세요.")
                 return@launch
             }
             if (!startGate.busy) return@launch
@@ -441,8 +512,7 @@ class MainActivity : ComponentActivity() {
     private fun hasRequiredOfflineModels(settings: CaptionSettings): Boolean {
         if (settings.processingEngine == CaptionProcessingEngine.OPENAI) return true
         val container = (application as LiveCaptionApp).container
-        return container.offlineModels.isReady() &&
-            container.translationModels.isReady(settings.sourceLanguageCode)
+        return container.translationModels.isReady(settings.sourceLanguageCode, settings.task)
     }
 
     private fun hasOpenAiApiKey(): Boolean = (application as LiveCaptionApp).container.cloudCaptionClient.hasApiKey
@@ -462,7 +532,7 @@ class MainActivity : ComponentActivity() {
         if (!hasRequiredOfflineModels(settings)) {
             MediaProjectionHolder.clear()
             mainViewModel.refreshModelPreparationState()
-            setError("음성·번역 모델 준비가 필요합니다. 앱의 '모델 다운로드'를 먼저 완료해 주세요.")
+            setError("선택한 자막 작업의 모델 다운로드를 먼저 완료해 주세요.")
             return
         }
         startGate.serviceRequested()
@@ -478,8 +548,7 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
             else startService(intent)
             if (settings.captionPlacement == CaptionPlacement.SPLIT_SCREEN) {
-                showCaptions = true
-                showHistory = false
+                openCaptions(reviewOnly = false)
             }
         } catch (_: RuntimeException) {
             MediaProjectionHolder.clear()

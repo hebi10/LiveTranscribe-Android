@@ -2,6 +2,7 @@ package com.charles.livecaptionn.ui
 
 import android.Manifest
 import android.app.Application
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -40,6 +41,7 @@ class MainViewModel(
     private val mutable = MutableStateFlow(MainUiState())
     private var modelPreparationJob: Job? = null
     private var modelRefreshJob: Job? = null
+    private var modelRefreshTask: CaptionTask? = null
     val state: StateFlow<MainUiState> = mutable.asStateFlow()
     val historySavingEnabled: Flow<Boolean> = container.settingsRepository.settingsFlow
         .map { it.saveHistory }
@@ -65,11 +67,16 @@ class MainViewModel(
             }
         }
         viewModelScope.launch {
+            container.translationModels.stateFor(CaptionTask.TRANSCRIBE).collect { modelState ->
+                mutable.value = mutable.value.copy(recognitionModel = modelState)
+            }
+        }
+        viewModelScope.launch {
             container.settingsRepository.settingsFlow
-                .map { it.processingEngine to it.sourceLanguageCode }
+                .map { Triple(it.processingEngine, it.sourceLanguageCode, it.task) }
                 .distinctUntilChanged()
-                .collect { (engine, code) ->
-                    if (engine == CaptionProcessingEngine.OFFLINE) refreshModelPreparationState(code)
+                .collect { (engine, code, task) ->
+                    if (engine == CaptionProcessingEngine.OFFLINE) refreshModelPreparationState(code, task)
                 }
         }
         refreshPermissionState()
@@ -125,10 +132,12 @@ class MainViewModel(
     }
 
     fun prepareSelectedTranslationModel() {
+        val ui = mutable.value
         if (container.runtimeStore.state.value.running || container.runtimeStore.state.value.stopping ||
-            modelPreparationJob?.isActive == true || !mutable.value.setupState().canPrepareModels) return
+            modelPreparationJob?.isActive == true || ui.activeModelDownload != null ||
+            !ui.setupState().canPrepareModels) return
         modelPreparationJob = viewModelScope.launch {
-            container.translationModels.prepare(mutable.value.settings.sourceLanguageCode)
+            container.translationModels.prepare(ui.settings.sourceLanguageCode, ui.settings.task)
         }
     }
 
@@ -139,15 +148,17 @@ class MainViewModel(
     fun refreshModelPreparationState() {
         val settings = mutable.value.settings
         if (settings.processingEngine == CaptionProcessingEngine.OFFLINE) {
-            refreshModelPreparationState(settings.sourceLanguageCode)
+            refreshModelPreparationState(settings.sourceLanguageCode, settings.task)
         }
     }
 
-    private fun refreshModelPreparationState(sourceCode: String) {
-        // Resume/language changes reuse verified shared files, and initial observers share one check.
-        if (container.offlineModels.isReady() || modelRefreshJob?.isActive == true) return
+    private fun refreshModelPreparationState(sourceCode: String, task: CaptionTask) {
+        if (container.translationModels.isReady(sourceCode, task) ||
+            (modelRefreshTask == task && modelRefreshJob?.isActive == true)) return
+        modelRefreshJob?.cancel()
+        modelRefreshTask = task
         modelRefreshJob = viewModelScope.launch {
-            container.translationModels.refresh(sourceCode)
+            container.translationModels.refresh(sourceCode, task)
         }
     }
 
@@ -323,10 +334,15 @@ class MainViewModel(
         viewModelScope.launch { container.historyRecordingGate.updateEnabled(enabled) }
     }
 
-    fun openOverlayPermissionSettings(context: Context) {
+    fun openOverlayPermissionSettings(context: Context): Boolean = try {
         context.startActivity(
             Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName))
         )
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
     }
 }
 

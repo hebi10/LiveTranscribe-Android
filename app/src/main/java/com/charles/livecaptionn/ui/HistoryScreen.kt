@@ -215,7 +215,7 @@ fun HistoryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text("번역 기록 저장", style = MaterialTheme.typography.bodyMedium)
+                                Text("오프라인 번역 기록 저장", style = MaterialTheme.typography.bodyMedium)
                                 Text(savingState, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -312,8 +312,8 @@ fun HistoryScreen(
                     } else {
                         AppStatusMessage(
                             message = when (saveHistory) {
-                                true -> "아직 저장된 번역 기록이 없습니다. 이후 확정된 번역이 저장됩니다."
-                                false -> "아직 저장된 번역 기록이 없습니다. 위의 기록 저장을 켜면 이후 번역이 저장됩니다."
+                                true -> "아직 저장된 번역 기록이 없습니다. 이후 확정된 오프라인 한국어 번역이 저장됩니다."
+                                false -> "아직 저장된 번역 기록이 없습니다. 기록 저장을 켜면 이후 오프라인 한국어 번역이 저장됩니다."
                                 null -> "번역 기록 저장 설정을 확인하는 중입니다."
                             },
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)

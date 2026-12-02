@@ -24,14 +24,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** All languages use this same complete, revision-pinned set of local files. */
+/** One revision-pinned model file, shared with speech recognition unless it is translation-only. */
 data class OfflineModelFile(
     val id: String,
     val relativePath: String,
     val url: String,
     val sizeBytes: Long,
-    val sha256: String
+    val sha256: String,
+    val requiredForSpeech: Boolean = true
 )
+
+enum class OfflineModelPack { SPEECH, FULL }
 
 enum class OfflineModelStage { CHECKING, NOT_DOWNLOADED, DOWNLOADING, READY, ERROR }
 
@@ -63,11 +66,19 @@ class OfflineModelStore internal constructor(
     val rootDirectory: File = rootDirectory.canonicalFile
     private val files = files.toList()
     val totalBytes: Long = this.files.sumOf { it.sizeBytes }
+    private val packFiles = mapOf(
+        OfflineModelPack.SPEECH to this.files.filter { it.requiredForSpeech },
+        OfflineModelPack.FULL to this.files
+    )
+    private val packBytes = packFiles.mapValues { (_, files) -> files.sumOf { it.sizeBytes } }
     private val mutex = Mutex()
     @Volatile private var activePreparation: Preparation? = null
     @Volatile private var verified: Map<String, FileStamp> = emptyMap()
-    private val mutable = MutableStateFlow(OfflineModelState(totalBytes = totalBytes))
-    val state: StateFlow<OfflineModelState> = mutable.asStateFlow()
+    private val mutable = packBytes.mapValues { (_, size) -> MutableStateFlow(OfflineModelState(totalBytes = size)) }
+    private val packStates = mutable.mapValues { (_, flow) -> flow.asStateFlow() }
+    val state: StateFlow<OfflineModelState> = stateFor(OfflineModelPack.FULL)
+
+    fun stateFor(pack: OfflineModelPack): StateFlow<OfflineModelState> = packStates.getValue(pack)
 
     init {
         require(this.files.isNotEmpty()) { "Model catalog is empty" }
@@ -89,8 +100,13 @@ class OfflineModelStore internal constructor(
     }
 
     /** Fast in-process gate, valid only after a hash-checked refresh or prepare. */
-    fun isReady(): Boolean = verified.size == files.size && files.all { spec ->
-        runCatching { stamp(path(spec)) == verified[spec.id] }.getOrDefault(false)
+    fun isReady(pack: OfflineModelPack = OfflineModelPack.FULL): Boolean {
+        val required = packFiles.getValue(pack)
+        val stamps = verified
+        return required.isNotEmpty() && required.all { spec ->
+            val expected = stamps[spec.id] ?: return@all false
+            runCatching { stamp(path(spec)) == expected }.getOrDefault(false)
+        }
     }
 
     fun requireReadyFile(id: String): File {
@@ -99,21 +115,21 @@ class OfflineModelStore internal constructor(
     }
 
     /** Rechecks installed hashes without starting, cancelling, or resetting an active download. */
-    suspend fun refresh(): Boolean {
-        if (activePreparation?.job?.isActive == true) return isReady()
+    suspend fun refresh(pack: OfflineModelPack = OfflineModelPack.FULL): Boolean {
+        if (activePreparation?.job?.isActive == true) return isReady(pack)
         return withContext(Dispatchers.IO) {
             mutex.withLock {
-                if (activePreparation?.job?.isActive == true) return@withLock isReady()
-                mutable.value = OfflineModelState(OfflineModelStage.CHECKING, totalBytes = totalBytes)
+                if (activePreparation?.job?.isActive == true) return@withLock isReady(pack)
+                mutable.getValue(pack).value = OfflineModelState(OfflineModelStage.CHECKING,
+                    totalBytes = packBytes.getValue(pack))
                 try {
-                    verifyExistingFiles()
-                    publish(if (isReady()) OfflineModelStage.READY else OfflineModelStage.NOT_DOWNLOADED)
-                    isReady()
+                    verifyExistingFiles(pack)
+                    publish(pack, idleStage(pack))
+                    isReady(pack)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    verified = emptyMap()
-                    publish(OfflineModelStage.NOT_DOWNLOADED)
+                    publish(pack, OfflineModelStage.NOT_DOWNLOADED)
                     false
                 }
             }
@@ -121,15 +137,15 @@ class OfflineModelStore internal constructor(
     }
 
     /** Explicit user action; simultaneous callers share the completed result under the mutex. */
-    suspend fun prepare() = withContext(Dispatchers.IO) {
+    suspend fun prepare(pack: OfflineModelPack = OfflineModelPack.FULL) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (isReady()) {
-                publish(OfflineModelStage.READY)
+            if (isReady(pack)) {
+                publish(pack, OfflineModelStage.READY)
                 return@withLock
             }
             coroutineScope {
                 val operation = currentCoroutineContext()[Job]!!
-                val preparation = Preparation(operation)
+                val preparation = Preparation(operation, pack)
                 activePreparation = preparation
                 // Closing the active HTTP call also wakes blocking reads on caller cancellation.
                 val cancellationWatcher = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
@@ -137,26 +153,27 @@ class OfflineModelStore internal constructor(
                 }
                 try {
                     if (!rootDirectory.isDirectory && !rootDirectory.mkdirs()) throw IOException("Model directory unavailable")
-                    publish(OfflineModelStage.DOWNLOADING)
-                    verifyExistingFiles()
-                    val remaining = files.sumOf { spec ->
+                    publish(pack, OfflineModelStage.DOWNLOADING)
+                    verifyExistingFiles(pack, reuseVerified = true)
+                    val required = packFiles.getValue(pack)
+                    val remaining = required.sumOf { spec ->
                         if (verified.containsKey(spec.id)) 0L
                         else spec.sizeBytes - partialLength(spec)
                     }
                     if (remaining > 0 && availableBytes() < remaining + STORAGE_RESERVE_BYTES) throw InsufficientStorage()
-                    for (spec in files) {
+                    for (spec in required) {
                         currentCoroutineContext().ensureActive()
                         if (!verified.containsKey(spec.id)) download(spec, preparation)
                     }
                     currentCoroutineContext().ensureActive()
-                    check(isReady()) { "Model verification incomplete" }
-                    publish(OfflineModelStage.READY)
+                    check(isReady(pack)) { "Model verification incomplete" }
+                    publish(pack, OfflineModelStage.READY)
                 } catch (cancelled: CancellationException) {
-                    publish(OfflineModelStage.NOT_DOWNLOADED)
+                    publish(pack, idleStage(pack))
                     throw cancelled
                 } catch (failure: Exception) {
                     if (!operation.isActive) {
-                        publish(OfflineModelStage.NOT_DOWNLOADED)
+                        publish(pack, idleStage(pack))
                         throw CancellationException("Model preparation cancelled", failure)
                     }
                     val message = when (failure) {
@@ -164,7 +181,7 @@ class OfflineModelStore internal constructor(
                         is IntegrityFailure -> "모델 파일 검증에 실패했습니다. 다운로드를 다시 시도해 주세요."
                         else -> "모델 준비에 실패했습니다. Wi-Fi 또는 모바일 데이터 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요."
                     }
-                    publish(OfflineModelStage.ERROR, message = message)
+                    publish(pack, OfflineModelStage.ERROR, message = message)
                 } finally {
                     preparation.call.getAndSet(null)?.cancel()
                     if (activePreparation === preparation) activePreparation = null
@@ -181,15 +198,17 @@ class OfflineModelStore internal constructor(
         preparation.job.cancel(CancellationException("Model preparation cancelled"))
     }
 
-    private suspend fun verifyExistingFiles() {
-        val valid = mutableMapOf<String, FileStamp>()
-        verified = emptyMap()
-        for (spec in files) {
+    private suspend fun verifyExistingFiles(pack: OfflineModelPack, reuseVerified: Boolean = false) {
+        for (spec in packFiles.getValue(pack)) {
             currentCoroutineContext().ensureActive()
             val file = path(spec)
-            if (matches(file, spec)) valid[spec.id] = stamp(file)!!
+            val current = stamp(file)
+            if (reuseVerified && current != null && current == verified[spec.id]) continue
+            verified = verified - spec.id
+            if (current != null && matches(file, spec) && stamp(file) == current) {
+                verified = verified + (spec.id to current)
+            }
         }
-        verified = valid.toMap()
     }
 
     private suspend fun download(spec: OfflineModelFile, preparation: Preparation) {
@@ -200,11 +219,11 @@ class OfflineModelStore internal constructor(
             if (!partial.delete()) throw IOException("Invalid partial file")
         }
         if (partial.length() == spec.sizeBytes) {
-            if (matches(partial, spec)) { promote(partial, target, spec); return }
+            if (matches(partial, spec)) { promote(partial, target, spec, preparation.pack); return }
             partial.delete()
         }
         val offset = partial.length()
-        publish(OfflineModelStage.DOWNLOADING, currentFile = spec.relativePath)
+        publish(preparation.pack, OfflineModelStage.DOWNLOADING, currentFile = spec.relativePath)
         val call = transport.newCall(spec.url, offset)
         preparation.call.set(call)
         try {
@@ -236,7 +255,7 @@ class OfflineModelStore internal constructor(
                         if (count + read > spec.sizeBytes) throw IntegrityFailure()
                         output.write(buffer, 0, read)
                         count += read
-                        publish(OfflineModelStage.DOWNLOADING, currentFile = spec.relativePath)
+                        publish(preparation.pack, OfflineModelStage.DOWNLOADING, currentFile = spec.relativePath)
                     }
                     output.fd.sync()
                 }
@@ -244,7 +263,7 @@ class OfflineModelStore internal constructor(
             }
             currentCoroutineContext().ensureActive()
             if (!matches(partial, spec)) throw IntegrityFailure()
-            promote(partial, target, spec)
+            promote(partial, target, spec, preparation.pack)
         } catch (failure: IntegrityFailure) {
             partial.delete()
             throw failure
@@ -254,11 +273,11 @@ class OfflineModelStore internal constructor(
         }
     }
 
-    private fun promote(partial: File, target: File, spec: OfflineModelFile) {
+    private fun promote(partial: File, target: File, spec: OfflineModelFile, pack: OfflineModelPack) {
         // Both paths have the same parent/filesystem. Never expose an unverified runtime path.
         Files.move(partial.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         verified = verified + (spec.id to stamp(target)!!)
-        publish(OfflineModelStage.DOWNLOADING, currentFile = spec.relativePath)
+        publish(pack, OfflineModelStage.DOWNLOADING, currentFile = spec.relativePath)
     }
 
     private suspend fun matches(file: File, spec: OfflineModelFile): Boolean {
@@ -286,16 +305,32 @@ class OfflineModelStore internal constructor(
         if (it.isFile) it.length().coerceIn(0, spec.sizeBytes) else 0L
     }
 
-    private fun publish(stage: OfflineModelStage, currentFile: String? = null, message: String? = null) {
-        val completed = files.sumOf { spec ->
-            if (verified.containsKey(spec.id)) spec.sizeBytes
+    private fun publish(pack: OfflineModelPack, stage: OfflineModelStage, currentFile: String? = null, message: String? = null) {
+        val full = pack == OfflineModelPack.FULL
+        val otherPack = if (full) OfflineModelPack.SPEECH else OfflineModelPack.FULL
+        val completed = files.associate { spec ->
+            spec.id to if (verified.containsKey(spec.id)) spec.sizeBytes
             else runCatching { partialLength(spec) }.getOrDefault(0L)
         }
-        mutable.value = OfflineModelState(stage, completed, totalBytes, currentFile, message)
+        fun progress(target: OfflineModelPack) = packFiles.getValue(target).sumOf { completed.getValue(it.id) }
+        mutable.getValue(pack).value = OfflineModelState(stage, progress(pack), packBytes.getValue(pack), currentFile, message)
+
+        val other = mutable.getValue(otherPack)
+        if (currentFile == null || packFiles.getValue(otherPack).any { it.relativePath == currentFile }) {
+            val next = idleStage(otherPack)
+            val otherStage = if (next != OfflineModelStage.READY && other.value.stage == OfflineModelStage.ERROR) {
+                OfflineModelStage.ERROR
+            } else next
+            other.value = OfflineModelState(otherStage, progress(otherPack), packBytes.getValue(otherPack),
+                message = other.value.message.takeIf { otherStage == OfflineModelStage.ERROR })
+        }
     }
 
+    private fun idleStage(pack: OfflineModelPack) =
+        if (isReady(pack)) OfflineModelStage.READY else OfflineModelStage.NOT_DOWNLOADED
+
     private fun stamp(file: File): FileStamp? = if (file.isFile) FileStamp(file.length(), file.lastModified()) else null
-    private class Preparation(val job: Job) { val call = AtomicReference<ModelDownloadCall?>() }
+    private class Preparation(val job: Job, val pack: OfflineModelPack) { val call = AtomicReference<ModelDownloadCall?>() }
     private data class FileStamp(val size: Long, val modified: Long)
     private class IntegrityFailure : IOException()
     private class InsufficientStorage : IOException()
