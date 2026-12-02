@@ -1015,8 +1015,8 @@ class CaptionForegroundService : Service() {
                 Intent(this, CaptionForegroundService::class.java).apply { this.action = ACTION_STOP },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            builder.addAction(if (resume) R.drawable.ic_overlay_play else R.drawable.ic_overlay_pause,
-                if (resume) "재개" else "일시정지", pauseIntent)
+            if (resume) builder.addAction(R.drawable.ic_overlay_play, "재개", pauseIntent)
+            else builder.addAction(R.drawable.ic_overlay_pause, "일시정지", pauseIntent)
             builder.addAction(R.drawable.ic_overlay_close, "종료", stopIntent)
         }
         return builder.build()
