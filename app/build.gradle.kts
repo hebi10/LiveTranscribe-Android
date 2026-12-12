@@ -145,6 +145,7 @@ tasks.configureEach {
 }
 
 dependencies {
+    implementation("com.google.android.play:app-update:2.1.0")
     val composeBom = platform("androidx.compose:compose-bom:2025.04.01")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
