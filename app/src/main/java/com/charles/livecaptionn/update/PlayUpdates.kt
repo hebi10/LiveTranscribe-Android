@@ -214,19 +214,14 @@ internal class PlayUpdates(private val activity: ComponentActivity) : DefaultLif
     }
 
     private fun openPlayPage(): Boolean {
-        val packageName = activity.packageName
         return try {
-            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName"))
-                .setPackage("com.android.vending"))
+            activity.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.hebi.livetranslate"))
+                    .setPackage("com.android.vending"),
+            )
             true
         } catch (_: ActivityNotFoundException) {
-            try {
-                activity.startActivity(Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://play.google.com/store/apps/details?id=$packageName")))
-                true
-            } catch (_: ActivityNotFoundException) {
-                false
-            }
+            false
         }
     }
 
