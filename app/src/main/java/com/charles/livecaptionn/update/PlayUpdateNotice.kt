@@ -29,10 +29,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.graphics.RectangleShape
 
 @Composable
-internal fun PlayUpdateNotice(canInterrupt: () -> Boolean, installNotice: Boolean) {
+internal fun PlayUpdateNotice(canPresent: Boolean, canInterrupt: () -> Boolean, installNotice: Boolean) {
     val updates = LocalPlayUpdates.current ?: return
     val currentGuard by rememberUpdatedState(canInterrupt)
-    val prompt = updates.prompt(canInterrupt()) ?: return
+    val prompt = updates.prompt(canPresent) ?: return
     if ((prompt == UpdatePrompt.INSTALL) != installNotice) return
 
     val dismiss = { updates.dismiss(prompt) }

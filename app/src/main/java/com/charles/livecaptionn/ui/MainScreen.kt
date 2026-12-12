@@ -149,14 +149,14 @@ fun MainScreen(
     var showOpenAiKeyEntry by remember { mutableStateOf(false) }
     var showOpenAiKeyRemoval by remember { mutableStateOf(false) }
     val previewUpdate = LocalPlayUpdates.current?.isPreview == true
-    val canShowUpdate = {
-        val current = viewModel.state.value
-        allowUpdate() && (current.canStart || previewUpdate) &&
+    fun canShowUpdate(current: MainUiState): Boolean =
+        !startPending && allowUpdate() && (current.canStart || previewUpdate) &&
             !current.runtime.running && !current.runtime.stopping && !current.openAiKeyBusy &&
             current.activeModelDownload == null && !showAdvancedSettings &&
             !showOpenAiKeyEntry && !showOpenAiKeyRemoval
-    }
-    PlayUpdateNotice(canShowUpdate, installNotice = false)
+    val canPresentUpdate = canShowUpdate(ui)
+    val canInterruptUpdate = { canShowUpdate(viewModel.state.value) }
+    PlayUpdateNotice(canPresentUpdate, canInterruptUpdate, installNotice = false)
     val primaryAction: () -> Unit = when (action.kind) {
         HomeActionKind.START -> onStart
         HomeActionKind.STOP -> onStop
@@ -230,7 +230,7 @@ fun MainScreen(
         },
         bottomBar = {
             Column(Modifier.fillMaxWidth()) {
-                PlayUpdateNotice(canShowUpdate, installNotice = true)
+                PlayUpdateNotice(canPresentUpdate, canInterruptUpdate, installNotice = true)
                 if (AdPlacementPolicy.canShowHomeBanner(
                     BuildConfig.GMA_ADS_ENABLED, consent.adsAllowed, subscription.status,
                     sessionBusy || ui.translationModel.stage == ModelSetupStage.CHECKING ||
