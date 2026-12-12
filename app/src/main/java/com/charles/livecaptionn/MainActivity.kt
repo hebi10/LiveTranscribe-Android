@@ -63,6 +63,9 @@ import com.charles.livecaptionn.ui.MainViewModel
 import com.charles.livecaptionn.ui.MainViewModelFactory
 import com.charles.livecaptionn.ui.l10n.UiStringsProvider
 import com.charles.livecaptionn.ui.theme.CaptionFrameTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import com.charles.livecaptionn.update.LocalPlayUpdates
+import com.charles.livecaptionn.update.PlayUpdates
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -138,6 +141,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val updates = PlayUpdates(this)
+        lifecycle.addObserver(updates)
         completedAudioPermissionRequest = savedInstanceState?.getBoolean("audio_permission_requested") == true ||
             getPreferences(MODE_PRIVATE).getBoolean("audio_permission_requested", false)
         refreshAudioPermissionAction()
@@ -181,6 +186,7 @@ class MainActivity : ComponentActivity() {
             }
             UiStringsProvider {
                 CaptionFrameTheme(darkTheme = useDarkTheme) {
+                    CompositionLocalProvider(LocalPlayUpdates provides updates) {
                     Surface(color = MaterialTheme.colorScheme.background) {
                         Column(Modifier.fillMaxSize().navigationBarsPadding()) {
                             BackHandler(enabled = showHistory || showCaptions || showCaptionTools) {
@@ -266,6 +272,11 @@ class MainActivity : ComponentActivity() {
                                         ui.runtime.running || ui.runtime.stopping) },
                                     onPrivacyOptions = { adsConsent.showPrivacyOptions(this@MainActivity) },
                                     onRestoreSubscription = subscriptionController::refresh,
+                                    allowUpdate = {
+                                        !startGate.busy && !companionLaunchPending &&
+                                            !showHistory && !showCaptions && !showCaptionTools &&
+                                            !showAppPicker && !showSplitHelp && cloudConsentSettings == null
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -294,6 +305,7 @@ class MainActivity : ComponentActivity() {
                                 onDismiss = ::cancelCaptionStart
                             )
                         }
+                    }
                     }
                 }
             }

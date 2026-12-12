@@ -58,6 +58,8 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
+import com.charles.livecaptionn.update.LocalPlayUpdates
+import com.charles.livecaptionn.update.PlayUpdateNotice
 import com.charles.livecaptionn.BuildConfig
 import com.charles.livecaptionn.monetization.SubscriptionUiState
 import com.charles.livecaptionn.monetization.ConsentUiState
@@ -113,7 +115,8 @@ fun MainScreen(
     onYearlySubscription: () -> Unit = {},
     onPrivacyOptions: () -> Unit = {},
     onRestoreSubscription: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    allowUpdate: () -> Boolean = { false },
 ) {
     val context = LocalContext.current
     val ui by viewModel.state.collectAsStateWithLifecycle()
@@ -145,6 +148,15 @@ fun MainScreen(
     var showAdvancedSettings by rememberSaveable { mutableStateOf(false) }
     var showOpenAiKeyEntry by remember { mutableStateOf(false) }
     var showOpenAiKeyRemoval by remember { mutableStateOf(false) }
+    val previewUpdate = LocalPlayUpdates.current?.isPreview == true
+    fun canShowUpdate(current: MainUiState): Boolean =
+        !startPending && allowUpdate() && (current.canStart || previewUpdate) &&
+            !current.runtime.running && !current.runtime.stopping && !current.openAiKeyBusy &&
+            current.activeModelDownload == null && !showAdvancedSettings &&
+            !showOpenAiKeyEntry && !showOpenAiKeyRemoval
+    val canPresentUpdate = canShowUpdate(ui)
+    val canInterruptUpdate = { canShowUpdate(viewModel.state.value) }
+    PlayUpdateNotice(canPresentUpdate, canInterruptUpdate, installNotice = false)
     val primaryAction: () -> Unit = when (action.kind) {
         HomeActionKind.START -> onStart
         HomeActionKind.STOP -> onStop
@@ -218,6 +230,7 @@ fun MainScreen(
         },
         bottomBar = {
             Column(Modifier.fillMaxWidth()) {
+                PlayUpdateNotice(canPresentUpdate, canInterruptUpdate, installNotice = true)
                 if (AdPlacementPolicy.canShowHomeBanner(
                     BuildConfig.GMA_ADS_ENABLED, consent.adsAllowed, subscription.status,
                     sessionBusy || ui.translationModel.stage == ModelSetupStage.CHECKING ||
