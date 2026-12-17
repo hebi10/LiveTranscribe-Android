@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -12,6 +13,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -90,6 +93,14 @@ class UiGap07FinalCaptureTest {
         compose.onNodeWithText(appThemeLabel).assertIsSelected()
         compose.onNodeWithContentDescription("뒤로 가기").performClick()
         compose.onNodeWithContentDescription("뒤로 가기").performClick()
+        // A node with a full accessibility label can still show an ellipsis on a 320dp display.
+        val titleLayouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("실시간 영상 번역")
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(titleLayouts) }
+        assertTrue("The complete app title must be visible in $name", titleLayouts.isNotEmpty() &&
+            titleLayouts.all { layout ->
+                !layout.hasVisualOverflow && (0 until layout.lineCount).none { layout.isLineEllipsized(it) }
+            })
         take("home")
 
         compose.onNodeWithContentDescription("설정").performClick()

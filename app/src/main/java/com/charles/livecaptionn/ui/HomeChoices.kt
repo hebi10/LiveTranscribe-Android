@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.charles.livecaptionn.settings.CaptionPlacement
 
@@ -73,14 +74,15 @@ internal fun <T> HomeChoices(
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
         }
     }
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+    val longest = choices.maxOf { (_, label) ->
+        measurer.measure(label, style = style, softWrap = false).size.width
+    }
+    val minWidth = with(LocalDensity.current) { longest.toDp() } +
+        if (selected is CaptionPlacement) 32.dp else 10.dp
     BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
-        val scale = LocalDensity.current.fontScale
-        val cellWidth = (maxWidth.value - 8 * (choices.size - 1)) / choices.size
-        val minWidth = when {
-            selected is CaptionPlacement -> 34 + 69 * scale
-            choices.size == 2 -> 16 + 83 * scale
-            else -> 16 + 62 * scale
-        }
+        val cellWidth = (maxWidth - 8.dp * (choices.size - 1)) / choices.size
         if (cellWidth >= minWidth) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 choices.forEach { option(it, Modifier.weight(1f)) }

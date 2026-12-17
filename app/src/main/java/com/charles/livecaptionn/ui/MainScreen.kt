@@ -10,6 +10,8 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,7 +31,6 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material3.Button
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
@@ -65,7 +68,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -181,10 +185,9 @@ fun MainScreen(
         ui.canStart -> "시작 가능"
         else -> "시작 준비 필요"
     }
-    val titleStyle = MaterialTheme.typography.titleLarge
-    val titleBarHeight = with(LocalDensity.current) {
-        maxOf(TopAppBarDefaults.TopAppBarExpandedHeight, titleStyle.lineHeight.toDp() * 2 + 8.dp)
-    }
+    val titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+    val titleWidth = rememberTextMeasurer().measure(page.title, style = titleStyle, softWrap = false).size.width
+    val labelWidth = with(LocalDensity.current) { titleWidth.toDp() }
 
     if (showOpenAiKeyEntry && !sessionBusy && !ui.openAiKeyBusy) {
         OpenAiApiKeyDialog(
@@ -209,27 +212,32 @@ fun MainScreen(
     Scaffold(
         modifier = modifier,
         topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Text(
-                        page.title,
-                        style = titleStyle,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        textAlign = TextAlign.Center,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    if (home) {
-                        Icon(Icons.Outlined.Subtitles, null, Modifier.padding(horizontal = 12.dp))
-                    } else {
+            BoxWithConstraints(Modifier.fillMaxWidth().windowInsetsPadding(TopAppBarDefaults.windowInsets)) {
+                val sideWidth = if (home) 96.dp else 48.dp
+                val compact = maxWidth < labelWidth + sideWidth * 2 + 24.dp
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = TopAppBarDefaults.TopAppBarExpandedHeight)
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!home) {
                         IconButton(onClick = back) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, "뒤로 가기")
                         }
+                    } else if (!compact) {
+                        Box(Modifier.width(sideWidth).padding(start = 12.dp)) {
+                            Icon(Icons.Outlined.Subtitles, null)
+                        }
                     }
-                },
-                actions = {
+                    // Give the title the decorative icon's space before allowing it to wrap.
+                    Text(
+                        page.title,
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp)
+                            .semantics { heading() },
+                        style = if (compact) MaterialTheme.typography.titleMedium else titleStyle,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = if (compact) TextAlign.Start else TextAlign.Center
+                    )
                     if (home) {
                         IconButton(onClick = onHistory) {
                             Icon(Icons.Outlined.History, "번역 기록")
@@ -237,10 +245,11 @@ fun MainScreen(
                         IconButton(onClick = { page = HomePage.SETTINGS }, enabled = !startPending) {
                             Icon(Icons.Outlined.Settings, "설정")
                         }
+                    } else if (!compact) {
+                        Spacer(Modifier.width(sideWidth))
                     }
-                },
-                expandedHeight = titleBarHeight
-            )
+                }
+            }
         },
         bottomBar = {
             if (home) Column(Modifier.fillMaxWidth()) {

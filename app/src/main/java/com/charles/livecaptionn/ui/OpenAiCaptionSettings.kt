@@ -59,7 +59,8 @@ internal fun CaptionProcessingSettings(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("자막 작업", style = MaterialTheme.typography.titleMedium)
         HomeChoices(
-            CaptionTask.entries.map { it to it.optionLabel }, ui.settings.task, canChange, onTask
+            listOf(CaptionTask.TRANSCRIBE, CaptionTask.TRANSLATE).map { it to it.optionLabel },
+            ui.settings.task, canChange, onTask
         )
         Text("처리 엔진", style = MaterialTheme.typography.titleMedium)
         HomeChoices(
