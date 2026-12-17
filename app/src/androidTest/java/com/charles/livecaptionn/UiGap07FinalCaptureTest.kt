@@ -143,8 +143,14 @@ class UiGap07FinalCaptureTest {
             compose.onNodeWithText("함께 볼 앱 선택", useUnmergedTree = true)
                 .assertIsDisplayed()
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(pickerLayouts) }
-            assertTrue("The app picker must fit on one line in $name", pickerLayouts.isNotEmpty() &&
-                pickerLayouts.all { it.lineCount == 1 && !it.hasVisualOverflow && !it.isLineEllipsized(0) })
+            val layoutDetails = pickerLayouts.joinToString { layout ->
+                "${layout.size}, lines=${layout.lineCount}, overflow=${layout.hasVisualOverflow}, " +
+                    "ellipsis=${layout.isLineEllipsized(0)}"
+            }
+            assertTrue("The app picker must fit on one line in $name ($layoutDetails)",
+                pickerLayouts.isNotEmpty() && pickerLayouts.all {
+                    it.lineCount == 1 && !it.hasVisualOverflow && !it.isLineEllipsized(0)
+                })
             compose.onNodeWithText("함께 볼 앱 선택").performClick()
             if (requestedApi >= 32) {
                 compose.onNodeWithText("영상 앱을 옆 창으로 엽니다.", substring = true).assertIsDisplayed()

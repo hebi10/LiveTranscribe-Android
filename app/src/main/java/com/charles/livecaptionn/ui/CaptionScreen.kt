@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -222,7 +223,7 @@ fun CaptionScreen(
                             }
                             if (!showPicker && !reviewOnly) {
                                 TextButton(onClick = onChooseApp, modifier = Modifier.heightIn(min = 48.dp)) {
-                                    Text("함께 볼 앱 선택")
+                                    Text("함께 볼 앱 선택", Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                                 }
                             }
                         }
