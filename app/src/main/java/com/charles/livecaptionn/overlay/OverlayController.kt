@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
@@ -23,7 +24,6 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -33,6 +33,8 @@ import com.charles.livecaptionn.R
 import com.charles.livecaptionn.data.SettingsRepository
 import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.CaptionSettings
+import com.charles.livecaptionn.settings.CaptionTask
+import com.charles.livecaptionn.service.CaptionPhase
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
 import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.ui.l10n.UiStrings
@@ -68,9 +70,14 @@ class OverlayController(
     private var statusInformation: TextView? = null
     private var gestureHint: TextView? = null
     private var controls: LinearLayout? = null
-    private var originalContainer: LinearLayout? = null
-    private var originalText: TextView? = null
-    private var dividerView: View? = null
+    private var controlsViewport: ScrollView? = null
+    private var actionsGrid: LinearLayout? = null
+    private var actionsLayout: Pair<Int, Boolean>? = null
+    private var canShowOriginal = true
+    private var isTranscription = false
+    private var moveHandle: TextView? = null
+    private val statusDot = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private val chromeColor = Color.rgb(28, 28, 28)
     private var translatedText: TextView? = null
     private var chatContainer: LinearLayout? = null
     private var body: ScrollView? = null
@@ -78,7 +85,7 @@ class OverlayController(
     private var expandButton: ImageButton? = null
     private var modeButton: ImageButton? = null
     private var sourceButton: ImageButton? = null
-    private var focusButton: TextView? = null
+    private var focusButton: ImageButton? = null
     private var minButton: ImageButton? = null
     private var closeButton: ImageButton? = null
     private var resizeHandle: ImageButton? = null
@@ -154,18 +161,25 @@ class OverlayController(
         val frame = FrameLayout(context)
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = flatBackground(Color.parseColor("#AA101010"))
-            setPadding(dp(8), dp(OverlayChromeMetrics.VERTICAL_PADDING_DP), dp(8), dp(OverlayChromeMetrics.VERTICAL_PADDING_DP))
+            background = flatBackground(Color.argb(217, 16, 16, 16))
+            foreground = flatBackground(Color.TRANSPARENT).apply { setStroke(dp(1), Color.rgb(116, 116, 116)) }
+            clipToOutline = true
+            setPadding(0, 0, 0, 0)
             layoutParams = FrameLayout.LayoutParams(-1, -1)
         }
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(-1, dp(OverlayChromeMetrics.TOUCH_DP))
+            layoutParams = LinearLayout.LayoutParams(-1, dp(OverlayChromeMetrics.MINIMIZED_HEIGHT_DP))
+            setBackgroundColor(chromeColor)
+            setPadding(dp(12), 0, dp(4), 0)
         }
         normalHeader = header
         statusText = TextView(context).apply {
-            textSize = 13f
+            textSize = 14f
+            statusDot.setBounds(0, 0, dp(8), dp(8))
+            setCompoundDrawablesRelative(statusDot, null, null, null)
+            compoundDrawablePadding = dp(6)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER_VERTICAL
             setSingleLine(true)
@@ -217,11 +231,26 @@ class OverlayController(
 
         minimizedCloseButton = makeButton(R.drawable.ic_overlay_close, "번역 종료하고 자막 창 닫기", onClose)
         minimizedRestoreButton = makeButton(R.drawable.ic_overlay_restore, "Restore overlay", onToggleMinimize)
+        moveHandle = TextView(context).apply {
+            text = "이동"
+            textSize = 12f
+            setTextColor(Color.LTGRAY)
+            gravity = Gravity.CENTER
+            setSingleLine(true)
+            contentDescription = "자막 창 이동"
+            isFocusable = true
+            accessibilityDelegate = statusText?.accessibilityDelegate
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            setOnTouchListener(DragTouchListener())
+        }
         minimizedHeader = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(-1, dp(OverlayChromeMetrics.TOUCH_DP))
+            layoutParams = LinearLayout.LayoutParams(-1, dp(OverlayChromeMetrics.MINIMIZED_HEIGHT_DP))
+            setBackgroundColor(chromeColor)
+            setPadding(dp(8), 0, dp(8), 0)
             visibility = View.GONE
+            addView(moveHandle)
             addView(makeCompactControl(minimizedRestoreButton!!, "펼치기"))
             addView(makeCompactControl(minimizedCloseButton!!, "종료"))
         }
@@ -230,11 +259,7 @@ class OverlayController(
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
-        // Scrolling keeps every control reachable on narrow displays.
-        val controlStrip = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        actionsGrid = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         modeButton = makeButton(R.drawable.ic_overlay_captions, "Switch to chat view") {
             val ui = latestUi ?: return@makeButton
             val mode = if (ui.displayMode == CaptionDisplayMode.CHAT) CaptionDisplayMode.CAPTIONS else CaptionDisplayMode.CHAT
@@ -249,38 +274,21 @@ class OverlayController(
         }
         minButton = makeButton(R.drawable.ic_overlay_minimize, "Minimize overlay", onToggleMinimize)
         closeButton = makeButton(R.drawable.ic_overlay_close, "번역 종료", onClose)
-        listOf(minButton to "최소화", closeButton to "번역 종료",
-            modeButton to "최근 자막", sourceButton to "원문 꺼짐")
-            .forEach { (button, label) ->
-                button?.let { controlStrip.addView(makeLabeledControl(it, label)) }
-            }
-        focusButton = TextView(context).apply {
-            text = "집중 꺼짐"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            minHeight = dp(OverlayChromeMetrics.TOUCH_DP)
-            minWidth = dp(OverlayChromeMetrics.LABELED_CONTROL_MIN_WIDTH_DP)
-            setPadding(dp(8), 0, dp(8), 0)
-            isClickable = true
-            isFocusable = true
-            contentDescription = "시청 집중 모드 켜기"
-            setOnClickListener {
-                val current = latestUi ?: return@setOnClickListener
-                if (current.stopping) return@setOnClickListener
-                val enabled = !current.readingFocusMode
-                update(current.copy(readingFocusMode = enabled))
-                scope.launch { settingsRepository.update { it.copy(readingFocusMode = enabled) } }
-            }
+        focusButton = makeButton(android.R.drawable.ic_menu_view, "시청 집중 모드 켜기") {
+            val current = latestUi ?: return@makeButton
+            if (current.stopping) return@makeButton
+            val enabled = !current.readingFocusMode
+            update(current.copy(readingFocusMode = enabled))
+            scope.launch { settingsRepository.update { it.copy(readingFocusMode = enabled) } }
         }
-        controlStrip.addView(focusButton)
-        controls?.addView(HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(controlStrip)
-            layoutParams = LinearLayout.LayoutParams(-1, -2)
-        })
+        listOf(minButton to "최소화", closeButton to "번역 종료", modeButton to "최근 자막",
+            sourceButton to "원문 꺼짐", focusButton to "집중 꺼짐").forEach { (button, label) ->
+            if (button != null) makeLabeledControl(button, label)
+        }
+        controls?.addView(actionsGrid)
         gestureHint = TextView(context).apply {
             text = "상단 상태를 끌어 이동 · 오른쪽 아래에서 크기 조절"
-            textSize = 11f
+            textSize = 12f
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setPadding(0, dp(2), 0, dp(4))
@@ -288,9 +296,7 @@ class OverlayController(
         controls?.addView(gestureHint)
         statusDetail = TextView(context).apply {
             textSize = 12f
-            // Present only for an actionable hint/error, with bounded height while visible.
             minLines = 1
-            maxLines = 2
             visibility = View.GONE
             ellipsize = TextUtils.TruncateAt.END
             setPadding(0, dp(2), 0, dp(4))
@@ -298,23 +304,30 @@ class OverlayController(
         statusInformation = TextView(context).apply {
             textSize = 12f
             minLines = 1
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
         }
-        controls?.addView(statusInformation)
         controls?.addView(createLanguageSuggestionBar())
-
-        originalText = makeCaptionText(14f)
-        dividerView = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(0, dp(4), 0, dp(5)) }
-        }
-        originalContainer = LinearLayout(context).apply {
+        controls?.addView(statusInformation)
+        val tools = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            addView(originalText)
-            addView(dividerView)
+            setPadding(dp(8), 0, dp(8), dp(4))
+            addView(statusDetail)
+            addView(controls)
         }
+        // On short displays keep the controls scrollable without covering the caption or its resize handle.
+        controlsViewport = object : ScrollView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val available = View.MeasureSpec.getSize(heightMeasureSpec)
+                val limit = (available - dp(56)).coerceAtLeast(dp(48)).coerceAtMost(available)
+                super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST))
+            }
+        }.apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+            setBackgroundColor(chromeColor)
+            addView(tools)
+        }
+
         translatedText = makeCaptionText(CaptionSettings().textSizeSp)
         chatContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -323,8 +336,7 @@ class OverlayController(
         val scrollContent = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(-1, -2)
-            setPadding(0, dp(2), 0, dp(28))
-            addView(originalContainer)
+            setPadding(dp(12), dp(6), dp(48), dp(8))
             addView(translatedText)
             addView(chatContainer)
         }
@@ -348,8 +360,7 @@ class OverlayController(
         }
         container.addView(header)
         container.addView(minimizedHeader)
-        container.addView(statusDetail)
-        container.addView(controls)
+        container.addView(controlsViewport)
         container.addView(body)
         frame.addView(container)
 
@@ -383,6 +394,14 @@ class OverlayController(
                 settingsRepository.settingsFlow.collect { settings ->
                     val next = OverlayGeometryPreference(settings.overlayX, settings.overlayY,
                         settings.overlayWidthDp, settings.overlayHeightDp)
+                    val paired = settings.supportsPairedOriginal()
+                    val transcribing = settings.task == CaptionTask.TRANSCRIBE
+                    if (paired != canShowOriginal || transcribing != isTranscription) {
+                        canShowOriginal = paired
+                        isTranscription = transcribing
+                        actionsLayout = null
+                        latestUi?.let { update(it) }
+                    }
                     if (next != lastSettingsGeometry) {
                         lastSettingsGeometry = next
                         preserveViewport()
@@ -406,7 +425,7 @@ class OverlayController(
         val chrome = overlayChromeState(ui, followingLatest)
         val suggestionVisibilityChanged = previous != null && ui.controlsExpanded && !ui.minimized &&
             (previous.suggestedLanguageCode != null) != (ui.suggestedLanguageCode != null)
-        val layoutChanged = previous == null || previous.minimized != ui.minimized ||
+        val layoutChanged = (!ui.minimized && actionsLayout == null) || previous == null || previous.minimized != ui.minimized ||
             previous.controlsExpanded != ui.controlsExpanded || suggestionVisibilityChanged ||
             showsOverlayNotice(previous) != showsOverlayNotice(ui) ||
             (ui.controlsExpanded && !ui.minimized && previous.information.isNullOrBlank() != ui.information.isNullOrBlank())
@@ -416,8 +435,18 @@ class OverlayController(
         val font = OverlayFontCatalog.find(ui.fontId)
         val s = uiStrings()
         val focusCaption = ui.readingFocusMode && ui.displayMode == CaptionDisplayMode.CAPTIONS
-        val effectiveOpacity = maxOf(ui.opacity.coerceIn(0.2f, 1.0f), if (focusCaption) 0.94f else 0.2f)
-        (container.background as? GradientDrawable)?.setColor(withAlpha(theme.backgroundRgb, (effectiveOpacity * 255).roundToInt()))
+        val effectiveOpacity = popupOpacity(ui.opacity, focusCaption)
+        val radius = dp(if (ui.minimized) 28 else 14).toFloat()
+        (container.background as? GradientDrawable)?.apply {
+            setColor(withAlpha(theme.backgroundRgb, (effectiveOpacity * 255).roundToInt()))
+            cornerRadius = radius
+        }
+        (container.foreground as? GradientDrawable)?.cornerRadius = radius
+        statusDot.setColor(when {
+            ui.phase == CaptionPhase.ERROR -> Color.rgb(255, 141, 130)
+            ui.phase == CaptionPhase.WAITING || ui.phase == CaptionPhase.PROCESSING -> Color.rgb(67, 202, 113)
+            else -> Color.LTGRAY
+        })
         statusText?.apply {
             setTextColor(theme.textRgb)
             setTypefaceIfChanged(this, font.typeface)
@@ -451,6 +480,8 @@ class OverlayController(
         }
         normalHeader?.visibility = if (chrome.normalHeader) View.VISIBLE else View.GONE
         minimizedHeader?.visibility = if (chrome.minimizedHeader) View.VISIBLE else View.GONE
+        controlsViewport?.visibility = if (chrome.expandedControls || showsOverlayNotice(ui)) View.VISIBLE else View.GONE
+        if (previous?.controlsExpanded != ui.controlsExpanded) controlsViewport?.scrollTo(0, 0)
         controls?.visibility = if (chrome.expandedControls) View.VISIBLE else View.GONE
         body?.visibility = if (chrome.captionBody) View.VISIBLE else View.GONE
         resizeHandle?.visibility = if (chrome.resizeHandle) View.VISIBLE else View.GONE
@@ -468,27 +499,34 @@ class OverlayController(
         setButton(modeButton, if (ui.displayMode == CaptionDisplayMode.CHAT) R.drawable.ic_overlay_chat else R.drawable.ic_overlay_captions,
             if (ui.displayMode == CaptionDisplayMode.CHAT) "Switch to caption view" else "Switch to chat view")
         modeButton?.isSelected = ui.displayMode == CaptionDisplayMode.CHAT
-        sourceButton?.isSelected = ui.showOriginal && !focusCaption
-        sourceButton?.isEnabled = !focusCaption
-        setButton(sourceButton, R.drawable.ic_overlay_source, if (ui.showOriginal) "Hide original text" else "Show original text")
+        modeButton?.isEnabled = !ui.stopping
+        sourceButton?.isSelected = ui.showOriginal && !focusCaption && canShowOriginal
+        sourceButton?.isEnabled = !focusCaption && canShowOriginal && !ui.stopping
+        setButton(sourceButton, R.drawable.ic_overlay_source, when {
+            focusCaption -> "집중 모드에서 원문 숨김"
+            ui.showOriginal -> "Hide original text"
+            else -> "Show original text"
+        })
+        focusButton?.isSelected = ui.readingFocusMode
+        focusButton?.isEnabled = !ui.stopping
+        setButton(focusButton, android.R.drawable.ic_menu_view,
+            if (ui.readingFocusMode) "시청 집중 모드 끄기" else "시청 집중 모드 켜기")
+        val stopLabel = if (isTranscription) "자막 종료" else "번역 종료"
+        setButton(closeButton, R.drawable.ic_overlay_close, stopLabel)
+        setButton(minimizedCloseButton, R.drawable.ic_overlay_close, "$stopLabel 후 자막 창 닫기")
+        setControlLabel(closeButton, stopLabel)
         setControlLabel(modeButton, if (ui.displayMode == CaptionDisplayMode.CHAT) "자막 목록" else "최근 자막")
-        setControlLabel(sourceButton, if (focusCaption) "원문 숨김·집중" else if (ui.showOriginal) "원문 켜짐" else "원문 꺼짐")
-        focusButton?.apply {
-            setTextColor(theme.textRgb)
-            setTextIfChanged(this, if (ui.readingFocusMode) "집중 켜짐" else "집중 꺼짐")
-            background = flatBackground(if (ui.readingFocusMode) withAlpha(theme.textRgb, 32) else Color.TRANSPARENT)
-            contentDescription = if (ui.readingFocusMode) "시청 집중 모드 끄기" else "시청 집중 모드 켜기"
-            isEnabled = !ui.stopping
-        }
+        setControlLabel(sourceButton, if (focusCaption) "원문 숨김" else if (ui.showOriginal) "원문 켜짐" else "원문 꺼짐")
+        setControlLabel(focusButton, if (ui.readingFocusMode) "집중 켜짐" else "집중 꺼짐")
         for (button in buttons) applyButtonStyle(button, theme.textRgb, button.isSelected || button === resizeHandle)
         for ((button, label) in controlLabels) {
             label.setTextColor(theme.textRgb)
             setTypefaceIfChanged(label, font.typeface)
             label.isEnabled = button.isEnabled
+            button.alpha = if (button.isEnabled) 1f else 0.5f
             label.alpha = button.alpha
             (label.parent as? View)?.isEnabled = button.isEnabled
         }
-        latestAction?.background = flatBackground(withAlpha(theme.backgroundRgb, 245))
         setButton(latestAction, R.drawable.ic_overlay_latest, "Latest captions")
         suggestionCode = ui.suggestedLanguageCode.takeUnless { ui.stopping }
         suggestionLabel?.apply {
@@ -512,7 +550,8 @@ class OverlayController(
                 it.copy(translatedText = s["Captions appear in short speech segments"])
             } else it
         }
-        val content = CaptionContent(ui.displayMode, display, visibleOverlayMessages(ui), ui.showOriginal, ui.correctionColor)
+        val content = CaptionContent(ui.displayMode, display, visibleOverlayMessages(ui),
+            canShowOriginal && !focusCaption && ui.showOriginal, ui.correctionColor)
         val appearance = CaptionAppearance(ui.themeId, ui.fontId, ui.textSizeSp, focusCaption)
         // A recognizer status/detail update must not rewrite caption text or move its viewport.
         if (content != lastContent || appearance != lastAppearance) {
@@ -537,28 +576,17 @@ class OverlayController(
     private fun renderCaptions(content: CaptionContent, color: Int, typeface: Typeface, translationTypeface: Typeface) {
         val display = content.display
         val chat = content.mode == CaptionDisplayMode.CHAT
-        translatedText?.breakStrategy = if (latestUi?.readingFocusMode == true && !chat)
-            LineBreaker.BREAK_STRATEGY_BALANCED
-            else LineBreaker.BREAK_STRATEGY_SIMPLE
-        translatedText?.setLineSpacing(dp(if (latestUi?.readingFocusMode == true && !chat) 4 else 2).toFloat(),
-            if (latestUi?.readingFocusMode == true && !chat) 1.08f else 1.05f)
-        originalContainer?.visibility = if (!chat && display.showOriginal) View.VISIBLE else View.GONE
-        chatContainer?.visibility = if (chat && content.messages.isNotEmpty()) View.VISIBLE else View.GONE
-        translatedText?.visibility = if (!chat || content.messages.isEmpty()) View.VISIBLE else View.GONE
-        originalText?.let {
-            setTextIfChanged(it, display.originalText)
-            applyCaptionStyle(it, withAlpha(color, 190), typeface, display.originalTextSizeSp)
-        }
-        dividerView?.setBackgroundColor(withAlpha(color, 45))
+        val focusing = latestUi?.readingFocusMode == true && !chat
+        // Reuse the same translated/source pair per segment in both modes. The idle placeholder
+        // is separate, so a revision never replaces a row or loses a character-based scroll anchor.
         translatedText?.let {
-            val recent = content.messages.takeLast(MAX_CAPTION_MESSAGES)
-            val joined = recent.joinToString("\n") { message -> message.translatedText }
-            it.text = if (joined == display.translatedText && recent.isNotEmpty())
-                correctionStyledCaptions(recent, CorrectionHighlightPalette.colorInt(content.correctionColor, false))
-                else display.translatedText
-            applyCaptionStyle(it, color, translationTypeface, display.translatedTextSizeSp)
+            it.visibility = if (content.messages.isEmpty()) View.VISIBLE else View.GONE
+            if (content.messages.isEmpty()) {
+                setTextIfChanged(it, display.translatedText)
+                applyCaptionStyle(it, color, translationTypeface, display.translatedTextSizeSp)
+            }
         }
-        if (!chat) return
+        chatContainer?.visibility = if (content.messages.isNotEmpty()) View.VISIBLE else View.GONE
         val parent = chatContainer ?: return
         val retainedIds = content.messages.mapTo(mutableSetOf()) { it.id }
         val removed = chatRows.keys.filter { it !in retainedIds }
@@ -579,15 +607,23 @@ class OverlayController(
                 parent.removeView(row.container)
                 parent.addView(row.container, index)
             }
+            val previous = !chat && index != content.messages.lastIndex
+            val current = !chat && !previous
+            row.container.setPadding(0, 0, 0, if (index == content.messages.lastIndex) 0 else dp(10))
+            row.translated.breakStrategy = if (focusing) LineBreaker.BREAK_STRATEGY_BALANCED else LineBreaker.BREAK_STRATEGY_SIMPLE
+            row.translated.setLineSpacing(dp(if (focusing) 4 else 2).toFloat(), 1.05f)
+            row.source.setPadding(0, dp(4), 0, 0)
             val translated = message.translatedText.ifBlank { message.originalText }.ifBlank { "…" }
-            val sourceVisible = content.showOriginal && message.originalText.isNotBlank() &&
+            val sourceVisible = content.showOriginal && !previous && message.originalText.isNotBlank() &&
                 !message.originalText.trim().equals(translated.trim(), ignoreCase = true)
             row.translated.text = correctionStyledCaption(translated, message.correctionRanges,
                 message.correctionHighlightUntilMs,
                 CorrectionHighlightPalette.colorInt(content.correctionColor, false))
             setTextIfChanged(row.source, message.originalText)
             row.source.visibility = if (sourceVisible) View.VISIBLE else View.GONE
-            applyCaptionStyle(row.translated, color, translationTypeface, display.translatedTextSizeSp)
+            applyCaptionStyle(row.translated, if (previous) withAlpha(color, 186) else color,
+                if (current) Typeface.DEFAULT_BOLD else translationTypeface,
+                if (previous) (display.translatedTextSizeSp * 0.85f).coerceAtLeast(14f) else display.translatedTextSizeSp)
             applyCaptionStyle(row.source, withAlpha(color, 180), typeface, display.originalTextSizeSp)
         }
     }
@@ -639,9 +675,7 @@ class OverlayController(
     }
 
     private fun rowBounds(): List<OverlayRowBounds> {
-        // Use the rendered content: latestUi may already describe the next layout.
-        val content = lastContent ?: return emptyList()
-        if (content.mode != CaptionDisplayMode.CHAT) return captionRowBounds(content)
+        // Use the rendered rows: latestUi may already describe the next layout.
         val parent = chatContainer ?: return emptyList()
         return (0 until parent.childCount).mapNotNull { index ->
             val child = parent.getChildAt(index)
@@ -654,24 +688,6 @@ class OverlayController(
             } else emptyList()
             OverlayRowBounds(entry.key, translated.firstOrNull()?.top ?: rowTop,
                 parent.top + child.bottom, translated + source)
-        }
-    }
-
-    private fun captionRowBounds(content: CaptionContent): List<OverlayRowBounds> {
-        val translatedView = translatedText ?: return emptyList()
-        var translatedStart = 0
-        var originalStart = 0
-        return content.messages.map { message ->
-            val translated = messageLines(translatedView, translatedView.top, translatedStart,
-                translatedStart + message.translatedText.length)
-            val source = originalText?.takeIf { content.display.showOriginal }?.let { view ->
-                messageLines(view, (originalContainer?.top ?: 0) + view.top, originalStart,
-                    originalStart + message.originalText.length, source = true)
-            }.orEmpty()
-            translatedStart += message.translatedText.length + 1 // Joined newline.
-            originalStart += message.originalText.length + 1
-            OverlayRowBounds(message.id, translated.firstOrNull()?.top ?: translatedView.top,
-                translated.lastOrNull()?.bottom ?: translatedView.bottom, translated + source)
         }
     }
 
@@ -734,9 +750,12 @@ class OverlayController(
         statusInformation = null
         gestureHint = null
         controls = null
-        originalContainer = null
-        originalText = null
-        dividerView = null
+        controlsViewport = null
+        moveHandle = null
+        actionsGrid = null
+        actionsLayout = null
+        canShowOriginal = true
+        isTranscription = false
         translatedText = null
         chatContainer = null
         chatRows.clear()
@@ -772,57 +791,48 @@ class OverlayController(
     private fun refreshDimensions() {
         val frame = root ?: return
         val container = frame.getChildAt(0) as? LinearLayout ?: return
-        container.setPadding(dp(8), dp(OverlayChromeMetrics.VERTICAL_PADDING_DP), dp(8), dp(OverlayChromeMetrics.VERTICAL_PADDING_DP))
-        listOf(normalHeader, minimizedHeader, statusText).forEach { view ->
-            view?.layoutParams?.height = dp(OverlayChromeMetrics.TOUCH_DP)
+        (container.foreground as? GradientDrawable)?.setStroke(dp(1), Color.rgb(116, 116, 116))
+        listOf(normalHeader, minimizedHeader).forEach { header ->
+            header?.layoutParams?.height = dp(OverlayChromeMetrics.MINIMIZED_HEIGHT_DP)
         }
+        normalHeader?.setPadding(dp(12), 0, dp(4), 0)
+        minimizedHeader?.setPadding(dp(8), 0, dp(8), 0)
+        statusText?.layoutParams?.height = dp(48)
+        statusDot.setBounds(0, 0, dp(8), dp(8))
+        statusText?.setCompoundDrawablesRelative(statusDot, null, null, null)
+        statusText?.compoundDrawablePadding = dp(6)
+        moveHandle?.layoutParams?.apply { width = dp(48); height = dp(48) }
+        moveHandle?.textSize = 12f
+        controlsViewport?.getChildAt(0)?.setPadding(dp(8), 0, dp(8), dp(4))
+        actionsLayout = null
         for (button in buttons) {
             button.layoutParams?.apply { width = dp(OverlayChromeMetrics.TOUCH_DP); height = dp(OverlayChromeMetrics.TOUCH_DP) }
             button.setPadding(dp(12), dp(12), dp(12), dp(12))
             // CENTER_INSIDE uses drawable intrinsic pixels, which also depend on density.
             (button.tag as? Int)?.let { button.setImageDrawable(context.getDrawable(it)) }
-                    }
+        }
         for ((_, label) in controlLabels) {
             val control = label.parent as? LinearLayout ?: continue
             val compact = control.orientation == LinearLayout.HORIZONTAL
             label.textSize = 12f
             if (compact) control.layoutParams?.height = dp(OverlayChromeMetrics.TOUCH_DP)
             else {
-                control.minimumWidth = dp(OverlayChromeMetrics.LABELED_CONTROL_MIN_WIDTH_DP)
-                control.setPadding(dp(6), 0, dp(6), dp(4))
+                control.minimumWidth = dp(OverlayChromeMetrics.TOUCH_DP)
+                control.setPadding(0, 0, 0, dp(4))
             }
         }
-        statusText?.textSize = 13f
-        (listOfNotNull(statusDetail, statusInformation, suggestionLabel) + suggestionChoices)
+        statusText?.textSize = 14f
+        (listOfNotNull(statusDetail, statusInformation, suggestionLabel, gestureHint) + suggestionChoices)
             .forEach { it.textSize = 12f }
-        gestureHint?.textSize = 11f
-        focusButton?.minHeight = dp(OverlayChromeMetrics.TOUCH_DP)
-        focusButton?.minWidth = dp(OverlayChromeMetrics.LABELED_CONTROL_MIN_WIDTH_DP)
         gestureHint?.setPadding(0, dp(2), 0, dp(4))
         statusDetail?.setPadding(0, dp(2), 0, dp(4))
         suggestionChoices.forEach {
             it.minHeight = dp(OverlayChromeMetrics.TOUCH_DP)
-            it.layoutParams?.height = dp(OverlayChromeMetrics.TOUCH_DP)
         }
-        (dividerView?.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            height = dp(1)
-            setMargins(0, dp(4), 0, dp(5))
-        }
-        body?.getChildAt(0)?.setPadding(0, dp(2), 0, dp(28))
-        val display = lastContent?.display
-        fun captionDimensions(view: TextView?, sizeSp: Float) {
-            view?.textSize = sizeSp
-            view?.setLineSpacing(dp(2).toFloat(), 1.05f)
-        }
-        val originalSizeSp = display?.originalTextSizeSp ?: 14f
-        val translatedSizeSp = display?.translatedTextSizeSp ?: CaptionSettings().textSizeSp
-        captionDimensions(originalText, originalSizeSp)
-        captionDimensions(translatedText, translatedSizeSp)
-        for (row in chatRows.values) {
-            row.container.setPadding(0, 0, 0, dp(10))
-            captionDimensions(row.translated, translatedSizeSp)
-            captionDimensions(row.source, originalSizeSp)
-        }
+        body?.getChildAt(0)?.setPadding(dp(12), dp(6), dp(48), dp(8))
+        lastAppearance = null
+        buttonStyles.clear()
+        latestUi?.let { update(it) }
         frame.requestLayout()
     }
 
@@ -867,20 +877,19 @@ class OverlayController(
     private fun makeLabeledControl(button: ImageButton, text: String) = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
-        minimumWidth = dp(OverlayChromeMetrics.LABELED_CONTROL_MIN_WIDTH_DP)
-        setPadding(dp(6), 0, dp(6), dp(4))
+        minimumWidth = dp(OverlayChromeMetrics.TOUCH_DP)
+        setPadding(0, 0, 0, dp(4))
         layoutParams = LinearLayout.LayoutParams(-2, -2)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         isFocusable = false
         setOnClickListener { if (button.isEnabled) button.performClick() }
-        addView(button) // Keep the original 44dp button and its single accessibility target.
+        addView(button) // One 48dp accessibility target for icon and label.
         val label = TextView(context).apply {
             this.text = text
             textSize = 12f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setSingleLine(true)
-            layoutParams = LinearLayout.LayoutParams(-2, -2)
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isFocusable = false
         }
@@ -920,7 +929,9 @@ class OverlayController(
         val style = color to selected
         if (buttonStyles[button] == style) return
         button.setColorFilter(color)
-        button.background = flatBackground(if (selected) withAlpha(color, 32) else Color.TRANSPARENT)
+        button.background = if (button === resizeHandle) {
+            InsetDrawable(flatBackground(chromeColor).apply { cornerRadius = dp(10).toFloat() }, dp(6))
+        } else flatBackground(if (selected) withAlpha(color, 40) else Color.TRANSPARENT)
         buttonStyles[button] = style
     }
 
@@ -932,8 +943,6 @@ class OverlayController(
         suggestionLabel = TextView(context).apply {
             textSize = 12f
             minLines = 1
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(-1, -2)
         }
         val choices = LinearLayout(context).apply {
@@ -945,7 +954,7 @@ class OverlayController(
             textSize = 12f
             gravity = Gravity.CENTER
             minHeight = dp(OverlayChromeMetrics.TOUCH_DP)
-            layoutParams = LinearLayout.LayoutParams(0, dp(OverlayChromeMetrics.TOUCH_DP), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             setTextColor(Color.WHITE)
             contentDescription = description
             isFocusable = true
@@ -959,6 +968,34 @@ class OverlayController(
         suggestionBar = bar
         return bar
     }
+
+    /** Only reparent controls when their available column count or actual capabilities change. */
+    private fun arrangeActions(widthPx: Int) {
+        val parent = actionsGrid ?: return
+        val columns = actionColumns(widthPx)
+        val layoutKey = columns to canShowOriginal
+        if (actionsLayout == layoutKey) return
+        actionsLayout = layoutKey
+        val cells = listOfNotNull(minButton, closeButton, modeButton, sourceButton.takeIf { canShowOriginal }, focusButton)
+            .mapNotNull { controlLabels[it]?.parent as? LinearLayout }
+        parent.removeAllViews()
+        for (group in cells.chunked(columns)) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+            }
+            for (cell in group) {
+                (cell.parent as? LinearLayout)?.removeView(cell)
+                row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            parent.addView(row, LinearLayout.LayoutParams(-1, -2))
+        }
+    }
+
+    private fun actionColumns(widthPx: Int): Int = overlayActionColumns(
+        (widthPx / density).roundToInt() - 16, if (canShowOriginal) 5 else 4,
+        context.resources.configuration.fontScale
+    )
 
     private fun dp(value: Int): Int = (value * density).roundToInt()
     private fun withAlpha(color: Int, alpha: Int): Int = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
@@ -992,15 +1029,34 @@ class OverlayController(
     private fun normalDisplayGeometry(): OverlayGeometry? = geometryState?.display(
         usableBounds(), minimumWidth, minimumHeight)
 
+    private val minimizedWidth: Int?
+        get() = if (latestUi?.minimized == true) dp(248) else null
+
+    private fun expandedHeight(): Int? {
+        val ui = latestUi ?: return null
+        val baseHeight = overlayExpandedMinHeightDp(ui) ?: if (showsOverlayNotice(ui)) 168 else return null
+        if (!ui.controlsExpanded) return dp(baseHeight)
+        val width = normalDisplayGeometry()?.width ?: return dp(baseHeight)
+        val columns = actionColumns(width)
+        val extraRows = ((if (canShowOriginal) 5 else 4) - 1) / columns
+        val details = if (showsOverlayNotice(ui) || !ui.information.isNullOrBlank()) 40 else 0
+        return dp(baseHeight + extraRows * 74 + details)
+    }
+
     private fun displayGeometry(): OverlayGeometry? = geometryState?.display(
         usableBounds(), minimumWidth, minimumHeight,
         minimizedHeight = if (latestUi?.minimized == true) dp(OverlayChromeMetrics.MINIMIZED_HEIGHT_DP) else null,
-        expandedMinHeight = overlayExpandedMinHeightDp(latestUi)?.let(::dp))
+        expandedMinHeight = expandedHeight(), minimizedWidth = minimizedWidth)
 
     private fun clampWindow() {
         val view = root ?: return
         val lp = params ?: return
         val display = displayGeometry() ?: return
+        if (latestUi?.minimized != true) arrangeActions(display.width)
+        else {
+            val shortLabel = display.width < dp(244) || context.resources.configuration.fontScale > 1.2f
+            setControlLabel(minimizedRestoreButton, if (shortLabel) "열기" else "펼치기")
+        }
         lp.x = display.x
         lp.y = display.y
         lp.width = display.width
@@ -1031,7 +1087,7 @@ class OverlayController(
     private fun moveBy(dx: Int, dy: Int) {
         geometryState?.moveBy(dx, dy, usableBounds(), minimumWidth, minimumHeight,
             minimizedHeight = if (latestUi?.minimized == true) dp(OverlayChromeMetrics.MINIMIZED_HEIGHT_DP) else null,
-            expandedMinHeight = overlayExpandedMinHeightDp(latestUi)?.let(::dp)) ?: return
+            expandedMinHeight = expandedHeight(), minimizedWidth = minimizedWidth) ?: return
         clampWindow()
         persistGeometry()
     }
@@ -1039,7 +1095,7 @@ class OverlayController(
     private fun moveTo(x: Int, y: Int) {
         geometryState?.moveTo(x, y, usableBounds(), minimumWidth, minimumHeight,
             minimizedHeight = if (latestUi?.minimized == true) dp(OverlayChromeMetrics.MINIMIZED_HEIGHT_DP) else null,
-            expandedMinHeight = overlayExpandedMinHeightDp(latestUi)?.let(::dp))
+            expandedMinHeight = expandedHeight(), minimizedWidth = minimizedWidth)
         clampWindow()
     }
 
@@ -1067,12 +1123,15 @@ class OverlayController(
                     val dy = (event.rawY - touchY).roundToInt()
                     if (!moved && abs(dx) <= touchSlop && abs(dy) <= touchSlop) return true
                     moved = true
-                    moveTo(startX + dx, startY + dy)
+                    if (!performClickOnTap) moveTo(startX + dx, startY + dy)
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (moved) persistGeometry()
-                    if (!moved && event.actionMasked == MotionEvent.ACTION_UP && performClickOnTap) v.performClick()
+                    if (moved && !performClickOnTap) persistGeometry()
+                    if (!moved && event.actionMasked == MotionEvent.ACTION_UP && performClickOnTap &&
+                        abs(event.rawX - touchX) <= touchSlop && abs(event.rawY - touchY) <= touchSlop) {
+                        v.performClick()
+                    }
                     moved = false
                     return true
                 }

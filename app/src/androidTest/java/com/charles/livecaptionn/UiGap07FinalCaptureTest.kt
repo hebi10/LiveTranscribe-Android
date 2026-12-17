@@ -1,9 +1,11 @@
 package com.charles.livecaptionn
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -12,6 +14,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -80,21 +84,34 @@ class UiGap07FinalCaptureTest {
         compose.onNodeWithText("음성 캡처 권한 허용").assertIsDisplayed()
 
         // App theme defaults to DARK; toggling Android night mode alone is not a UI theme test.
-        compose.onNodeWithText("세부 설정 열기").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("설정").performClick()
+        compose.onNodeWithText("자막과 화면 테마").performScrollTo().performClick()
         val appThemeLabel = if (expected.dark) "다크" else "라이트"
         compose.onNodeWithText(appThemeLabel).performScrollTo().performClick()
         compose.waitUntil(timeoutMillis = 15_000) {
             runCatching { compose.onNodeWithText(appThemeLabel).assertIsSelected() }.isSuccess
         }
         compose.onNodeWithText(appThemeLabel).assertIsSelected()
-        compose.onNodeWithText("설정 접기").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
+        // A node with a full accessibility label can still show an ellipsis on a 320dp display.
+        val titleLayouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("실시간 영상 번역")
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(titleLayouts) }
+        assertTrue("The complete app title must be visible in $name", titleLayouts.isNotEmpty() &&
+            titleLayouts.all { layout ->
+                !layout.hasVisualOverflow && (0 until layout.lineCount).none { layout.isLineEllipsized(it) }
+            })
         take("home")
 
-        compose.onNodeWithText("세부 설정 열기").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("설정").performClick()
         compose.onNodeWithText("개인정보처리방침 (외부 브라우저)")
             .performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText(appThemeLabel).performScrollTo().assertIsSelected()
         take("settings")
+        compose.onNodeWithText("자막과 화면 테마").performScrollTo().performClick()
+        compose.onNodeWithText(appThemeLabel).performScrollTo().assertIsSelected()
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
 
         compose.onNodeWithContentDescription("번역 기록").performClick()
         compose.onNodeWithText("아직 저장된 번역 기록이 없습니다.", substring = true).assertIsDisplayed()
@@ -103,6 +120,7 @@ class UiGap07FinalCaptureTest {
         compose.activityRule.scenario.onActivity {
             it.onBackPressedDispatcher.onBackPressed()
         }
+        compose.onNodeWithContentDescription("설정").performClick()
         compose.onNodeWithText("사용자 용어집 · 자막 프리셋").performScrollTo().performClick()
         compose.onNodeWithText("용어집·자막 프리셋").assertIsDisplayed()
         compose.onNodeWithText("용어 추가").performScrollTo().assertIsDisplayed()
@@ -111,13 +129,57 @@ class UiGap07FinalCaptureTest {
         compose.activityRule.scenario.onActivity {
             it.onBackPressedDispatcher.onBackPressed()
         }
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
         compose.onNodeWithText("분할 화면").performScrollTo().performClick()
         compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodesWithText("자막 화면 미리 보기").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("분할 자막 화면 열기").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("자막 화면 미리 보기").performScrollTo().performClick()
+        compose.onNodeWithText("분할 자막 화면 열기").performScrollTo().performClick()
         compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
         take("caption-preview")
+
+        if (expected.fontScale > 1f) {
+            val pickerLayouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText("함께 볼 앱 선택", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(pickerLayouts) }
+            val layoutDetails = pickerLayouts.joinToString { layout ->
+                "${layout.size}, lines=${layout.lineCount}, overflow=${layout.hasVisualOverflow}, " +
+                    "ellipsis=${layout.isLineEllipsized(0)}"
+            }
+            assertTrue("The app picker must fit on one line in $name ($layoutDetails)",
+                pickerLayouts.isNotEmpty() && pickerLayouts.all {
+                    it.lineCount == 1 && !it.hasVisualOverflow && !it.isLineEllipsized(0)
+                })
+            compose.onNodeWithText("함께 볼 앱 선택").performClick()
+            if (requestedApi >= 32) {
+                compose.onNodeWithText("영상 앱을 옆 창으로 엽니다.", substring = true).assertIsDisplayed()
+                compose.onNodeWithText("닫기").performClick()
+            } else {
+                compose.onNodeWithText("분할 화면 안내").assertIsDisplayed()
+                compose.onNodeWithText("확인").performClick()
+            }
+            compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
+        }
+
+        if (name == "phone-dark") {
+            // An explicit notification action must leave nested settings, unlike ordinary Back.
+            compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            compose.onNodeWithContentDescription("설정").performClick()
+            compose.onNodeWithText("자막과 화면 테마").performScrollTo().performClick()
+            compose.onNodeWithText(appThemeLabel).performScrollTo().assertIsSelected()
+            compose.activityRule.scenario.onActivity { activity ->
+                // ActivityScenario tracks the original launch filter through teardown.
+                // Dispatch the new home request while preserving MAIN and LAUNCHER.
+                instrumentation.callActivityOnNewIntent(
+                    activity, Intent(activity.intent).putExtra(MainActivity.EXTRA_OPEN_MAIN, true)
+                )
+            }
+            compose.waitUntil(timeoutMillis = 10_000) {
+                runCatching { compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed() }.isSuccess
+            }
+            compose.onNodeWithText("음성 캡처 권한 허용").assertIsDisplayed()
+        }
 
         val manifest = JSONObject().apply {
             put("variant", name)

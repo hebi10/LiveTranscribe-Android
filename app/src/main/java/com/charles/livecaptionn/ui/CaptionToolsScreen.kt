@@ -34,6 +34,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,13 +45,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.charles.livecaptionn.data.CaptionProfile
 import com.charles.livecaptionn.data.CaptionProfileRepository
 import com.charles.livecaptionn.data.GlossaryEntry
 import com.charles.livecaptionn.data.GlossaryRepository
+import com.charles.livecaptionn.data.applyGlossary
+import com.charles.livecaptionn.data.newTranscriptId
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import kotlinx.coroutines.CancellationException
@@ -81,6 +89,7 @@ fun CaptionToolsScreen(
     var glossaryToDelete by remember { mutableStateOf<GlossaryEntry?>(null) }
     var profileEditorOpen by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<CaptionProfile?>(null) }
+    var profileToPreview by remember { mutableStateOf<CaptionProfile?>(null) }
     var profileToDelete by remember { mutableStateOf<CaptionProfile?>(null) }
 
     LaunchedEffect(glossaryRepository, profileRepository, retryRead) {
@@ -125,8 +134,15 @@ fun CaptionToolsScreen(
     Scaffold(
         modifier = modifier,
         topBar = {
+            val titleStyle = MaterialTheme.typography.titleLarge
             TopAppBar(
-                title = { Text("용어집·자막 프리셋") },
+                title = {
+                    Text("용어집·자막 프리셋", style = titleStyle,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                },
+                expandedHeight = with(LocalDensity.current) {
+                    maxOf(TopAppBarDefaults.TopAppBarExpandedHeight, titleStyle.lineHeight.toDp() * 2 + 8.dp)
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "뒤로")
@@ -217,7 +233,7 @@ fun CaptionToolsScreen(
                 if (!loading && !readFailed) Text("저장된 프리셋 ${profiles.size}개",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("인식 언어, 글자 크기, 원문 표시 설정을 저장합니다. 적용 시 현재 설정만 변경합니다.",
+                Text("인식 언어, 글자 크기, 원문 표시가 어떻게 달라지는지 미리 보고 적용하세요.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -240,19 +256,20 @@ fun CaptionToolsScreen(
                     Column(Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(profile.name, fontWeight = FontWeight.SemiBold)
-                        Text(RecognitionLanguages.koreanLabel(profile.sourceLanguage) + " → 한국어 · " +
-                            profile.textSizeSp.toInt() + "sp · " +
-                            (if (profile.showOriginal) "원문 표시" else "원문 숨김"),
-                            style = MaterialTheme.typography.bodyMedium)
+                        if (supported) Text(
+                            profileSummary(profile.sourceLanguage, profile.textSizeSp, profile.showOriginal),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                         if (!supported) Text("이 프리셋은 현재 지원하는 언어 설정과 일치하지 않습니다.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            FilledTonalButton(onClick = {
-                                execute("프리셋을 적용했습니다.") { onApplyProfile(profile) }
-                            }, enabled = editEnabled && supported,
-                                shape = RectangleShape) { Text("적용") }
+                            FilledTonalButton(
+                                onClick = { profileToPreview = profile },
+                                enabled = editEnabled && supported,
+                                shape = RectangleShape
+                            ) { Text("미리 보기") }
                             TextButton(onClick = { editingProfile = profile; profileEditorOpen = true },
                                 enabled = editEnabled) { Text("수정") }
                             TextButton(onClick = { profileToDelete = profile },
@@ -264,6 +281,18 @@ fun CaptionToolsScreen(
         }
     }
 
+    profileToPreview?.let { profile ->
+        ProfilePreviewDialog(
+            profile = profile,
+            current = currentSettings,
+            canApply = editEnabled,
+            onDismiss = { profileToPreview = null },
+            onConfirm = {
+                profileToPreview = null
+                execute("프리셋을 적용했습니다.") { onApplyProfile(profile) }
+            }
+        )
+    }
     if (glossaryEditorOpen) GlossaryEditorDialog(
         initial = editingGlossary,
         busy = busy,
@@ -338,8 +367,13 @@ private fun GlossaryEditorDialog(
     var phrase by remember(initial?.id) { mutableStateOf(initial?.phrase.orEmpty()) }
     var replacement by remember(initial?.id) { mutableStateOf(initial?.replacement.orEmpty()) }
     var caseSensitive by remember(initial?.id) { mutableStateOf(initial?.caseSensitive ?: false) }
-    val valid = phrase.trim().isNotEmpty() && replacement.trim().isNotEmpty() &&
-        phrase.trim().length <= 120 && replacement.trim().length <= 160
+    var example by remember(initial?.id) { mutableStateOf<String?>(null) }
+    val id = remember(initial?.id) { initial?.id ?: newTranscriptId() }
+    val draft = remember(id, phrase, replacement, caseSensitive) {
+        if (phrase.trim().length in 1..120 && replacement.trim().length in 1..160) {
+            GlossaryEntry(id, phrase.trim(), replacement.trim(), caseSensitive)
+        } else null
+    }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -365,22 +399,42 @@ private fun GlossaryEditorDialog(
                     Text("대소문자 구별", modifier = Modifier.weight(1f))
                     Switch(checked = caseSensitive, onCheckedChange = null)
                 }
-                Text("찾을 표현은 120자, 변경할 표현은 160자 이내로 입력해 주세요. 이후 번역 결과에 적용되며 원문은 그대로 유지됩니다.",
+                Text("찾을 표현은 120자, 변경할 표현은 160자까지 입력하세요. 원문은 그대로 유지됩니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (draft != null) {
+                    val sample = example ?: (draft.phrase + " 사용법을 알아봅니다.")
+                    val result = remember(draft, sample) { applyGlossary(sample, listOf(draft)) }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("이 용어만 미리 보기", style = MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(
+                        value = sample,
+                        onValueChange = { if (it.length <= 300) example = it },
+                        label = { Text("번역문 예시") },
+                        supportingText = { Text("예시는 저장하지 않습니다. 최대 300자") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 3
+                    )
+                    Text("변경 후", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        when {
+                            sample.isBlank() -> "번역문 예시를 입력해 주세요."
+                            !sample.contains(draft.phrase, ignoreCase = !draft.caseSensitive) ->
+                                "일치하는 표현이 없습니다."
+                            result == sample -> "바뀌는 내용이 없습니다."
+                            else -> result
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = valid && !busy && canSave,
-                onClick = {
-                    val saved = if (initial == null) GlossaryEntry(
-                        phrase = phrase.trim(), replacement = replacement.trim(),
-                        caseSensitive = caseSensitive)
-                    else initial.copy(phrase = phrase.trim(),
-                        replacement = replacement.trim(), caseSensitive = caseSensitive)
-                    onSave(saved)
-                }
+                enabled = draft != null && !busy && canSave,
+                onClick = { draft?.let(onSave) }
             ) { Text("저장") }
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("취소") } }
@@ -442,7 +496,8 @@ private fun ProfileEditorDialog(
                     Text("원문 함께 표시", modifier = Modifier.weight(1f))
                     Switch(checked = showOriginal, onCheckedChange = null)
                 }
-                Text("프리셋 저장은 현재 실행 중인 자막에 영향을 주지 않습니다.",
+                ProfileSample("저장할 설정", language, textSize, showOriginal)
+                Text("프리셋을 저장해도 현재 자막 설정은 바뀌지 않습니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -462,6 +517,74 @@ private fun ProfileEditorDialog(
             ) { Text("저장") }
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("취소") } }
+    )
+}
+
+private fun profileSummary(source: String, size: Float, showOriginal: Boolean): String {
+    val language = if (RecognitionLanguages.normalizeMode(source) == RecognitionLanguages.AUTO) {
+        "자동 감지"
+    } else RecognitionLanguages.koreanLabel(source)
+    val sizeSp = size.coerceIn(14f, 40f).toInt()
+    val original = if (showOriginal) "원문 표시" else "원문 숨김"
+    return "$language → 한국어 · ${sizeSp}sp · $original"
+}
+
+@Composable
+private fun ProfileSample(title: String, source: String, size: Float, showOriginal: Boolean) {
+    val sizeSp = size.coerceIn(14f, 40f)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+        Text(
+            profileSummary(source, sizeSp, showOriginal),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            "이 기기에서 자막을 읽고 있어요.",
+            fontSize = sizeSp.sp, lineHeight = (sizeSp * 1.4f).sp, fontWeight = FontWeight.Medium
+        )
+        if (showOriginal) {
+            val sourceSp = (sizeSp * 0.8f).coerceAtLeast(12f)
+            Text(
+                if (RecognitionLanguages.normalizeMode(source) == "ja") "この端末で字幕を読んでいます。"
+                else "I'm reading captions on this device.",
+                fontSize = sourceSp.sp, lineHeight = (sourceSp * 1.4f).sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfilePreviewDialog(
+    profile: CaptionProfile,
+    current: CaptionSettings,
+    canApply: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RectangleShape,
+        title = { Text("프리셋 미리 보기") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("‘" + profile.name + "’ · 오프라인 한국어 번역 예시",
+                    style = MaterialTheme.typography.bodyMedium)
+                ProfileSample("현재 설정", current.sourceLanguageCode, current.textSizeSp, current.showOriginal)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ProfileSample("적용 후", profile.sourceLanguage, profile.textSizeSp, profile.showOriginal)
+                Text("처리 엔진과 기록 저장 여부는 바뀌지 않습니다. 버블 자막은 별도 설정을 사용합니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!canApply) Text("번역을 종료한 뒤 적용해 주세요.", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = { TextButton(enabled = canApply, onClick = onConfirm) { Text("적용") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } }
     )
 }
 

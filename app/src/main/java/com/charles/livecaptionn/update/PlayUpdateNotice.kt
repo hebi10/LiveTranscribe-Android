@@ -14,6 +14,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import com.charles.livecaptionn.BuildConfig
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -123,6 +125,34 @@ private fun UpdateButton(
         OutlinedButton(onClick = action, modifier = target, enabled = enabled,
             shape = RectangleShape, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
             Text(label)
+        }
+    }
+}
+
+@Composable
+internal fun AppVersionSettings(available: Boolean) {
+    val updates = LocalPlayUpdates.current
+    Text("앱 정보", style = MaterialTheme.typography.titleMedium)
+    Text("버전 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+    if (updates == null) return
+    DisposableEffect(updates, available) {
+        onDispose { updates.clearManualCheck() }
+    }
+    val result = updates.manual
+    OutlinedButton(
+        onClick = updates::checkFromSettings,
+        enabled = available && !updates.busy && result != ManualCheck.CHECKING,
+        shape = RectangleShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+    ) { Text("업데이트 확인") }
+    if (!available) {
+        Text("자막과 모델 준비가 끝난 뒤 확인할 수 있습니다.")
+    } else if (result != ManualCheck.IDLE) {
+        Text(result.label, style = MaterialTheme.typography.bodyMedium)
+        if (result == ManualCheck.AVAILABLE && !updates.isPreview) {
+            Button(onClick = updates::openManualListing, enabled = !updates.busy,
+                shape = RectangleShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("Google Play에서 열기")
+            }
         }
     }
 }

@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -73,6 +74,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private var homeRequest by mutableStateOf(0)
     private var showHistory by mutableStateOf(false)
     private var showCaptions by mutableStateOf(false)
     private var reviewLastCaptions by mutableStateOf(false)
@@ -147,6 +149,7 @@ class MainActivity : ComponentActivity() {
             getPreferences(MODE_PRIVATE).getBoolean("audio_permission_requested", false)
         refreshAudioPermissionAction()
         refreshCaptionNotifications()
+        homeRequest = savedInstanceState?.getInt("home_request") ?: 0
         showHistory = savedInstanceState?.getBoolean("show_history") ?: false
         showCaptions = savedInstanceState?.getBoolean("show_captions") ?: false
         reviewLastCaptions = savedInstanceState?.getBoolean("review_last_captions") ?: false
@@ -239,6 +242,9 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f)
                                 )
                             } else {
+                                captionStateHolder.SaveableStateProvider("home") {
+                                // Preserve nested pages on ordinary Back, reset them on an explicit home intent.
+                                key(homeRequest) {
                                 MainScreen(
                                     viewModel = vm,
                                     onRequestAudioPermission = { requestMicrophonePermission() },
@@ -249,6 +255,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onStart = { startCaptioning() },
                                     onStop = { stopCaptionService() },
+                                    onPauseResume = { sendCaptionAction(CaptionForegroundService.ACTION_PAUSE_RESUME) },
                                     onHistory = { showHistory = true },
                                     onOpenCaptions = { openCaptions(reviewOnly = false) },
                                     onReviewCaptions = { openCaptions(reviewOnly = true) },
@@ -279,6 +286,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
+                                }
+                                }
                             }
                         }
                         if (showAppPicker) SplitAppPicker(
@@ -332,6 +341,10 @@ class MainActivity : ComponentActivity() {
         }
         if (intent?.getBooleanExtra(EXTRA_OPEN_MAIN, false) != true) return
         intent.removeExtra(EXTRA_OPEN_MAIN)
+        homeRequest++
+        showAppPicker = false
+        showSplitHelp = false
+        companionLaunchPending = false
         showHistory = false
         closeCaptions()
         showCaptionTools = false
@@ -340,6 +353,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("home_request", homeRequest)
         outState.putBoolean("show_history", showHistory)
         outState.putBoolean("show_captions", showCaptions)
         outState.putBoolean("review_last_captions", reviewLastCaptions)

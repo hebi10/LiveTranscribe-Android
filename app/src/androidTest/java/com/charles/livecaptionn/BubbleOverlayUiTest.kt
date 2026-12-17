@@ -55,8 +55,9 @@ class BubbleOverlayUiTest {
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         var controller: BubbleOverlayController? = null
+        var stopCount = 0
         val idle = OverlayUiState(status = RecognitionStatus.LISTENING)
-        val active = idle.copy(messages = listOf(OverlayCaptionMessage(
+        val active = idle.copy(translating = true, messages = listOf(OverlayCaptionMessage(
             100L, "synthetic English example", "테스트 전용 합성 한국어 번역", true
         )))
         val output = File(context.getExternalFilesDir(null), "bubble-captures")
@@ -64,7 +65,7 @@ class BubbleOverlayUiTest {
         try {
             activity.scenario.onActivity { screen ->
                 controller = BubbleOverlayController(
-                    screen.applicationContext, scope, preferences, {}, {}
+                    screen.applicationContext, scope, preferences, {}, { stopCount++ }
                 )
                 controller!!.show(initial)
                 controller!!.update(idle, initial)
@@ -75,6 +76,19 @@ class BubbleOverlayUiTest {
             assertFalse("Translated synthetic text must change visible pixels", before.sameAs(during))
             before.recycle()
             during.recycle()
+            activity.scenario.onActivity {
+                val close = "이 자막 숨기기"
+                val action = requireNotNull(visibleOverlayAction(close))
+                assertTrue(action.performClick())
+                assertEquals(null, visibleOverlayAction(close))
+                val corrected = active.messages.single().copy(translatedText = "같은 구간의 교정 자막")
+                controller!!.update(active.copy(messages = listOf(corrected)), initial)
+                assertEquals(null, visibleOverlayAction(close))
+                requireNotNull(visibleOverlayAction("번역 버블 설정 열기"))
+                controller!!.update(active.copy(messages = listOf(corrected.copy(id = 101L))), initial)
+                requireNotNull(visibleOverlayAction(close))
+                assertEquals(0, stopCount)
+            }
             assertTrue(File(output, "bubble-01-idle.png").length() > 0)
             assertTrue(File(output, "bubble-02-translation.png").length() > 0)
             val target = "/sdcard/Download/hebi-bubble-qa-captures"

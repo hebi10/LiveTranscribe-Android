@@ -1,6 +1,13 @@
 package com.charles.livecaptionn.ui
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.os.Build
+import android.os.PersistableBundle
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -8,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -16,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Search
@@ -26,12 +35,16 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,6 +61,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -57,7 +72,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.charles.livecaptionn.data.HistoryPolicy
 import com.charles.livecaptionn.data.TranscriptEntry
 import com.charles.livecaptionn.data.TranscriptHistoryStore
@@ -81,6 +95,24 @@ fun HistoryScreen(
 ) {
     val scope = rememberCoroutineScope()
     val t = LocalUiStrings.current
+    val context = LocalContext.current
+    val snackbars = remember { SnackbarHostState() }
+    fun copyText(text: String) {
+        val message = try {
+            val clipboard = context.getSystemService(ClipboardManager::class.java)
+            checkNotNull(clipboard).setPrimaryClip(historyClipData(text))
+            // On Android 13+ the system already confirms the copy.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
+            "클립보드에 복사했습니다."
+        } catch (_: RuntimeException) {
+            "복사하지 못했습니다. 다시 시도해 주세요."
+        }
+        scope.launch {
+            snackbars.currentSnackbarData?.dismiss()
+            snackbars.showSnackbar(message)
+        }
+    }
+
     val controller = remember(historyStore) {
         HistoryController(
             load = historyStore::getAll,
@@ -158,10 +190,11 @@ fun HistoryScreen(
     }
 
     Scaffold(
-        modifier = modifier,
+        modifier = modifier.imePadding(),
+        snackbarHost = { SnackbarHost(snackbars) },
         topBar = {
             TopAppBar(
-                title = { Text(t["Transcript History"]) },
+                title = { Text(t["Transcript History"], maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = t["Back"])
@@ -169,12 +202,17 @@ fun HistoryScreen(
                 },
                 actions = {
                     if (entries.isNotEmpty()) {
-                        TextButton(onClick = {
-                            confirmClear = true
-                        }, enabled = !history.busy) {
-                            Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("전체 삭제")
+                        val clearEnabled = !history.busy && history.error == null
+                        if (LocalDensity.current.fontScale > 1.25f) {
+                            IconButton(onClick = { confirmClear = true }, enabled = clearEnabled) {
+                                Icon(Icons.Outlined.DeleteSweep, contentDescription = "전체 삭제")
+                            }
+                        } else {
+                            TextButton(onClick = { confirmClear = true }, enabled = clearEnabled) {
+                                Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("전체 삭제")
+                            }
                         }
                     }
                 },
@@ -196,7 +234,7 @@ fun HistoryScreen(
                     shape = RectangleShape,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
                         val savingState = when (saveHistory) {
                             true -> "켜짐"
                             false -> "꺼짐"
@@ -215,7 +253,7 @@ fun HistoryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text("오프라인 번역 기록 저장", style = MaterialTheme.typography.bodyMedium)
+                                Text("오프라인 번역 기록 저장", style = MaterialTheme.typography.titleMedium)
                                 Text(savingState, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -225,14 +263,15 @@ fun HistoryScreen(
                                 enabled = saveHistory != null
                             )
                         }
+                        Spacer(Modifier.height(8.dp))
                         Text(
                             "기기에만 저장 · 최대 ${historyLimit}개 · 기본값은 꺼짐",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            "저장 기능을 꺼도 이전 기록은 남습니다. 기록을 지우려면 항목별 삭제 또는 전체 삭제를 선택하세요.",
-                            style = MaterialTheme.typography.bodySmall,
+                            "저장을 꺼도 기존 기록은 남습니다. 기록을 지우려면 항목별 삭제 또는 전체 삭제를 선택하세요.",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -280,9 +319,10 @@ fun HistoryScreen(
                 item(key = "history-result-count") {
                     Text(
                         historyResultLabel(entries.size, filteredEntries.size, searchQuery),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite }
                     )
                 }
             }
@@ -324,8 +364,9 @@ fun HistoryScreen(
                 items(filteredEntries, key = { "entry:${it.id}" }) { entry ->
                     TranscriptCard(
                         entry = entry,
+                        onCopy = ::copyText,
                         onDelete = { deleteTarget = entry },
-                        deleteEnabled = !history.busy,
+                        actionsEnabled = !history.busy && history.error == null,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
                     )
                 }
@@ -338,8 +379,9 @@ fun HistoryScreen(
 @Composable
 private fun TranscriptCard(
     entry: TranscriptEntry,
+    onCopy: (String) -> Unit,
     onDelete: () -> Unit,
-    deleteEnabled: Boolean,
+    actionsEnabled: Boolean,
     modifier: Modifier = Modifier
 ) {
     val t = LocalUiStrings.current
@@ -354,7 +396,8 @@ private fun TranscriptCard(
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RectangleShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(
@@ -364,33 +407,36 @@ private fun TranscriptCard(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "${historyLanguageLabel(entry.sourceLanguage)} → ${historyLanguageLabel(entry.targetLanguage)}",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
                         text = timeStr,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                HistoryCopyMenu(entry = entry, enabled = actionsEnabled, onCopy = onCopy)
+                Spacer(Modifier.width(8.dp))
                 IconButton(
                     onClick = onDelete,
-                    enabled = deleteEnabled,
+                    enabled = actionsEnabled,
                     modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         Icons.Outlined.Delete,
                         contentDescription = t["Delete"],
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.error
+                        modifier = Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.error.copy(alpha = if (actionsEnabled) 1f else 0.38f)
                     )
                 }
             }
 
+            Spacer(Modifier.height(8.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Spacer(Modifier.height(12.dp))
-            Text("번역", style = MaterialTheme.typography.labelSmall,
+            Text("번역", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 text = entry.translatedText,
@@ -402,7 +448,7 @@ private fun TranscriptCard(
                 onTextLayout = { if (!expanded) translatedOverflow = it.hasVisualOverflow }
             )
             Spacer(Modifier.height(12.dp))
-            Text("원문", style = MaterialTheme.typography.labelSmall,
+            Text("원문", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 text = entry.originalText,
@@ -424,5 +470,41 @@ private fun TranscriptCard(
     }
 }
 
+@Composable
+internal fun HistoryCopyMenu(
+    entry: TranscriptEntry,
+    enabled: Boolean = true,
+    onCopy: (String) -> Unit
+) {
+    var expanded by remember(entry.id) { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { expanded = true },
+            enabled = enabled && (entry.translatedText.isNotBlank() || entry.originalText.isNotBlank()),
+            modifier = Modifier.size(48.dp)
+        ) {
+            Icon(Icons.Outlined.ContentCopy, contentDescription = "복사", modifier = Modifier.size(22.dp))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            HistoryCopy.entries.forEach { option ->
+                val text = option.textOf(entry)
+                DropdownMenuItem(
+                    text = { Text(option.label) },
+                    enabled = enabled && text != null,
+                    onClick = {
+                        expanded = false
+                        if (text != null) onCopy(text)
+                    }
+                )
+            }
+        }
+    }
+}
+
+internal fun historyClipData(text: String): ClipData = ClipData.newPlainText("번역 기록", text).apply {
+    description.extras = PersistableBundle().apply {
+        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+    }
+}
 
 internal fun historyLanguageLabel(code: String): String = RecognitionLanguages.koreanLabel(code)

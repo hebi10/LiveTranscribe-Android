@@ -30,18 +30,19 @@ class OverlayGeometryState(initialPreference: OverlayGeometryPreference, private
 
     fun display(
         bounds: OverlayBounds, minWidth: Int, minHeight: Int,
-        minimizedHeight: Int? = null, expandedMinHeight: Int? = null
+        minimizedHeight: Int? = null, expandedMinHeight: Int? = null, minimizedWidth: Int? = null
     ): OverlayGeometry {
         val height = minimizedHeight ?: maxOf(preferred.height, expandedMinHeight ?: preferred.height)
-        return clampOverlayGeometry(preferred.copy(height = height), bounds, minWidth,
+        val width = minimizedWidth?.coerceAtMost(preferred.width) ?: preferred.width
+        return clampOverlayGeometry(preferred.copy(width = width, height = height), bounds, minWidth,
             minimizedHeight ?: minHeight)
     }
 
     fun moveTo(
         x: Int, y: Int, bounds: OverlayBounds, minWidth: Int, minHeight: Int,
-        minimizedHeight: Int? = null, expandedMinHeight: Int? = null
+        minimizedHeight: Int? = null, expandedMinHeight: Int? = null, minimizedWidth: Int? = null
     ) {
-        val displayed = display(bounds, minWidth, minHeight, minimizedHeight, expandedMinHeight)
+        val displayed = display(bounds, minWidth, minHeight, minimizedHeight, expandedMinHeight, minimizedWidth)
         val moved = clampOverlayGeometry(displayed.copy(x = x, y = y), bounds, minWidth,
             minimizedHeight ?: minHeight)
         preference = preference.copy(x = moved.x, y = moved.y)
@@ -49,11 +50,11 @@ class OverlayGeometryState(initialPreference: OverlayGeometryPreference, private
 
     fun moveBy(
         dx: Int, dy: Int, bounds: OverlayBounds, minWidth: Int, minHeight: Int,
-        minimizedHeight: Int? = null, expandedMinHeight: Int? = null
+        minimizedHeight: Int? = null, expandedMinHeight: Int? = null, minimizedWidth: Int? = null
     ) {
-        val displayed = display(bounds, minWidth, minHeight, minimizedHeight, expandedMinHeight)
+        val displayed = display(bounds, minWidth, minHeight, minimizedHeight, expandedMinHeight, minimizedWidth)
         moveTo(displayed.x + dx, displayed.y + dy, bounds, minWidth, minHeight,
-            minimizedHeight, expandedMinHeight)
+            minimizedHeight, expandedMinHeight, minimizedWidth)
     }
 
     fun resizeTo(width: Int, height: Int, bounds: OverlayBounds, minWidth: Int, minHeight: Int) {

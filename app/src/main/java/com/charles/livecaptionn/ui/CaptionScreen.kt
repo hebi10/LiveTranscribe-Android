@@ -1,6 +1,8 @@
 package com.charles.livecaptionn.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,18 +47,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.charles.livecaptionn.overlay.OverlayScrollPosition
 import com.charles.livecaptionn.overlay.visibleOverlayMessages
 import com.charles.livecaptionn.service.buildOverlayUiState
+import com.charles.livecaptionn.service.CaptionPhase
 import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
@@ -114,10 +120,15 @@ fun CaptionScreen(
     val currentEngine = if (running || stopping || messages.isNotEmpty()) ui.runtime.processingEngine
         else ui.settings.processingEngine
     val captionAction = if (currentTask == CaptionTask.TRANSCRIBE) "자막" else "번역"
+    val pairedOriginal = currentTask == CaptionTask.TRANSLATE && currentEngine == CaptionProcessingEngine.OFFLINE
+    val focusCaption = displaySettings.readingFocusMode && displaySettings.captionDisplayMode == CaptionDisplayMode.CAPTIONS
     val startAction = if (ui.settings.task == CaptionTask.TRANSCRIBE) "자막 시작" else "번역 시작"
     val notice = listOfNotNull(ui.runtime.actionableNotice, ui.runtime.restartNotice,
         ui.runtime.information).distinct().joinToString("\n\n")
     val suggestion = ui.runtime.suggestedLanguageCode
+    // Regular timing updates remain in the details dialog. They aren't user alerts.
+    val needsAttention = !ui.runtime.actionableNotice.isNullOrBlank() || !ui.runtime.restartNotice.isNullOrBlank() ||
+        !ui.runtime.infoMessage.isNullOrBlank() || ui.runtime.skippedTranslations > 0 || ui.runtime.skippedSpeechSegments > 0
     val status = when {
         startPending -> "시작 준비 중"
         !running && messages.isNotEmpty() && ui.runtime.lastError == null -> "$captionAction 완료"
@@ -134,6 +145,9 @@ fun CaptionScreen(
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
             val compactHeight = maxHeight < 300.dp
             val compact = isSplitCaptionCompact(maxWidth.value, maxHeight.value)
+            val showPicker = showSplitPickerBar(maxWidth.value, maxHeight.value, LocalDensity.current.fontScale)
+            val showStatus = reviewOnly || maxWidth >= (if (busy) 204.dp else 156.dp)
+            val showLatest = !following && messages.isNotEmpty() && (reviewOnly || maxHeight >= 160.dp)
             Column(Modifier.fillMaxSize()) {
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RectangleShape) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
@@ -142,20 +156,31 @@ fun CaptionScreen(
                     if (reviewOnly) IconButton(onClick = onSettings, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "홈으로")
                     }
-                    Column(Modifier.weight(1f).heightIn(min = 48.dp)
-                        .clickable(onClickLabel = "상태와 알림 보기", role = Role.Button) { showDetails = true }
-                        .padding(vertical = 8.dp)) {
-                        if (!compact && !reviewOnly) Text(when {
-                            suggestion != null -> "언어 전환 추천 · 자세히"
-                            notice.isNotBlank() -> "알림 · 자세히 보기"
-                            currentEngine == CaptionProcessingEngine.OPENAI -> "OpenAI · 분할 자막"
-                            else -> "분할 자막"
-                        }, style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                        Text(if (reviewOnly) "마지막 자막"
-                            else if (compact && (suggestion != null || notice.isNotBlank())) "알림 · $status" else status,
-                            style = MaterialTheme.typography.labelLarge, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
+                    // On a very narrow split, status details are still reachable from More.
+                    if (showStatus) {
+                        Column(Modifier.weight(1f).heightIn(min = 48.dp)
+                            .clickable(onClickLabel = "상태와 알림 보기", role = Role.Button) { showDetails = true }
+                            .padding(vertical = 8.dp)) {
+                            if (!compact && !reviewOnly) Text(when {
+                                suggestion != null -> "언어 전환 추천 · 자세히"
+                                needsAttention -> "알림 · 자세히 보기"
+                                currentEngine == CaptionProcessingEngine.OPENAI -> "OpenAI · 분할 자막"
+                                else -> "분할 자막"
+                            }, style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (!reviewOnly && !compact && running && !needsAttention &&
+                                    (ui.runtime.phase == CaptionPhase.WAITING || ui.runtime.phase == CaptionPhase.PROCESSING)) {
+                                    val dark = MaterialTheme.colorScheme.surfaceContainer.luminance() < 0.5f
+                                    Box(Modifier.padding(end = 6.dp).size(8.dp)
+                                        .background(if (dark) Color(0xFF43CA71) else Color(0xFF14763A), CircleShape))
+                                }
+                                Text(if (reviewOnly) "마지막 자막"
+                                    else if (compact && (suggestion != null || needsAttention)) "알림 · $status" else status,
+                                    style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                     if (!reviewOnly) IconButton(onClick = if (busy) onPauseResume else if (ui.canStart) onStart else onSettings,
                         enabled = !stopping && !startPending, modifier = Modifier.size(48.dp)) {
@@ -188,7 +213,7 @@ fun CaptionScreen(
                                 fontWeight = FontWeight.SemiBold)
                             if (!reviewOnly) Text(if (busy) "음성이 인식되면 자막이 여기에 표시됩니다."
                                 else if (compact) "시작 후 함께 볼 앱을 선택하세요."
-                                else "자막을 시작하고 함께 볼 앱을 선택하세요. 화면 비율은 Android 분할선에서 조절합니다.",
+                                else "자막을 시작하고 함께 볼 앱을 선택하세요. 두 앱 사이의 경계선을 끌어 크기를 조절할 수 있어요.",
                                 modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -196,12 +221,9 @@ fun CaptionScreen(
                                 modifier = Modifier.heightIn(min = 48.dp), shape = RectangleShape) {
                                 Text(if (ui.canStart) startAction else "시작 준비")
                             }
-                            if (compactHeight && !reviewOnly) {
+                            if (!showPicker && !reviewOnly) {
                                 TextButton(onClick = onChooseApp, modifier = Modifier.heightIn(min = 48.dp)) {
-                                    Text("함께 볼 앱 선택")
-                                }
-                                TextButton(onClick = onSplitHelp, modifier = Modifier.heightIn(min = 48.dp)) {
-                                    Text("분할 화면 안내")
+                                    Text("함께 볼 앱 선택", Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                                 }
                             }
                         }
@@ -211,15 +233,14 @@ fun CaptionScreen(
                             modifier = Modifier.fillMaxSize(),
                             update = { view ->
                                 view.onFollowingChanged = { following = it }
-                                view.render(messages, displaySettings.showOriginal &&
-                                    !(displaySettings.readingFocusMode && displaySettings.captionDisplayMode == CaptionDisplayMode.CAPTIONS),
+                                view.render(messages, pairedOriginal && displaySettings.showOriginal && !focusCaption,
                                     displaySettings.textSizeSp, foreground, secondary, correctionColor,
-                                    displaySettings.readingFocusMode && displaySettings.captionDisplayMode == CaptionDisplayMode.CAPTIONS)
+                                    focusReading = focusCaption, recent = displaySettings.captionDisplayMode == CaptionDisplayMode.CAPTIONS)
                             }
                         )
                     }
                 }
-                if (!following && messages.isNotEmpty()) {
+                if (showLatest) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RectangleShape) {
                         TextButton(onClick = { readingView?.showLatest() },
@@ -230,7 +251,7 @@ fun CaptionScreen(
                         }
                     }
                 }
-                if (!compactHeight && !reviewOnly) {
+                if (showPicker && !reviewOnly) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RectangleShape) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -284,7 +305,7 @@ fun CaptionScreen(
                     onDisplayModeChange(CaptionDisplayMode.CHAT)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                if (pairedOriginal && !focusCaption) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .toggleable(value = ui.settings.showOriginal, role = Role.Switch,
                             onValueChange = onShowOriginalChange),
                     verticalAlignment = Alignment.CenterVertically) {

@@ -1,6 +1,7 @@
 package com.charles.livecaptionn
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -10,6 +11,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasSetTextAction
@@ -20,6 +22,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.service.CaptionRuntimeState
@@ -59,7 +65,7 @@ class PlayStoreCaptureTest {
         compose.onNodeWithText("시작 준비").assertIsDisplayed()
         compose.onNodeWithText("음성 캡처 권한 허용").assertIsDisplayed()
         compose.onNodeWithText("동영상 음성·마이크 번역에는 Android 마이크 권한이 필요합니다.")
-            .assertIsDisplayed()
+            .performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("2. 다른 앱 위에 자막 표시").assertDoesNotExist()
         capture(directory, "01-home-preparation.png")
 
@@ -89,11 +95,12 @@ class PlayStoreCaptureTest {
         compose.onNodeWithText("영어").assertIsDisplayed()
         capture(directory, "03-language-settings.png")
 
-        compose.onNodeWithText("세부 설정 열기").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("설정").performClick()
         compose.onNodeWithText("개인정보처리방침 (외부 브라우저)").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("오프라인 번역 기록 저장").assertIsOff()
         capture(directory, "04-privacy-settings.png")
 
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
         compose.onNodeWithContentDescription("번역 기록").performClick()
         compose.waitUntil(timeoutMillis = 10_000) {
             compose.onAllNodesWithText("아직 저장된 번역 기록이 없습니다.", substring = true)
@@ -104,6 +111,13 @@ class PlayStoreCaptureTest {
 
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("자막 화면 미리 보기").performScrollTo().performClick()
+        compose.onNodeWithText("이 기기에서 자막을 읽고 있어요.").performScrollTo().assertIsDisplayed()
+        for (sample in listOf("팝업", "버블 자막", "분할 화면")) {
+            compose.onNodeWithText(sample).performScrollTo().performClick()
+            compose.onNodeWithText("이 기기에서 자막을 읽고 있어요.").performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithText("미리 보기 닫기").performScrollTo().performClick()
+        compose.onNodeWithText("분할 자막 화면 열기").performScrollTo().performClick()
         compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
         capture(directory, "06-split-caption-preview.png")
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
@@ -129,12 +143,12 @@ class PlayStoreCaptureTest {
         compose.waitUntil(timeoutMillis = 15_000) {
             compose.onAllNodesWithText("마지막 자막 보기").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("마지막 자막 보기").assertIsDisplayed().performClick()
+        compose.onNodeWithText("마지막 자막 보기").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("마지막 자막").assertIsDisplayed()
-        compose.waitUntil(timeoutMillis = 15_000) {
-            instrumentation.uiAutomation.rootInActiveWindow
-                ?.findAccessibilityNodeInfosByText("마지막 자막 검증")?.isNotEmpty() == true
-        }
+        // The caption is a native TextView embedded in Compose. Check rendering separately
+        // from accessibility, without assuming the just-dismissed dialog or IME is gone.
+        onView(withText("마지막 자막 검증")).check(matches(isDisplayed()))
+        assertAccessibleCaption("마지막 자막 검증")
         compose.onNodeWithContentDescription("홈으로").performClick()
         exportBrandGraphics(context, directory)
 
@@ -157,6 +171,32 @@ class PlayStoreCaptureTest {
         }
         File(directory, "capture-manifest.json").writeText(manifest.toString(2), Charsets.UTF_8)
         preserveCapturesBeforeTestAppRemoval()
+    }
+
+    private fun assertAccessibleCaption(caption: String) {
+        val automation = instrumentation.uiAutomation
+        val info = requireNotNull(automation.serviceInfo)
+        val originalFlags = info.flags
+        try {
+            info.flags = originalFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = info
+            val decor = compose.activity.window.decorView
+            val windowId = compose.runOnIdle { decor.createAccessibilityNodeInfo().windowId }
+            compose.waitUntil(timeoutMillis = 15_000) {
+                val root = automation.windows.firstOrNull { it.id == windowId }?.root
+                    ?: automation.rootInActiveWindow?.takeIf { it.windowId == windowId }
+                root != null && root.packageName == instrumentation.targetContext.packageName &&
+                    root.containsVisibleCaption(caption)
+            }
+        } finally {
+            info.flags = originalFlags
+            automation.serviceInfo = info
+        }
+    }
+
+    private fun AccessibilityNodeInfo.containsVisibleCaption(caption: String): Boolean {
+        if (isVisibleToUser && text?.toString() == caption) return true
+        return (0 until childCount).any { getChild(it)?.containsVisibleCaption(caption) == true }
     }
 
     private fun capture(directory: File, name: String) {

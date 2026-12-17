@@ -7,7 +7,9 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.SystemClock
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -28,7 +30,9 @@ import com.charles.livecaptionn.data.SettingsRepository
 import com.charles.livecaptionn.settings.BubbleSide
 import com.charles.livecaptionn.settings.BubbleCaptionOptions
 import com.charles.livecaptionn.settings.CaptionSettings
+import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
+import com.charles.livecaptionn.speech.RecognitionStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -76,6 +80,8 @@ class BubbleOverlayController(
     }
     private val translatedView = TextView(context).apply {
         setTextColor(Color.WHITE)
+        typeface = Typeface.DEFAULT_BOLD
+        setLineSpacing(dp(2).toFloat(), 1f)
         textSize = 16f
         setPadding(0, 0, 0, 0)
         setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE)
@@ -87,25 +93,56 @@ class BubbleOverlayController(
     }
     private val captionContent = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(12), dp(8), dp(12), dp(8))
-        setBackgroundColor(Color.rgb(32, 32, 32))
+        setPadding(dp(12), dp(8), 0, dp(8))
         addView(translatedView)
         addView(originalView)
     }
     private val captionScroll = object : ScrollView(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val insets = safeInsets()
+            val available = (displayHeight() - insets.top - insets.bottom).coerceAtLeast(1)
             val heightLimit = View.MeasureSpec.makeMeasureSpec(
-                (displayHeight() / 3).coerceAtLeast(dp(80)), View.MeasureSpec.AT_MOST
+                (displayHeight() / 3).coerceAtLeast(dp(80)).coerceAtMost(available),
+                View.MeasureSpec.AT_MOST
             )
             super.onMeasure(widthMeasureSpec, heightLimit)
         }
     }.apply {
         isVerticalScrollBarEnabled = true
         isFillViewport = false
-        visibility = View.GONE
         addView(captionContent)
-        setPadding(dp(4), 0, dp(4), 0)
     }
+    private var pressedCaptionId: Long? = null
+    private val dismissButton = ImageButton(context).apply {
+        setImageResource(R.drawable.ic_overlay_close)
+        imageTintList = ColorStateList.valueOf(Color.LTGRAY)
+        setBackgroundColor(Color.TRANSPARENT)
+        contentDescription = "이 자막 숨기기"
+        tooltipText = contentDescription
+        setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> pressedCaptionId = visibleMessageId
+                MotionEvent.ACTION_CANCEL -> pressedCaptionId = null
+            }
+            false // Let ImageButton handle activation, including accessibility clicks.
+        }
+        setOnClickListener {
+            val id = pressedCaptionId ?: visibleMessageId
+            pressedCaptionId = null
+            if (id != null) presentation.dismiss(id)
+            latestUi?.let { update(it, latestSettings) }
+        }
+    }
+    private val captionPanel = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+        background = panelBackground()
+        clipToOutline = true
+        addView(captionScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(dismissButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+    }
+    private val activityDot = GradientDrawable().apply { shape = GradientDrawable.OVAL }
     private val bubbleButton = ImageButton(context).apply {
         setImageResource(R.drawable.ic_overlay_captions)
         imageTintList = ColorStateList.valueOf(Color.WHITE)
@@ -115,6 +152,7 @@ class BubbleOverlayController(
             setStroke(dp(1), Color.GRAY)
         }
         scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+        foreground = activityIndicator()
         setPadding(dp(10), dp(10), dp(10), dp(10))
         contentDescription = "번역 버블 설정 열기"
         minimumHeight = dp(48)
@@ -128,17 +166,18 @@ class BubbleOverlayController(
     private val menuContent = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(8), dp(8), dp(8), dp(8))
-        setBackgroundColor(Color.rgb(36, 36, 36))
     }
     private val menu = object : ScrollView(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val (top, bottom) = insets()
-            val available = bubbleMenuHeightLimit(displayHeight(), top, bottom, dp(48), dp(16))
+            val insets = safeInsets()
+            val available = bubbleMenuHeightLimit(displayHeight(), insets.top, insets.bottom, dp(48), dp(16))
             super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(
                 available, View.MeasureSpec.AT_MOST))
         }
     }.apply {
         visibility = View.GONE
+        background = panelBackground()
+        clipToOutline = true
         isVerticalScrollBarEnabled = true
         addView(menuContent)
     }
@@ -203,11 +242,19 @@ class BubbleOverlayController(
                 bubbleButton.minimumHeight = dp(48)
                 bubbleButton.minimumWidth = dp(48)
                 bubbleButton.setPadding(dp(10), dp(10), dp(10), dp(10))
-                captionContent.setPadding(dp(12), dp(8), dp(12), dp(8))
-                captionScroll.setPadding(dp(4), 0, dp(4), 0)
+                bubbleButton.foreground = activityIndicator()
+                dismissButton.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+                captionContent.setPadding(dp(12), dp(8), 0, dp(8))
+                captionPanel.background = panelBackground()
+                menu.background = panelBackground()
+                translatedView.textSize = latestSettings.bubbleTextSizeSp
+                translatedView.setLineSpacing(dp(2).toFloat(), 1f)
+                originalView.textSize = (latestSettings.bubbleTextSizeSp - 2f).coerceAtLeast(12f)
                 menuContent.setPadding(dp(8), dp(8), dp(8), dp(8))
+                statusText.textSize = 14f
                 for (action in listOf(durationAction, textSizeAction, originalAction,
                     focusAction, resetAction, pauseAction, stopAction)) {
+                    action.textSize = 14f
                     action.minHeight = dp(48)
                     action.setPadding(dp(8), dp(4), dp(8), dp(4))
                 }
@@ -222,8 +269,6 @@ class BubbleOverlayController(
     }
 
     init {
-        captionRow.addView(captionScroll)
-        captionRow.addView(bubbleButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         menuContent.addView(statusText)
         menuContent.addView(durationAction)
         menuContent.addView(textSizeAction)
@@ -254,7 +299,7 @@ class BubbleOverlayController(
             PixelFormat.TRANSLUCENT
         )
         lp.gravity = Gravity.TOP or if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START
-        lp.x = dp(8)
+        lp.x = horizontalMargin()
         lp.y = fittedY(preferredY)
         windowManager.addView(root, lp)
         windowParams = lp
@@ -280,8 +325,9 @@ class BubbleOverlayController(
         val state = presentation.reduce(ui, settings.bubbleHoldMs, now)
         captionVisible = state.visible
         val last = state.message
-        if (last != null && last.id != visibleMessageId) {
-            visibleMessageId = last.id
+        val previousId = visibleMessageId
+        visibleMessageId = last?.id
+        if (last != null && last.id != previousId) {
             captionScroll.post { if (attached && visibleMessageId == last.id) captionScroll.scrollTo(0, 0) }
         }
         translatedView.text = if (last != null) correctionStyledCaption(
@@ -292,10 +338,16 @@ class BubbleOverlayController(
             now
         ) else ""
         originalView.text = last?.originalText.orEmpty()
-        originalView.visibility = if (state.visible && settings.bubbleShowOriginal &&
+        originalView.visibility = if (state.visible && settings.supportsPairedOriginal() && settings.bubbleShowOriginal &&
             !ui.readingFocusMode && last != null && last.originalText.isNotBlank())
             View.VISIBLE else View.GONE
         statusText.text = bubbleStatusLabel(ui)
+        activityDot.setColor(when {
+            ui.status == RecognitionStatus.ERROR -> Color.rgb(255, 141, 130)
+            ui.stopping || ui.status == RecognitionStatus.PAUSED ||
+                ui.status == RecognitionStatus.IDLE -> Color.LTGRAY
+            else -> Color.rgb(67, 202, 113)
+        })
         refreshView()
         val highlightExpiry = last?.correctionHighlightUntilMs?.takeIf {
             ui.correctionHighlightEnabled && it > now && last.correctionRanges.isNotEmpty()
@@ -309,6 +361,9 @@ class BubbleOverlayController(
         scheduledFor = null
         presentation.clear()
         visibleMessageId = null
+        pressedCaptionId = null
+        captionVisible = false
+        draggingBubble = false
         if (attached) {
             attached = false
             context.unregisterComponentCallbacks(configurationCallbacks)
@@ -326,25 +381,33 @@ class BubbleOverlayController(
         if (!attached) return
         val hasCaption = captionVisible && !draggingBubble &&
             latestUi?.stopping != true && !settingsOpen
-        captionScroll.visibility = if (hasCaption) View.VISIBLE else View.GONE
-        captionScroll.layoutParams = LinearLayout.LayoutParams(
-            bubbleCaptionWidth(displayWidth(), density),
+        captionPanel.visibility = if (hasCaption) View.VISIBLE else View.GONE
+        val insets = safeInsets()
+        val width = bubbleCaptionWidth(displayWidth() - insets.left - insets.right, density)
+        captionPanel.layoutParams = LinearLayout.LayoutParams(
+            width,
             ViewGroup.LayoutParams.WRAP_CONTENT
-        )
+        ).apply { setMargins(dp(4), 0, dp(4), 0) }
         menu.visibility = if (settingsOpen) View.VISIBLE else View.GONE
         durationAction.text = "자막 유지 " + (latestSettings.bubbleHoldMs / 1000) + "초"
         textSizeAction.text = "글자 크기 " + latestSettings.bubbleTextSizeSp.toInt()
         originalAction.text = if (latestSettings.bubbleShowOriginal) "원문 켜짐" else "원문 숨김"
+        originalAction.visibility = if (latestSettings.supportsPairedOriginal() &&
+            !latestSettings.readingFocusMode) View.VISIBLE else View.GONE
         focusAction.text = if (latestSettings.readingFocusMode) "시청 집중 켜짐" else "시청 집중 꺼짐"
-        pauseAction.text = if (latestUi?.status ==
-            com.charles.livecaptionn.speech.RecognitionStatus.PAUSED) "번역 재개" else "일시정지"
+        val action = if (latestSettings.task == CaptionTask.TRANSCRIBE) "자막" else "번역"
+        pauseAction.text = if (latestUi?.status == RecognitionStatus.PAUSED) "$action 재개" else "일시정지"
+        stopAction.text = "$action 종료"
         pauseAction.isEnabled = latestUi?.stopping != true
         stopAction.isEnabled = latestUi?.stopping != true
         menu.layoutParams = LinearLayout.LayoutParams(
-            bubbleCaptionWidth(displayWidth(), density),
+            width,
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        bubbleButton.contentDescription = if (settingsOpen) "번역 버블 설정 닫기" else "번역 버블 설정 열기"
+        bubbleButton.contentDescription = if (settingsOpen) "$action 버블 설정 닫기" else "$action 버블 설정 열기"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            bubbleButton.stateDescription = latestUi?.let(::overlayStatusLabel)
+        }
         fitAfterLayout()
     }
 
@@ -363,14 +426,15 @@ class BubbleOverlayController(
 
     private fun arrangeForSide() {
         captionRow.removeAllViews()
-        captionRow.gravity = if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START
+        captionRow.gravity = Gravity.CENTER_VERTICAL or
+            (if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START)
         val buttonParams = LinearLayout.LayoutParams(dp(48), dp(48))
         if (side == BubbleSide.RIGHT) {
-            captionRow.addView(captionScroll)
+            captionRow.addView(captionPanel)
             captionRow.addView(bubbleButton, buttonParams)
         } else {
             captionRow.addView(bubbleButton, buttonParams)
-            captionRow.addView(captionScroll)
+            captionRow.addView(captionPanel)
         }
         root.gravity = if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START
     }
@@ -380,7 +444,7 @@ class BubbleOverlayController(
         val lp = windowParams ?: return
         val fitted = fittedY(preferredY)
         val gravity = Gravity.TOP or if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START
-        val horizontalMargin = dp(8)
+        val horizontalMargin = horizontalMargin()
         if (lp.y != fitted || lp.gravity != gravity || lp.x != horizontalMargin) {
             lp.y = fitted
             lp.gravity = gravity
@@ -399,8 +463,8 @@ class BubbleOverlayController(
 
     private fun fittedY(y: Int): Int {
         val area = displayBounds()
-        val (top, bottom) = insets()
-        return fittedBubbleY(y, area.height(), top, bottom,
+        val insets = safeInsets()
+        return fittedBubbleY(y, area.height(), insets.top, insets.bottom,
             root.height.coerceAtLeast(dp(48)))
     }
 
@@ -410,12 +474,29 @@ class BubbleOverlayController(
         else Rect(0, 0, context.resources.displayMetrics.widthPixels,
             context.resources.displayMetrics.heightPixels)
 
-    private fun insets(): Pair<Int, Int> =
+    private fun safeInsets(): Rect =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val system = windowManager.currentWindowMetrics.windowInsets
-                .getInsetsIgnoringVisibility(WindowInsets.Type.systemBars())
-            system.top to system.bottom
-        } else dp(24) to dp(24)
+                .getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            Rect(system.left, system.top, system.right, system.bottom)
+        } else Rect(0, dp(24), 0, dp(24))
+
+    private fun horizontalMargin(): Int {
+        val insets = safeInsets()
+        return dp(8) + if (side == BubbleSide.RIGHT) insets.right else insets.left
+    }
+
+    private fun panelBackground() = GradientDrawable().apply {
+        setColor(Color.argb(242, 28, 28, 28))
+        setStroke(dp(1), Color.rgb(112, 112, 112))
+        cornerRadius = dp(16).toFloat()
+    }
+
+    private fun activityIndicator() = LayerDrawable(arrayOf(activityDot)).apply {
+        activityDot.setStroke(dp(2), Color.rgb(35, 35, 35))
+        setLayerSize(0, dp(14), dp(14))
+        setLayerGravity(0, Gravity.BOTTOM or Gravity.END)
+    }
 
     private fun displayWidth(): Int = displayBounds().width()
     private fun displayHeight(): Int = displayBounds().height()

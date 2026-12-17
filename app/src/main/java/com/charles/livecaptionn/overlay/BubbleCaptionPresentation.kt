@@ -11,11 +11,21 @@ internal data class BubbleCaptionPresentation(
 /** Monotonic-clock presentation state: repeated flow emissions never restart a caption timer. */
 internal class BubbleCaptionPresentationState {
     private var lastSeenKey: Pair<Long, String>? = null
+    private var dismissedId: Long? = null
     private var retained: OverlayCaptionMessage? = null
     private var deadline: Long? = null
 
+    /** Dismiss the segment that was tapped, including corrections with the same id. */
+    fun dismiss(id: Long) {
+        if (retained?.id != id) return
+        dismissedId = id
+        retained = null
+        deadline = null
+    }
+
     fun clear() {
         lastSeenKey = null
+        dismissedId = null
         retained = null
         deadline = null
     }
@@ -31,6 +41,12 @@ internal class BubbleCaptionPresentationState {
 
         val newest = ui.messages.lastOrNull {
             it.translatedText.isNotBlank() && (!ui.stableCaptions || it.isFinal)
+        }
+        // Do not filter the hidden item out of the list and redisplay an older caption.
+        if (newest != null && newest.id == dismissedId) {
+            retained = null
+            deadline = null
+            return BubbleCaptionPresentation(false, null, null)
         }
         val key = newest?.let { it.id to it.translatedText }
         if (key != null && key != lastSeenKey) {

@@ -17,7 +17,7 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
     private data class Row(val id: Long, val container: LinearLayout, val translation: TextView, val source: TextView)
     private data class Content(val messages: List<OverlayCaptionMessage>, val showOriginal: Boolean,
         val sizeSp: Float, val foreground: Int, val secondary: Int, val correctionColor: Int,
-        val focusReading: Boolean)
+        val focusReading: Boolean, val recent: Boolean)
 
     private val column = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -42,8 +42,8 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
     }
 
     fun render(messages: List<OverlayCaptionMessage>, showOriginal: Boolean, sizeSp: Float, foreground: Int,
-        secondary: Int, correctionColor: Int, focusReading: Boolean = false) {
-        val next = Content(messages, showOriginal, sizeSp, foreground, secondary, correctionColor, focusReading)
+        secondary: Int, correctionColor: Int, focusReading: Boolean = false, recent: Boolean = true) {
+        val next = Content(messages, showOriginal, sizeSp, foreground, secondary, correctionColor, focusReading, recent)
         if (next == content) return // Recognition/status-only emissions never move the reader.
         preserve()
         // The first render after recreation must restore its saved anchor, including while following.
@@ -53,20 +53,28 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
         val retained = rows.associateBy { it.id }
         column.removeAllViews()
         rows.clear()
-        messages.forEach { message ->
+        messages.forEachIndexed { index, message ->
             val row = retained[message.id] ?: newRow(message.id)
+            val current = recent && index == messages.lastIndex
+            val previous = recent && !current
             row.translation.text = correctionStyledCaption(message.translatedText,
                 message.correctionRanges, message.correctionHighlightUntilMs, correctionColor)
-            row.translation.textSize = sizeSp
+            row.translation.textSize = if (previous) (sizeSp * 0.85f).coerceAtLeast(14f) else sizeSp
+            row.translation.typeface = when {
+                current -> Typeface.DEFAULT_BOLD
+                previous -> Typeface.DEFAULT
+                else -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
             row.translation.breakStrategy = if (focusReading) LineBreaker.BREAK_STRATEGY_BALANCED
                 else LineBreaker.BREAK_STRATEGY_HIGH_QUALITY
             row.translation.setLineSpacing(dp(if (focusReading) 5 else 4).toFloat(), 1f)
-            row.translation.setTextColor(foreground)
+            row.translation.setTextColor(if (previous) secondary else foreground)
             row.source.text = message.originalText
             row.source.textSize = (sizeSp * 0.8f).coerceAtLeast(12f)
             row.source.setTextColor(secondary)
-            row.source.visibility = if (showOriginal && message.originalText.isNotBlank() &&
+            row.source.visibility = if (showOriginal && !previous && message.originalText.isNotBlank() &&
                 !message.originalText.trim().equals(message.translatedText.trim(), ignoreCase = true)) View.VISIBLE else View.GONE
+            row.container.setPadding(0, 0, 0, if (index == messages.lastIndex) 0 else dp(16))
             rows += row
             column.addView(row.container)
         }
@@ -87,11 +95,10 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
             breakStrategy = LineBreaker.BREAK_STRATEGY_HIGH_QUALITY
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
-        val translation = text().apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+        val translation = text()
         val source = text().apply { setPadding(0, dp(6), 0, 0) }
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, dp(18))
             addView(translation, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(source, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }

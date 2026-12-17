@@ -2,6 +2,7 @@ package com.charles.livecaptionn.ui
 
 import com.charles.livecaptionn.data.TranscriptEntry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
 
@@ -30,5 +31,23 @@ class HistoryPresentationTest {
         assertEquals("저장된 기록 2개", historyResultLabel(2, 2, ""))
         assertEquals("검색 결과 1개 / 전체 2개", historyResultLabel(2, 1, "hi"))
         assertEquals("검색 결과 0개 / 전체 2개", historyResultLabel(2, 0, "none"))
+    }
+
+    @Test fun copyIncludesOnlyTheSelectedFieldsInReadingOrderWithoutTruncating() {
+        val text = "A long caption\n".repeat(30)
+        val entry = first.copy(originalText = text)
+        assertEquals("안녕하세요", HistoryCopy.TRANSLATION.textOf(entry))
+        assertEquals(text, HistoryCopy.ORIGINAL.textOf(entry))
+        assertEquals("안녕하세요\n" + text, HistoryCopy.BOTH.textOf(entry))
+    }
+
+    @Test fun missingLegacyFieldsCannotReplaceClipboardWithAnEmptyOrPartialCopy() {
+        val noSource = first.copy(originalText = " ")
+        val noTranslation = first.copy(translatedText = "")
+        assertNull(HistoryCopy.ORIGINAL.textOf(noSource))
+        assertNull(HistoryCopy.TRANSLATION.textOf(noTranslation))
+        assertNull(HistoryCopy.BOTH.textOf(noSource))
+        assertNull(HistoryCopy.BOTH.textOf(noTranslation))
+        assertEquals("안녕하세요", HistoryCopy.TRANSLATION.textOf(noSource))
     }
 }
