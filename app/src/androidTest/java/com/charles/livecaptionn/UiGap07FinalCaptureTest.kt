@@ -145,9 +145,11 @@ class UiGap07FinalCaptureTest {
             compose.onNodeWithText("자막과 화면 테마").performScrollTo().performClick()
             compose.onNodeWithText(appThemeLabel).performScrollTo().assertIsSelected()
             compose.activityRule.scenario.onActivity { activity ->
-                activity.startActivity(Intent(activity, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    .putExtra(MainActivity.EXTRA_OPEN_MAIN, true))
+                // ActivityScenario tracks the original launch filter through teardown.
+                // Dispatch the new home request while preserving MAIN and LAUNCHER.
+                instrumentation.callActivityOnNewIntent(
+                    activity, Intent(activity.intent).putExtra(MainActivity.EXTRA_OPEN_MAIN, true)
+                )
             }
             compose.waitUntil(timeoutMillis = 10_000) {
                 runCatching { compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed() }.isSuccess

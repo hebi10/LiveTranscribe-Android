@@ -1,6 +1,7 @@
 package com.charles.livecaptionn
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -10,6 +11,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasSetTextAction
@@ -20,6 +22,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.service.CaptionRuntimeState
@@ -139,10 +145,10 @@ class PlayStoreCaptureTest {
         }
         compose.onNodeWithText("마지막 자막 보기").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("마지막 자막").assertIsDisplayed()
-        compose.waitUntil(timeoutMillis = 15_000) {
-            instrumentation.uiAutomation.rootInActiveWindow
-                ?.findAccessibilityNodeInfosByText("마지막 자막 검증")?.isNotEmpty() == true
-        }
+        // The caption is a native TextView embedded in Compose. Check rendering separately
+        // from accessibility, without assuming the just-dismissed dialog or IME is gone.
+        onView(withText("마지막 자막 검증")).check(matches(isDisplayed()))
+        assertAccessibleCaption("마지막 자막 검증")
         compose.onNodeWithContentDescription("홈으로").performClick()
         exportBrandGraphics(context, directory)
 
@@ -165,6 +171,32 @@ class PlayStoreCaptureTest {
         }
         File(directory, "capture-manifest.json").writeText(manifest.toString(2), Charsets.UTF_8)
         preserveCapturesBeforeTestAppRemoval()
+    }
+
+    private fun assertAccessibleCaption(caption: String) {
+        val automation = instrumentation.uiAutomation
+        val info = requireNotNull(automation.serviceInfo)
+        val originalFlags = info.flags
+        try {
+            info.flags = originalFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = info
+            val decor = compose.activity.window.decorView
+            val windowId = compose.runOnIdle { decor.createAccessibilityNodeInfo().windowId }
+            compose.waitUntil(timeoutMillis = 15_000) {
+                val root = automation.windows.firstOrNull { it.id == windowId }?.root
+                    ?: automation.rootInActiveWindow?.takeIf { it.windowId == windowId }
+                root != null && root.packageName == instrumentation.targetContext.packageName &&
+                    root.containsVisibleCaption(caption)
+            }
+        } finally {
+            info.flags = originalFlags
+            automation.serviceInfo = info
+        }
+    }
+
+    private fun AccessibilityNodeInfo.containsVisibleCaption(caption: String): Boolean {
+        if (isVisibleToUser && text?.toString() == caption) return true
+        return (0 until childCount).any { getChild(it)?.containsVisibleCaption(caption) == true }
     }
 
     private fun capture(directory: File, name: String) {
