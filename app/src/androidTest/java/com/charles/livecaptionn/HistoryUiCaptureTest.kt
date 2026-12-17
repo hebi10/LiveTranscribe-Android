@@ -1,22 +1,28 @@
 package com.charles.livecaptionn
 
+import android.content.ClipDescription
 import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.data.TranscriptEntry
 import com.charles.livecaptionn.data.TranscriptHistoryStore
+import com.charles.livecaptionn.ui.HistoryCopyMenu
 import com.charles.livecaptionn.ui.HistoryScreen
+import com.charles.livecaptionn.ui.historyClipData
 import com.charles.livecaptionn.ui.l10n.UiStringsProvider
 import com.charles.livecaptionn.ui.theme.CaptionFrameTheme
 import java.io.File
@@ -35,6 +41,30 @@ import org.junit.runner.RunWith
 class HistoryUiCaptureTest {
     @get:Rule val compose = createComposeRule()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test fun copyMenuDoesNotExportAnythingUntilAChoiceIsMade() {
+        val entry = TranscriptEntry(
+            id = "qa-clipboard", originalText = "Sample", translatedText = "예시",
+            sourceLanguage = "en", targetLanguage = "ko"
+        )
+        // Collect the payload in memory without reading or overwriting the device clipboard.
+        val copies = mutableListOf<String>()
+        compose.setContent {
+            CaptionFrameTheme(darkTheme = true) {
+                HistoryCopyMenu(entry = entry, onCopy = { copies.add(it) })
+            }
+        }
+        compose.onNodeWithContentDescription("복사").performClick()
+        compose.onNodeWithText("원문 복사").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(copies.isEmpty()) }
+        compose.onNodeWithText("둘 다 복사").performClick()
+        compose.runOnIdle {
+            assertEquals("예시\nSample", copies.single())
+            val clip = historyClipData(copies.single())
+            assertEquals("예시\nSample", clip.getItemAt(0).text.toString())
+            assertTrue(clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true)
+        }
+    }
 
     @Test fun captureHistoryListSearchDeleteAndDarkTheme() {
         val context = instrumentation.targetContext
@@ -79,6 +109,7 @@ class HistoryUiCaptureTest {
         capture(output, "qa-10-history-list-light.png")
 
         compose.onNode(hasSetTextAction()).performTextInput("없는검색결과")
+        compose.onNodeWithText("검색 결과 0개 / 전체 2개").assertIsDisplayed()
         compose.onNodeWithText("검색 결과가 없습니다.", substring = true).assertIsDisplayed()
         capture(output, "qa-11-history-no-results.png")
 
@@ -91,6 +122,15 @@ class HistoryUiCaptureTest {
         compose.runOnUiThread { darkMode.value = true }
         compose.waitForIdle()
         capture(output, "qa-13-history-list-dark.png")
+
+        compose.onNodeWithText("오프라인 번역 기록 저장").performScrollTo().performClick()
+        compose.onNodeWithText("꺼짐").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("another")
+        compose.onNodeWithText("검색 결과 1개 / 전체 2개").assertIsDisplayed()
+        compose.onNode(hasText("전체 삭제") or hasContentDescription("전체 삭제")).performClick()
+        compose.onNodeWithText("저장된 번역 기록 2개를 모두 삭제합니다.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("취소").performClick()
+        assertEquals(2, runBlocking { store.getAll().size })
 
         val names = listOf(
             "qa-10-history-list-light.png", "qa-11-history-no-results.png",

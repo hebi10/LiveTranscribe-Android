@@ -1,6 +1,8 @@
 package com.charles.livecaptionn.data
 
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -91,6 +93,23 @@ class TranscriptHistoryStoreTest {
         history.setPolicy(HistoryPolicy(maxEntries = 1))
         file.writeText("broken")
         assertEquals(listOf("new"), store(file).getAll().map { it.id })
+    }
+
+    @Test fun migratedHistoryKeepsLatestFiveHundredAcrossReopenAndDoesNotRestoreDeletedItems() = runBlocking {
+        val legacy = File(temporary.root, "old-history.json")
+        val entries = JSONArray()
+        repeat(500) { number ->
+            entries.put(JSONObject().put("id", number.toString()).put("timestamp", number)
+                .put("originalText", "sample").put("translatedText", "예문"))
+        }
+        legacy.writeText(entries.toString())
+        val file = File(temporary.root, "private-history.json")
+        val migrated = TranscriptHistoryStore(file, forTesting = true, legacyFile = legacy)
+        migrated.add(entry("500", timestamp = 500L))
+        val kept = store(file).getAll()
+        assertEquals((500 downTo 1).map { it.toString() }, kept.map { it.id })
+        assertTrue(migrated.deleteById("500"))
+        assertEquals((499 downTo 1).map { it.toString() }, store(file).getAll().map { it.id })
     }
 
     @Test fun clearRemovesPrimaryBackupAndInterruptedWrite() = runBlocking {

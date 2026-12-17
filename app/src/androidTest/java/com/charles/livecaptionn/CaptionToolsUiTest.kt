@@ -22,6 +22,7 @@ import com.charles.livecaptionn.ui.theme.CaptionFrameTheme
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -53,6 +54,12 @@ class CaptionToolsUiTest {
         compose.onNodeWithText("용어 추가").performScrollTo().performClick()
         compose.onAllNodes(hasSetTextAction())[0].performTextInput("API")
         compose.onAllNodes(hasSetTextAction())[1].performTextInput("인터페이스")
+        compose.onNodeWithText("인터페이스 사용법을 알아봅니다.").performScrollTo().assertIsDisplayed()
+        compose.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextReplacement("api 문서")
+        compose.onNodeWithText("인터페이스 문서").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("대소문자 구별").performScrollTo().performClick()
+        compose.onNodeWithText("일치하는 표현이 없습니다.").performScrollTo().assertIsDisplayed()
+        assertTrue(runBlocking { glossary.list().isEmpty() })
         compose.onNodeWithText("저장").performClick()
         compose.waitUntil(timeoutMillis = 15_000) {
             compose.onAllNodesWithText("변경할 표현: 인터페이스").fetchSemanticsNodes().isNotEmpty()
@@ -106,16 +113,24 @@ class CaptionToolsUiTest {
         compose.onNodeWithText("현재 설정으로 프리셋 추가").performScrollTo().performClick()
         compose.onNode(hasSetTextAction()).performTextInput("영화 자막")
         compose.onNodeWithText("일본어").performScrollTo().performClick()
+        compose.onNodeWithText("원문 함께 표시").performScrollTo().performClick()
         compose.onNodeWithText("저장").performClick()
         compose.waitUntil(timeoutMillis = 15_000) {
             compose.onAllNodesWithText("영화 자막").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals("ja", runBlocking { profiles.list().single().sourceLanguage })
-        compose.onNodeWithText("적용").performScrollTo().performClick()
+        compose.onNodeWithText("미리 보기").performScrollTo().performClick()
+        compose.onNodeWithText("현재 설정").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("적용 후").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("この端末で字幕を読んでいます。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("취소").performClick()
+        assertNull(applied.value)
+        compose.onNodeWithText("미리 보기").performScrollTo().performClick()
+        compose.onNodeWithText("적용").performClick()
         compose.waitUntil(timeoutMillis = 15_000) { applied.value != null }
         assertEquals("ja", applied.value?.sourceLanguage)
         compose.runOnUiThread { editable.value = false }
-        compose.onNodeWithText("적용").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("미리 보기").performScrollTo().assertIsNotEnabled()
         compose.onNodeWithText("수정").performScrollTo().assertIsNotEnabled()
         glossaryPath.delete()
         profilePath.delete()
