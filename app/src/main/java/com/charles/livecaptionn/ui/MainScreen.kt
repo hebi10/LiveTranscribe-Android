@@ -49,7 +49,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
+import com.charles.livecaptionn.update.AppVersionSettings
 import com.charles.livecaptionn.update.LocalPlayUpdates
+import androidx.compose.foundation.text.selection.SelectionContainer
 import com.charles.livecaptionn.update.PlayUpdateNotice
 import com.charles.livecaptionn.BuildConfig
 import com.charles.livecaptionn.monetization.SubscriptionUiState
@@ -245,9 +247,7 @@ fun MainScreen(
                 PlayUpdateNotice(canPresentUpdate, canInterruptUpdate, installNotice = true)
                 if (AdPlacementPolicy.canShowHomeBanner(
                     BuildConfig.GMA_ADS_ENABLED, consent.adsAllowed, subscription.status,
-                    sessionBusy || ui.activeModelDownload != null ||
-                        ui.translationModel.stage == ModelSetupStage.CHECKING ||
-                        ui.recognitionModel.stage == ModelSetupStage.CHECKING,
+                    !ui.canShowHomeOffer(startPending) || showOpenAiKeyEntry || showOpenAiKeyRemoval,
                     mainScreen = true
                 )) {
                     HomeAdBanner(visible = true)
@@ -310,22 +310,19 @@ fun MainScreen(
                                 Text("홈 화면의 광고를 제거합니다. 실제 가격과 갱신 조건은 Google Play에서 확인해 주세요.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = onMonthlySubscription,
-                                        enabled = !sessionBusy && subscription.purchaseReady &&
-                                            subscription.monthly != null && subscription.status == AdFreeStatus.INACTIVE,
-                                        shape = RectangleShape, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                    ) {
-                                        Text("월간 " + (subscription.monthly?.price ?: "준비 중"))
-                                    }
-                                    OutlinedButton(
-                                        onClick = onYearlySubscription,
-                                        enabled = !sessionBusy && subscription.purchaseReady &&
-                                            subscription.yearly != null && subscription.status == AdFreeStatus.INACTIVE,
-                                        shape = RectangleShape, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                    ) {
-                                        Text("연간 " + (subscription.yearly?.price ?: "준비 중"))
+                                if (subscription.purchaseReady && subscription.status == AdFreeStatus.INACTIVE) {
+                                    listOf(
+                                        subscription.monthly to onMonthlySubscription,
+                                        subscription.yearly to onYearlySubscription
+                                    ).forEach { (plan, purchase) ->
+                                        if (plan != null && plan.price.isNotBlank()) {
+                                            OutlinedButton(
+                                                onClick = purchase,
+                                                enabled = ui.canShowHomeOffer(startPending),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                            ) { Text("${plan.label} · ${plan.price}") }
+                                        }
                                     }
                                 }
                                 if (subscription.planMessage.isNotBlank()) {
@@ -341,7 +338,7 @@ fun MainScreen(
                                 shape = RectangleShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                                 Text("구매 내역 다시 확인")
                             }
-                            Text("구매에 사용한 Google Play 계정에서 확인해 주세요. 구독 관리·취소는 Google Play에서 할 수 있습니다.",
+                            Text("구독 관리와 취소는 구매한 계정으로 Play 스토어를 열고 프로필 → 결제 및 정기 결제 → 정기 결제에서 진행하세요.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (consent.privacyOptionsRequired) {
@@ -408,13 +405,24 @@ fun MainScreen(
                                 context.startActivity(Intent(Intent.ACTION_VIEW,
                                     Uri.parse("https://hebi10.github.io/LiveTranscribe-Android/privacy-policy.html")))
                             } catch (_: ActivityNotFoundException) {
-                                Toast.makeText(context, "웹 브라우저를 찾을 수 없습니다.", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "브라우저를 찾을 수 없습니다. 아래 문의 주소를 이용하세요. (WEB-01)",
+                                    Toast.LENGTH_LONG).show()
+                            } catch (_: SecurityException) {
+                                Toast.makeText(context, "방침을 열 수 없습니다. 아래 문의 주소를 이용하세요. (WEB-01)",
+                                    Toast.LENGTH_LONG).show()
                             }
                         }) { Text("개인정보처리방침 (외부 브라우저)") }
+                        SelectionContainer {
+                            Text("문의  asdlkj0104@gmail.com", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Text("문의 시 앱 버전과 오류 코드만 알려 주세요. 음성, 자막과 API 키는 보내지 마세요.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
                         SettingsEntry("광고 제거 구독", "구독 상태와 구매 내역 확인") {
                             page = HomePage.SUBSCRIPTION
                         }
+                        HorizontalDivider()
+                        AppVersionSettings(available = ui.canShowHomeOffer(startPending) && allowUpdate())
                     }
                     else -> Unit
                 }
@@ -478,6 +486,12 @@ fun MainScreen(
                     }
                     ui.runtime.lastError?.takeIf { it.isNotBlank() }?.let {
                         AppStatusMessage(message = it, isError = true)
+                        val errorCode = when {
+                            ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI -> "CAP-03"
+                            ui.settings.audioSource == AudioSource.MIC -> "CAP-02"
+                            else -> "CAP-01"
+                        }
+                        Text("자막 오류 · $errorCode", style = MaterialTheme.typography.labelMedium)
                         if (!sessionBusy && ui.usesOpenAi && ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI) {
                             TextButton(onClick = { viewModel.selectProcessingEngine(CaptionProcessingEngine.OFFLINE) },
                                 modifier = Modifier.heightIn(min = 48.dp)) { Text("오프라인으로 전환") }
@@ -676,6 +690,7 @@ private fun StartSetupGuidance(setup: MainSetupState) {
                 warning = setup.modelStage == ModelSetupStage.ERROR
             ) {
                 if (setup.modelStage == ModelSetupStage.ERROR) {
+                    Text("모델 준비 오류 · MOD-01", style = MaterialTheme.typography.labelMedium)
                     Text(setup.modelMessage?.takeIf { it.isNotBlank() }
                         ?: "모델 준비에 실패했습니다. 연결과 저장 공간을 확인해 주세요.",
                         style = MaterialTheme.typography.bodySmall,

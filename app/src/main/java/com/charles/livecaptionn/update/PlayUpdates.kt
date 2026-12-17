@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -50,6 +52,9 @@ internal class PlayUpdates(private val activity: ComponentActivity) : DefaultLif
     private var installing by mutableStateOf(false)
     private var stateRequest = 0
     private var actionRequest = 0
+    private var manualRequest = 0
+    var manual by mutableStateOf(ManualCheck.IDLE)
+        private set
     private var destroyed = false
     val busy: Boolean get() = checkingAction || installing
     val actionFailed: Boolean get() = failed
@@ -106,6 +111,7 @@ internal class PlayUpdates(private val activity: ComponentActivity) : DefaultLif
 
     override fun onPause(owner: LifecycleOwner) {
         resumed = false
+        clearManualCheck()
         invalidateAction()
     }
 
@@ -155,6 +161,42 @@ internal class PlayUpdates(private val activity: ComponentActivity) : DefaultLif
                 checkingAction = false
                 failed = true
             }
+    }
+
+    fun clearManualCheck() {
+        manualRequest++
+        manual = ManualCheck.IDLE
+    }
+
+    /** Checking in settings never grants consent or launches the install flow. */
+    fun checkFromSettings() {
+        if (!resumed || destroyed || busy || manual == ManualCheck.CHECKING) return
+        if (isPreview) {
+            manual = manualCheckResult(phase, false)
+            return
+        }
+        val network = activity.getSystemService(ConnectivityManager::class.java)
+        val capabilities = network?.getNetworkCapabilities(network.activeNetwork)
+        if (capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true) {
+            manual = ManualCheck.OFFLINE
+            return
+        }
+        manual = ManualCheck.CHECKING
+        val request = ++manualRequest
+        manager.appUpdateInfo
+            .addOnSuccessListener { info ->
+                if (destroyed || request != manualRequest) return@addOnSuccessListener
+                manual = manualCheckResult(info.phase(),
+                    info.updateAvailability() == UpdateAvailability.UPDATE_NOT_AVAILABLE)
+            }
+            .addOnFailureListener {
+                if (!destroyed && request == manualRequest) manual = ManualCheck.UNKNOWN
+            }
+    }
+
+    fun openManualListing() {
+        if (busy || !resumed || destroyed || isPreview || manual != ManualCheck.AVAILABLE) return
+        if (openPlayPage()) offerDeferred = true else manual = ManualCheck.NO_STORE
     }
 
     private fun invalidateAction() {
@@ -221,6 +263,8 @@ internal class PlayUpdates(private val activity: ComponentActivity) : DefaultLif
             )
             true
         } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
             false
         }
     }

@@ -39,3 +39,9 @@ data class MainUiState(
         !openAiKeyBusy && (if (usesOpenAi) hasOpenAiApiKey else modelReady) &&
             (!overlayPermissionRequired || overlayPermissionGranted) && micPermissionGranted
 }
+
+/** A download may keep running after switching task or engine. */
+internal fun MainUiState.canShowHomeOffer(startPending: Boolean): Boolean =
+    !startPending && !runtime.running && !runtime.stopping && !openAiKeyBusy &&
+        activeModelDownload == null && (usesOpenAi ||
+        (translationModel.stage != ModelSetupStage.CHECKING && recognitionModel.stage != ModelSetupStage.CHECKING))
