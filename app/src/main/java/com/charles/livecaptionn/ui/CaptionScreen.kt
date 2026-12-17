@@ -221,8 +221,8 @@ fun CaptionScreen(
                                 Text(if (ui.canStart) startAction else "시작 준비")
                             }
                             if (!showPicker && !reviewOnly) {
-                                TextButton(onClick = { showMore = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                                    Text("더보기에서 함께 볼 앱 선택")
+                                TextButton(onClick = onChooseApp, modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("함께 볼 앱 선택")
                                 }
                             }
                         }

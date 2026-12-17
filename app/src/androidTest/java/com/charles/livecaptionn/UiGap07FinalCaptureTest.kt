@@ -138,6 +138,24 @@ class UiGap07FinalCaptureTest {
         compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
         take("caption-preview")
 
+        if (expected.fontScale > 1f) {
+            val pickerLayouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText("함께 볼 앱 선택", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(pickerLayouts) }
+            assertTrue("The app picker must fit on one line in $name", pickerLayouts.isNotEmpty() &&
+                pickerLayouts.all { it.lineCount == 1 && !it.hasVisualOverflow && !it.isLineEllipsized(0) })
+            compose.onNodeWithText("함께 볼 앱 선택").performClick()
+            if (requestedApi >= 32) {
+                compose.onNodeWithText("영상 앱을 옆 창으로 엽니다.", substring = true).assertIsDisplayed()
+                compose.onNodeWithText("닫기").performClick()
+            } else {
+                compose.onNodeWithText("분할 화면 안내").assertIsDisplayed()
+                compose.onNodeWithText("확인").performClick()
+            }
+            compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
+        }
+
         if (name == "phone-dark") {
             // An explicit notification action must leave nested settings, unlike ordinary Back.
             compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
