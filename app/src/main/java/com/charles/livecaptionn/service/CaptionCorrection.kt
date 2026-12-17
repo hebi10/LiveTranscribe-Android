@@ -59,12 +59,27 @@ internal fun correctionChangedRanges(previous: String, revised: String): List<Ca
     return ranges
 }
 
+// A polish is optional. Prefer the first pass when a review-sensitive token changes.
+private val amount = Regex("""[+\-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*(?:%|원|달러|엔|유로|만원|억원))?""")
+private val latinName = Regex("""[A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z0-9]+)*""")
+private val negative = Regex("""않|없|아니|아닙|아닌|아닐|아님|금지|불가|(?:^|\s)(?:안\s|못(?=\s|하|해|했))""")
+
+private fun amountsIn(text: String) = amount.findAll(text)
+    .map { it.value.replace(",", "").replace(" ", "") }.toList()
+
+private fun namesIn(text: String) = latinName.findAll(text).map { it.value.lowercase() }.toList()
+
 internal fun acceptableCaptionCorrection(original: String, revised: String): Boolean {
     val candidate = revised.trim()
     if (original.isBlank() || candidate.isBlank() || candidate == original.trim()) return false
     if (candidate.length > 600 || candidate.contains('\n') || candidate.contains('\r')) return false
     val length = original.trim().length.coerceAtLeast(1)
     if (candidate.length > length * 1.45 + 12 || candidate.length * 2 + 12 < length) return false
+    // A spelled-out Korean time may be restyled as digits. Existing digits must be retained.
+    val amounts = amountsIn(original)
+    if (amounts.isNotEmpty() && amounts != amountsIn(candidate)) return false
+    if (namesIn(original) != namesIn(candidate)) return false
+    if (negative.findAll(original).count() != negative.findAll(candidate).count()) return false
     return !candidate.startsWith("번역:") && !candidate.startsWith("교정:") &&
         !candidate.startsWith("수정된 문장:") && !candidate.startsWith("Here is")
 }
@@ -79,10 +94,10 @@ internal fun applyCaptionCorrection(
     untilElapsedMs: Long,
     highlight: Boolean
 ): CaptionRuntimeState {
-    if (!runtime.running || runtime.stopping || runtime.sessionId != sessionId ||
+    if (!runtime.running || runtime.stopping || runtime.paused || runtime.recognizing || runtime.translating ||
+        runtime.sessionId != sessionId || runtime.transcriptLines.lastOrNull()?.id != lineId ||
         !acceptableCaptionCorrection(firstTranslation, revised)) return runtime
-    val index = runtime.transcriptLines.indexOfFirst { it.id == lineId }
-    if (index < 0) return runtime
+    val index = runtime.transcriptLines.lastIndex
     val line = runtime.transcriptLines[index]
     if (!line.isFinal || !line.finalTranslationCommitted || line.translatedText != firstTranslation) return runtime
     val newText = revised.trim()

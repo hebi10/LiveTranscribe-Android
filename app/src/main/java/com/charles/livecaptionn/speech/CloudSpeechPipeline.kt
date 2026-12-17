@@ -1,6 +1,5 @@
 package com.charles.livecaptionn.speech
 
-import com.charles.livecaptionn.cloud.CloudCaptionClient
 import com.charles.livecaptionn.cloud.CloudCaptionEvent
 import com.charles.livecaptionn.cloud.CloudCaptionSession
 import com.charles.livecaptionn.cloud.CloudCaptionTask
@@ -8,7 +7,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class CloudSpeechPipeline(
-    private val client: CloudCaptionClient,
+    private val createSession: (CloudCaptionTask, String, (CloudCaptionEvent) -> Unit) -> CloudCaptionSession,
     private val task: CloudCaptionTask,
     private val language: String,
     private val nextId: () -> Long,
@@ -27,6 +26,7 @@ internal class CloudSpeechPipeline(
     private var current: Connection? = null
     private var inputEnabled = true
     private var ended = false
+    private var drainFailed = false
 
     val isReady: Boolean get() = synchronized(lock) {
         inputEnabled && current?.ready == true
@@ -46,7 +46,7 @@ internal class CloudSpeechPipeline(
 
     private fun startConnection(): Connection {
         val connection = Connection(CloudCaptionBuffer(task, nextId, publish))
-        connection.session = client.createSession(task, language) { event -> receive(connection, event) }
+        connection.session = createSession(task, language) { event -> receive(connection, event) }
         current = connection
         if (!connection.session.start()) fail(connection, "auth")
         return connection
@@ -83,20 +83,22 @@ internal class CloudSpeechPipeline(
 
     suspend fun finish(): Boolean {
         endInput()
-        val connection = synchronized(lock) { current }
-        if (connection?.ready == true) {
-            val drained = connection.session.finish()
-            synchronized(lock) {
-                if (drained && current === connection && !connection.closed) {
-                    connection.buffer.finish()
-                }
-                if (current === connection) detach()
+        val connection = synchronized(lock) {
+            val active = current
+            if (active == null || !active.ready) {
+                detach()
                 discardDrafts()
+                return !drainFailed
             }
-            return drained
-        } else {
-            abort()
-            return true
+            active
+        }
+        val drained = connection.session.finish()
+        return synchronized(lock) {
+            val success = drained && current === connection && !drainFailed
+            if (success && !connection.closed) connection.buffer.finish()
+            if (current === connection) detach()
+            discardDrafts()
+            success
         }
     }
 
@@ -127,12 +129,13 @@ internal class CloudSpeechPipeline(
     private fun fail(connection: Connection, code: String) = synchronized(lock) {
         if (current !== connection) return@synchronized
         val report = inputEnabled
+        // The transport can fail between closing input and awaiting the last caption.
+        // Preserve that failure for finish() without issuing a second stop callback.
+        drainFailed = true
         endInput()
         detach()
-        if (report) {
-            discardDrafts()
-            onFailure(cloudErrorMessage(code))
-        }
+        discardDrafts()
+        if (report) onFailure(cloudErrorMessage(code))
     }
 
     private fun detach() {
@@ -147,10 +150,10 @@ internal class CloudSpeechPipeline(
     }
 }
 
-private fun cloudErrorMessage(code: String): String = when (code) {
-    "auth" -> "OpenAI API 키 인증에 실패했습니다. 등록한 키를 확인해 주세요."
-    "quota" -> "OpenAI 사용 시간 또는 API 사용량 한도에 도달했습니다."
-    "config" -> "OpenAI에서 선택한 모델을 사용할 수 없습니다. API 프로젝트 설정을 확인해 주세요."
-    "upstream" -> "OpenAI에서 음성 처리를 완료하지 못했습니다. 잠시 뒤 다시 시작해 주세요."
-    else -> "OpenAI 연결이 끊겼습니다. 네트워크를 확인하고 다시 시작해 주세요."
+internal fun cloudErrorMessage(code: String): String = when (code) {
+    "auth" -> "설정에서 OpenAI API 키를 확인한 뒤 다시 시작해 주세요. (OA-01)"
+    "quota" -> "세션 시간 또는 API 한도에 도달했습니다. 사용량과 한도를 확인해 주세요. (OA-02)"
+    "config" -> "OpenAI 모델을 사용할 수 없습니다. API 프로젝트 설정을 확인해 주세요. (OA-03)"
+    "upstream" -> "OpenAI에서 음성을 처리하지 못했습니다. 잠시 뒤 다시 시작해 주세요. (OA-04)"
+    else -> "OpenAI 연결이 끊겼습니다. 네트워크를 확인하고 다시 시작해 주세요. (OA-05)"
 }

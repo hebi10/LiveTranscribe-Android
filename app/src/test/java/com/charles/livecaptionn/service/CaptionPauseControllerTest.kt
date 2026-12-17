@@ -5,6 +5,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptionPauseControllerTest {
+    @Test fun pauseInvalidatesOutstandingTranslationsButPreservesFinishedCaptions() {
+        val complete = CaptionRuntimeLine(1L, "one", "하나", isFinal = true)
+        val pending = CaptionRuntimeLine(2L, "two", isFinal = true)
+        val draft = CaptionRuntimeLine(3L, "three", "셋")
+        val state = CaptionRuntimeState(running = true, originalText = "three", translatedText = "셋",
+            transcriptLines = listOf(complete, pending, draft))
+        val frozen = retainCompletedCaptions(state)
+        assertEquals(listOf(complete), frozen.transcriptLines)
+        assertEquals("하나", frozen.translatedText)
+        assertEquals("one", frozen.originalText)
+        assertEquals(frozen, applyTranscriptTranslation(frozen, 2L, "둘", true))
+        val transcription = state.copy(captionTask = com.charles.livecaptionn.settings.CaptionTask.TRANSCRIBE)
+        assertEquals(listOf(complete, pending), retainCompletedCaptions(transcription).transcriptLines)
+    }
+
+    @Test fun resumeNeverRevivesWorkFromBeforeThePause() {
+        val controller = CaptionPauseController()
+        val old = controller.generation
+        assertTrue(controller.accepts(old))
+        controller.toggle()
+        assertFalse(controller.accepts(old))
+        assertFalse(controller.accepts(controller.generation))
+        controller.toggle()
+        assertFalse(controller.accepts(old))
+        assertTrue(controller.accepts(controller.generation))
+    }
+
     @Test fun pauseWhilePreparingDefersCaptureUntilResume() {
         val controller = CaptionPauseController()
         val engine = RecordingEngine()

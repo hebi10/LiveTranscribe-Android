@@ -554,6 +554,13 @@ class MainActivity : ComponentActivity() {
             putExtra(CaptionForegroundService.EXTRA_AUDIO_SOURCE, settings.audioSource.name)
             putExtra(CaptionForegroundService.EXTRA_PROCESSING_ENGINE, settings.processingEngine.name)
             putExtra(CaptionForegroundService.EXTRA_CAPTION_TASK, settings.task.name)
+            if (BuildConfig.DEBUG && !usesOpenAi) {
+                val key = CaptionForegroundService.EXTRA_DEBUG_OFFLINE_TIMING
+                val candidate = this@MainActivity.intent.getStringExtra(key)
+                if (candidate == "SHORT_PAUSE" || candidate == "FEWER_PREVIEWS") {
+                    putExtra(key, candidate)
+                }
+            }
             if (usesOpenAi) putExtra(CaptionForegroundService.EXTRA_OPENAI_CONSENT, true)
         }
         try {

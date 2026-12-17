@@ -197,6 +197,56 @@ class OfflineSpeechPipelineTest {
         assertEquals(1, backend.closed)
     }
 
+    @Test fun pauseDuringNativeDecodeInvalidatesOldWorkWithoutClosingTheSession() = runTest {
+        val signals = CaptureSignalState({}, {})
+        val backend = FakeBackend().apply {
+            beforeDecode = {
+                if (decoded == 1) {
+                    signals.pause()
+                    signals.resume()
+                }
+            }
+        }
+        val results = mutableListOf<SpeechResult>()
+        val detected = mutableListOf<Long>()
+        val pipeline = OfflineSpeechPipeline(OfflineSttSession(backend, FakeGate()), results::add,
+            workerContext = StandardTestDispatcher(testScheduler), capture = signals,
+            detectLanguage = { "en" }, onLanguageIdentified = { id, _ -> detected += id })
+        pipeline.feed(pcm(128000, 1000))
+        pipeline.feed(pcm(128000, 2000))
+        runCurrent()
+        assertTrue(results.isEmpty())
+        assertTrue(detected.isEmpty())
+        assertEquals(1, backend.decoded)
+        pipeline.pauseBoundary()
+        pipeline.feed(pcm(128000, 3000))
+        pipeline.finish()
+        assertEquals(listOf(1000, 3000), backend.firstSamples)
+        assertEquals("日本語2", results.single().text)
+        assertEquals(results.single().audioWindowId, detected.single())
+        assertEquals(1, backend.closed)
+    }
+
+    @Test fun pausedTailCannotLeakIntoANewCapturePeriodOrTheStopDrain() = runTest {
+        val signals = CaptureSignalState({}, {})
+        val backend = FakeBackend()
+        val results = mutableListOf<SpeechResult>()
+        val pipeline = OfflineSpeechPipeline(OfflineSttSession(backend, FakeGate()), results::add,
+            workerContext = StandardTestDispatcher(testScheduler), capture = signals)
+        pipeline.feed(pcm(16000, 1000))
+        signals.pause()
+        pipeline.pauseBoundary()
+        signals.resume()
+        assertFalse(pipeline.feed(pcm(128000, 2000), generation = 0))
+        pipeline.feed(pcm(128000, 3000))
+        runCurrent()
+        pipeline.feed(pcm(16000, 4000))
+        signals.pause()
+        pipeline.finish()
+        assertEquals(listOf(3000), backend.firstSamples)
+        assertEquals(1, results.size)
+    }
+
     @Test fun sharedCaptureBoundaryDropsPausedPcmAndKeepsSeparateUtterances() = runTest {
         val backend = FakeBackend()
         val results = mutableListOf<SpeechResult>()

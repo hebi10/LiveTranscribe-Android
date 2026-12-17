@@ -28,23 +28,28 @@ data class CaptionRuntimeLine(
 )
 
 /** Bounded in-memory timings. Never records speech or transcript content. */
-data class CaptionLatencyWindow(val samplesMs: List<Long> = emptyList()) {
+data class CaptionLatencyWindow(val samplesMs: List<Long> = emptyList(), val lastQueueMs: Long? = null) {
     val count: Int get() = samplesMs.size
     val averageMs: Long get() = if (samplesMs.isEmpty()) 0L else
         samplesMs.sumOf { it / samplesMs.size } + samplesMs.sumOf { it % samplesMs.size } / samplesMs.size
     val maximumMs: Long get() = samplesMs.maxOrNull() ?: 0L
 
-    fun record(elapsedMs: Long): CaptionLatencyWindow =
-        CaptionLatencyWindow((samplesMs + elapsedMs.coerceAtLeast(0L)).takeLast(20))
+    /** Work covers processing after dequeue. It is neither native-only nor audiovisual latency. */
+    val lastWorkMs: Long? get() = lastQueueMs?.let { queued -> samplesMs.lastOrNull()?.minus(queued) }
+
+    fun record(elapsedMs: Long, queuedMs: Long? = null): CaptionLatencyWindow {
+        val elapsed = elapsedMs.coerceAtLeast(0L)
+        return CaptionLatencyWindow((samplesMs + elapsed).takeLast(20), queuedMs?.coerceIn(0L, elapsed))
+    }
 }
 
-internal fun CaptionRuntimeState.recordRecognitionTiming(elapsedMs: Long): CaptionRuntimeState =
+internal fun CaptionRuntimeState.recordRecognitionTiming(elapsedMs: Long, queuedMs: Long? = null): CaptionRuntimeState =
     copy(recognitionElapsedMs = elapsedMs.coerceAtLeast(0L),
-        recognitionLatency = recognitionLatency.record(elapsedMs))
+        recognitionLatency = recognitionLatency.record(elapsedMs, queuedMs))
 
-internal fun CaptionRuntimeState.recordTranslationTiming(elapsedMs: Long): CaptionRuntimeState =
+internal fun CaptionRuntimeState.recordTranslationTiming(elapsedMs: Long, queuedMs: Long? = null): CaptionRuntimeState =
     copy(translationElapsedMs = elapsedMs.coerceAtLeast(0L),
-        translationLatency = translationLatency.record(elapsedMs))
+        translationLatency = translationLatency.record(elapsedMs, queuedMs))
 
 data class CaptionRuntimeState(
     val originalText: String = "",
@@ -113,7 +118,13 @@ data class CaptionRuntimeState(
     val information: String? get() = listOfNotNull(infoMessage,
         captionBacklogMessage(skippedTranslations, skippedSpeechSegments),
         captionProcessingTimesMessage(recognitionElapsedMs, translationElapsedMs),
-        captionLatencySummary(recognitionLatency, translationLatency))
+        captionLatencySummary(recognitionLatency, translationLatency),
+        if (!running) recognitionLatency.lastWorkMs?.let {
+            "인식 대기 ${recognitionLatency.lastQueueMs}ms · 처리 ${it}ms"
+        } else null,
+        if (!running) translationLatency.lastWorkMs?.let {
+            "번역 대기 ${translationLatency.lastQueueMs}ms · 처리 ${it}ms"
+        } else null)
         .takeIf { it.isNotEmpty() }?.joinToString("\n")
 }
 

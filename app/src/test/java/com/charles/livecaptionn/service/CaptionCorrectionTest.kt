@@ -7,6 +7,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CaptionCorrectionTest {
+    @Test fun anOptionalRewriteCannotReplaceAmountsNamesOrReverseAnExplicitNegative() {
+        assertFalse(acceptableCaptionCorrection("가격은 1,500원입니다.", "가격은 1,200원이에요."))
+        assertFalse(acceptableCaptionCorrection("기온은 -3.5도입니다.", "기온은 3.5도입니다."))
+        assertFalse(acceptableCaptionCorrection("비중은 10%입니다.", "비중은 10입니다."))
+        assertFalse(acceptableCaptionCorrection("Pixel 8을 비교합니다.", "Galaxy 8을 비교합니다."))
+        assertFalse(acceptableCaptionCorrection("수정할 수 없습니다.", "수정할 수 있습니다."))
+        assertFalse(acceptableCaptionCorrection("업로드했습니다.", "업로드하지 않았습니다."))
+        assertTrue(acceptableCaptionCorrection("값은 1,500원입니다.", "가격은 1500원입니다."))
+        assertTrue(acceptableCaptionCorrection("Pixel 8을 볼 수 없습니다.", "Pixel 8을 확인할 수 없어요."))
+    }
+
+    @Test fun anInFlightCorrectionCannotRewritePausedOrSupersededText() {
+        val line = CaptionRuntimeLine(7L, "Hello", "안녕", isFinal = true)
+        val state = CaptionRuntimeState(sessionId = 3L, running = true, transcriptLines = listOf(line))
+        for (changed in listOf(state.copy(paused = true), state.copy(recognizing = true),
+                state.copy(translating = true), state.copy(transcriptLines = listOf(line, line.copy(id = 8L))))) {
+            assertEquals(changed, applyCaptionCorrection(changed, 3L, 7L, "안녕", "안녕하세요", 0, false))
+        }
+    }
+
     @Test fun onlyRevisedWordsAreMarked() {
         val old = "오늘 회의는 오후 세 시에 시작될 것입니다."
         val revised = "오늘 회의는 오후 3시에 시작합니다."

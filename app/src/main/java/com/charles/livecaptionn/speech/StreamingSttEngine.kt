@@ -46,9 +46,10 @@ internal class StreamingSttEngine(
     private val onRecognitionLimit: () -> Unit = {},
     private val detectLanguage: ((ByteArray) -> String?)? = null,
     private val onLanguageIdentified: (Long, String?) -> Unit = { _, _ -> },
-    private val onRecognitionLatency: (Long) -> Unit = {},
+    private val onRecognitionLatency: (Long, Long) -> Unit = { _, _ -> },
     private val onRevisionConflict: () -> Unit = {},
-    private val cloud: CloudSpeechPipeline? = null
+    private val cloud: CloudSpeechPipeline? = null,
+    private val offlineTiming: OfflineSpeechTiming = OfflineSpeechTiming.BASELINE
 ) : SpeechEngine {
 
     private val statusMutable = MutableStateFlow(RecognitionStatus.IDLE)
@@ -115,6 +116,8 @@ internal class StreamingSttEngine(
                 localSession = openedSession
                 pipeline = OfflineSpeechPipeline(
                     session = openedSession,
+                    capture = signals,
+                    timing = offlineTiming,
                     onResult = onResult,
                     onSkippedAudio = onSkippedAudio,
                     onProcessing = onRecognitionProcessing,
@@ -267,7 +270,7 @@ internal class StreamingSttEngine(
                 if (!isSilent) voicedChunks++
             }
 
-            val boundary = checkNotNull(pipeline).feed(buffer, read)
+            val boundary = checkNotNull(pipeline).feed(buffer, read, audioBoundary.generation)
 
             // Acoustic intervals remain independent of recognized text so language
             // recommendations still work when the selected source is incorrect.
@@ -275,7 +278,8 @@ internal class StreamingSttEngine(
                 if (onUtteranceAudio != null &&
                     intervalPcm.size() >= MIN_LANGUAGE_AUDIO_BYTES && voicedChunks >= 8
                 ) {
-                    onUtteranceAudio.invoke(intervalPcm.toByteArray())
+                    val sample = intervalPcm.toByteArray()
+                    signals.publishIfCurrent(audioBoundary.generation) { onUtteranceAudio.invoke(sample) }
                 }
                 intervalPcm.reset()
                 voicedChunks = 0
@@ -361,7 +365,7 @@ internal class StreamingSttEngine(
         private const val MAX_LANGUAGE_AUDIO_BYTES = SAMPLE_RATE * 2 * 15
         private const val SILENCE_AVERAGE_ABS_THRESHOLD = 120
         private const val NO_CAPTURABLE_AUDIO_MESSAGE =
-            "캡처된 재생 소리가 없습니다. 영상의 재생과 음소거 상태를 확인해 주세요. 일부 앱은 소리 캡처를 제한합니다."
+            "동영상 소리가 들리지 않습니다. 재생 여부와 음량을 확인해 주세요. 일부 앱은 소리 캡처를 제한합니다. (AU-01)"
 
         private fun averageAbsAmplitude(pcmData: ByteArray, length: Int): Int {
             var sum = 0L

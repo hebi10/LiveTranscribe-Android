@@ -25,59 +25,75 @@ internal class OfflineSpeechPipeline(
     private val sourceLanguageCode: String = "auto",
     private val detectLanguage: ((ByteArray) -> String?)? = null,
     private val onLanguageIdentified: (Long, String?) -> Unit = { _, _ -> },
-    private val onRecognitionLatency: (Long) -> Unit = {},
+    private val onRecognitionLatency: (Long, Long) -> Unit = { _, _ -> },
     private val onRevisionConflict: () -> Unit = {},
-    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val capture: CaptureSignalState = CaptureSignalState({}, {}),
+    private val timing: OfflineSpeechTiming = OfflineSpeechTiming.BASELINE
 ) {
     private val lock = Any()
     private val finishMutex = Mutex()
-    private val segmenter = SpeechPcmSegmenter()
+    private val segmenter = SpeechPcmSegmenter(timing)
     private val sentences = StableSentenceCommitter()
     private val languages = ConcurrentHashMap<Long, String>()
     private val workerScope = CoroutineScope(workerContext + SupervisorJob())
     private var finishing = false
     private var finished = false
-    @Volatile private var previewIntervalBytes = 64_000
+    @Volatile private var previewIntervalBytes = previewBytes(0L)
+
+    private fun previewBytes(elapsedMs: Long) = timing.previewMillis(elapsedMs) * 32 // 16 kHz PCM16 mono
     @Volatile var failureMessage: String? = null
         private set
-    private data class RecognitionWork(val window: SpeechAudioWindow, val submittedAtMs: Long)
-    private val languageQueue = CaptionTranslationQueue<SpeechAudioWindow>(workerScope, nowMs = nowMs) { window ->
+    // The tail belongs to the interval that supplied its PCM, including during stop.
+    private var audioGeneration = capture.pauseGeneration
+    private data class RecognitionWork(val window: SpeechAudioWindow, val submittedAtMs: Long, val generation: Long)
+    private val languageQueue = CaptionTranslationQueue<RecognitionWork>(workerScope, nowMs = nowMs) { work ->
+        if (!capture.accepts(work.generation)) return@CaptionTranslationQueue
+        val window = work.window
         val language = try { detectLanguage?.invoke(window.pcm) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Throwable) { null }
-        if (language != null) languages[window.id] = language
-        languages.keys.removeAll { it < window.id - 4 }
-        onLanguageIdentified(window.id, language)
+        capture.publishIfCurrent(work.generation) {
+            if (language != null) languages[window.id] = language
+            languages.keys.removeAll { it < window.id - 4 }
+            onLanguageIdentified(window.id, language)
+        }
     }
     private val queue = CaptionTranslationQueue<RecognitionWork>(
         scope = workerScope,
         partialIntervalMillis = 0L,
         nowMs = nowMs,
         maxPendingFinals = 2,
-        onFinalDropped = { onSkippedAudio() }
+        onFinalDropped = { capture.publishIfCurrent(it.generation, onSkippedAudio) }
     ) { work -> decode(work) }
 
-    fun feed(pcm: ByteArray, length: Int = pcm.size): Boolean = synchronized(lock) {
-        if (finishing || failureMessage != null) return false
+    fun feed(pcm: ByteArray, length: Int = pcm.size, generation: Long = capture.pauseGeneration): Boolean = synchronized(lock) {
+        if (finishing || failureMessage != null || !capture.accepts(generation)) return false
+        audioGeneration = generation
         val speech = try {
             session.isSpeech(pcm, length)
         } catch (failure: Throwable) {
             throw IllegalStateException("음성 구간 감지에 실패했습니다. 다시 시작해 주세요.", failure)
         }
         val segments = segmenter.feedSegments(pcm, length, speech)
-        segments.forEach { queue.submitFinal(RecognitionWork(it, nowMs())) }
+        segments.forEach { queue.submitFinal(RecognitionWork(it, nowMs(), generation)) }
         // The segmenter already throttles by newly captured audio. Skip previews close
         // to the earliest final boundary instead of delaying each eligible preview.
         val preview = if (queue.pendingFinalCount == 0) {
             segmenter.previewSegment(previewIntervalBytes, minFinalLeadMillis = DEFAULT_PARTIAL_INTERVAL_MILLIS)
         } else null
-        if (preview != null) queue.submitPartial(RecognitionWork(preview, nowMs()))
+        if (preview != null) queue.submitPartial(RecognitionWork(preview, nowMs(), generation))
         segments.isNotEmpty()
+    }
+
+    private fun submitTail(tail: SpeechAudioWindow?) {
+        if (tail != null && capture.accepts(audioGeneration))
+            queue.submitFinal(RecognitionWork(tail, nowMs(), audioGeneration))
     }
 
     fun pauseBoundary() = synchronized(lock) {
         if (finishing || failureMessage != null) return
-        segmenter.pauseBoundarySegment()?.let { queue.submitFinal(RecognitionWork(it, nowMs())) }
+        submitTail(segmenter.pauseBoundarySegment())
         session.resetSpeechGate()
     }
 
@@ -89,7 +105,7 @@ internal class OfflineSpeechPipeline(
                     return@withContext
                 }
                 finishing = true
-                segmenter.finishSegment()?.let { queue.submitFinal(RecognitionWork(it, nowMs())) }
+                submitTail(segmenter.finishSegment())
             }
             try {
                 queue.finish(timeoutMillis = Long.MAX_VALUE)
@@ -105,6 +121,7 @@ internal class OfflineSpeechPipeline(
     }
 
     private fun decode(work: RecognitionWork) {
+        if (!capture.accepts(work.generation)) return
         val window = work.window
         val startedAtMs = nowMs()
         onProcessing(true)
@@ -112,15 +129,17 @@ internal class OfflineSpeechPipeline(
             val text = session.transcribe(window.pcm, sourceLanguageCode)
             if (text.isNotBlank()) {
                 val committed = sentences.accept(window.id, text, window.isFinal)
-                if (committed.revisionConflict) onRevisionConflict()
-                if (committed.sentences.isNotEmpty()) onResult(SpeechResult(
-                    committed.sentences.joinToString("\n"), isFinal = true,
-                    detectedLanguageCode = languages[window.id], audioWindowId = window.id))
-                if (window.isFinal && sourceLanguageCode == "auto" && detectLanguage != null)
-                    languageQueue.submitFinal(window)
+                capture.publishIfCurrent(work.generation) {
+                    if (committed.revisionConflict) onRevisionConflict()
+                    if (committed.sentences.isNotEmpty()) onResult(SpeechResult(
+                        committed.sentences.joinToString("\n"), isFinal = true,
+                        detectedLanguageCode = languages[window.id], audioWindowId = window.id))
+                }
+                if (window.isFinal && sourceLanguageCode == "auto" && detectLanguage != null &&
+                    capture.accepts(work.generation)) languageQueue.submitFinal(work)
             }
         } catch (_: RecognitionOutputLimitException) {
-            onRecognitionLimit()
+            capture.publishIfCurrent(work.generation, onRecognitionLimit)
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: Throwable) {
@@ -133,12 +152,11 @@ internal class OfflineSpeechPipeline(
             queue.cancel()
             if (notify) onFailure(message)
         } finally {
-            previewIntervalBytes = when {
-                nowMs() - startedAtMs > 4_000 -> 256_000
-                nowMs() - startedAtMs > 1_500 -> 128_000
-                else -> 64_000
+            capture.publishIfCurrent(work.generation) {
+                previewIntervalBytes = previewBytes(nowMs() - startedAtMs)
+                onRecognitionLatency((nowMs() - work.submittedAtMs).coerceAtLeast(0),
+                    (startedAtMs - work.submittedAtMs).coerceAtLeast(0))
             }
-            onRecognitionLatency((nowMs() - work.submittedAtMs).coerceAtLeast(0))
             onProcessing(false)
         }
     }

@@ -6,6 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OpenAiCaptionTransportTest {
+    @Test fun handshakeFailuresSeparateProviderOutagesFromNetworkAndKeyProblems() {
+        assertEquals("auth", captionHandshakeError(401))
+        assertEquals("auth", captionHandshakeError(403))
+        assertEquals("quota", captionHandshakeError(429))
+        assertEquals("upstream", captionHandshakeError(503))
+        assertEquals("connection", captionHandshakeError(null))
+    }
+
     @Test
     fun captionRequestsUseOnlyTheTwoFixedTlsEndpointsAndHeaderCredentials() {
         val transport = OpenAiCaptionTransport()

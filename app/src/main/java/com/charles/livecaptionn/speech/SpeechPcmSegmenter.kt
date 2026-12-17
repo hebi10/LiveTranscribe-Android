@@ -5,7 +5,26 @@ import kotlin.math.abs
 
 internal data class SpeechAudioWindow(val id: Long, val pcm: ByteArray, val isFinal: Boolean)
 
-internal class SpeechPcmSegmenter {
+/** Mutually exclusive debug measurements. Do not persist an experiment as a user preference. */
+internal enum class OfflineSpeechTiming(val silenceMillis: Int, private val minimumPreviewMillis: Int) {
+    BASELINE(1_000, 2_000),
+    SHORT_PAUSE(800, 2_000),
+    FEWER_PREVIEWS(1_000, 4_000);
+
+    fun previewMillis(decodeMillis: Long): Int = when {
+        decodeMillis > 4_000 -> 8_000
+        decodeMillis > 1_500 -> 4_000
+        else -> minimumPreviewMillis
+    }
+
+    companion object {
+        fun select(debugOffline: Boolean, candidate: String?): OfflineSpeechTiming =
+            if (debugOffline) entries.firstOrNull { it.name == candidate } ?: BASELINE else BASELINE
+    }
+}
+
+internal class SpeechPcmSegmenter(timing: OfflineSpeechTiming = OfflineSpeechTiming.BASELINE) {
+    private val silenceBytes = timing.silenceMillis * PCM_BYTES_PER_SECOND / 1_000
     private val audio = ByteArrayOutputStream(MAX_BYTES)
     private var leadingSilence = ByteArray(0)
     private var voicedBytes = 0
@@ -36,7 +55,7 @@ internal class SpeechPcmSegmenter {
                 leadingSilence = ByteArray(0)
             }
             val count = minOf(length - offset, MAX_BYTES - audio.size(),
-                if (voiced) MAX_BYTES else SILENCE_BYTES - silentBytes)
+                if (voiced) MAX_BYTES else silenceBytes - silentBytes)
             audio.write(pcm, offset, count)
             offset += count
             if (voiced) {
@@ -45,8 +64,8 @@ internal class SpeechPcmSegmenter {
             } else {
                 silentBytes += count
             }
-            if (audio.size() == MAX_BYTES || silentBytes == SILENCE_BYTES) {
-                drain(continueUtterance = silentBytes < SILENCE_BYTES)?.let(outputs::add)
+            if (audio.size() == MAX_BYTES || silentBytes == silenceBytes) {
+                drain(continueUtterance = silentBytes < silenceBytes)?.let(outputs::add)
             }
         }
         return outputs
@@ -56,7 +75,7 @@ internal class SpeechPcmSegmenter {
         require(minNewBytes > 0)
         require(minFinalLeadMillis >= 0L)
         if (finished || audio.size() - lastPreviewBytes < minNewBytes || voicedBytes <= lastPreviewVoicedBytes) return null
-        val bytesBeforeFinal = minOf(MAX_BYTES - audio.size(), SILENCE_BYTES - silentBytes)
+        val bytesBeforeFinal = minOf(MAX_BYTES - audio.size(), silenceBytes - silentBytes)
         if (bytesBeforeFinal.toLong() * 1_000 / PCM_BYTES_PER_SECOND < minFinalLeadMillis) return null
         lastPreviewBytes = audio.size()
         lastPreviewVoicedBytes = voicedBytes
@@ -115,7 +134,6 @@ internal class SpeechPcmSegmenter {
     private companion object {
         const val PCM_BYTES_PER_SECOND = 16_000 * 2
         const val MAX_BYTES = PCM_BYTES_PER_SECOND * 8
-        const val SILENCE_BYTES = 32000
         const val LEADING_BYTES = 16000
         const val MIN_SPEECH_BYTES = 8000
         const val PREVIEW_BYTES = 64000
