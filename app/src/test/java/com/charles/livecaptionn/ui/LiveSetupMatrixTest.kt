@@ -1,6 +1,7 @@
 package com.charles.livecaptionn.ui
 
 import com.charles.livecaptionn.settings.AudioSource
+import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
@@ -44,6 +45,37 @@ class LiveSetupMatrixTest {
                         checked++
                     }
         assertEquals(24, checked)
+    }
+
+    @Test fun inactiveModelDoesNotClaimThatUnverifiedFilesAreMissing() {
+        val partial = TranslationModelState(stage = ModelSetupStage.NOT_DOWNLOADED,
+            downloadedBytes = 900_000_000, totalBytes = 2_100_000_000)
+        val speech = MainUiState(settings = CaptionSettings(task = CaptionTask.TRANSCRIBE),
+            translationModel = partial)
+        assertNull(speech.modelDetails(CaptionTask.TRANSLATE))
+        assertNotNull(speech.modelDetails(CaptionTask.TRANSCRIBE))
+        val online = speech.copy(settings = CaptionSettings(processingEngine = CaptionProcessingEngine.OPENAI))
+        assertNull(online.modelDetails(CaptionTask.TRANSLATE))
+        assertNull(online.modelDetails(CaptionTask.TRANSCRIBE))
+        for (stage in listOf(ModelSetupStage.READY, ModelSetupStage.DOWNLOADING)) {
+            val known = online.copy(translationModel = partial.copy(stage = stage))
+            assertEquals(stage, known.modelDetails(CaptionTask.TRANSLATE)?.modelStage)
+        }
+    }
+
+    @Test fun focusPreviewPreservesListOriginalsAndUsesTheActualPopupOpacity() {
+        val focus = CaptionSettings(readingFocusMode = true, showOriginal = true,
+            bubbleShowOriginal = true, overlayOpacity = 0.2f)
+        val list = focus.copy(captionDisplayMode = CaptionDisplayMode.CHAT)
+        for (placement in listOf(CaptionPlacement.POPUP, CaptionPlacement.SPLIT_SCREEN)) {
+            assertNull(focus.previewText(placement).original)
+            assertNotNull(list.previewText(placement).original)
+        }
+        assertNull(list.previewText(CaptionPlacement.BUBBLE).original)
+        assertEquals(0.94f, focus.previewText(CaptionPlacement.POPUP).opacity, 0f)
+        assertEquals(0.2f, list.previewText(CaptionPlacement.POPUP).opacity, 0f)
+        assertEquals(1f, list.previewText(CaptionPlacement.SPLIT_SCREEN).opacity, 0f)
+        assertEquals(1f, focus.copy(overlayOpacity = 1f).previewText(CaptionPlacement.POPUP).opacity, 0f)
     }
 
     @Test fun exampleRespectsEnginePlacementAndOriginalPreference() {

@@ -357,14 +357,13 @@ fun MainScreen(
                     }
                     HomePage.ENGINE -> {
                         Text("오프라인 모델", style = MaterialTheme.typography.titleMedium)
-                        for ((task, model) in listOf(CaptionTask.TRANSCRIBE to ui.recognitionModel,
-                            CaptionTask.TRANSLATE to ui.translationModel)) {
-                            val state = MainSetupState(modelTask = task, modelStage = model.stage,
-                                downloadedBytes = model.downloadedBytes, totalBytes = model.totalBytes)
-                            Text("${task.optionLabel} · ${state.modelStatusLabel()}")
-                            state.modelRemainingLabel()?.let { Text(it) }
+                        for (task in listOf(CaptionTask.TRANSCRIBE, CaptionTask.TRANSLATE)) {
+                            val state = ui.modelDetails(task)
+                            val status = state?.modelStatusLabel() ?: "선택 후 확인"
+                            Text("${task.optionLabel} · $status")
+                            state?.modelRemainingLabel()?.let { Text(it) }
                         }
-                        Text("홈에서 작업을 고르면 필요한 파일만 내려받습니다.",
+                        Text("홈에서 오프라인과 원하는 작업을 선택하면 필요한 파일을 확인합니다.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
                         Text("OpenAI API 키", style = MaterialTheme.typography.titleMedium)

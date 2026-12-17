@@ -1,5 +1,6 @@
 package com.charles.livecaptionn
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
@@ -136,6 +137,23 @@ class UiGap07FinalCaptureTest {
         compose.onNodeWithText("분할 자막 화면 열기").performScrollTo().performClick()
         compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
         take("caption-preview")
+
+        if (name == "phone-dark") {
+            // An explicit notification action must leave nested settings, unlike ordinary Back.
+            compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            compose.onNodeWithContentDescription("설정").performClick()
+            compose.onNodeWithText("자막과 화면 테마").performScrollTo().performClick()
+            compose.onNodeWithText(appThemeLabel).performScrollTo().assertIsSelected()
+            compose.activityRule.scenario.onActivity { activity ->
+                activity.startActivity(Intent(activity, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(MainActivity.EXTRA_OPEN_MAIN, true))
+            }
+            compose.waitUntil(timeoutMillis = 10_000) {
+                runCatching { compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed() }.isSuccess
+            }
+            compose.onNodeWithText("음성 캡처 권한 허용").assertIsDisplayed()
+        }
 
         val manifest = JSONObject().apply {
             put("variant", name)

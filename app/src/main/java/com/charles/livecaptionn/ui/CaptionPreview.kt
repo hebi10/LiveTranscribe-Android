@@ -28,24 +28,29 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.charles.livecaptionn.overlay.popupOpacity
+import com.charles.livecaptionn.overlay.supportsPairedOriginal
+import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.CaptionTask
 
-internal data class PreviewText(val primary: String, val original: String?, val sizeSp: Float)
+internal data class PreviewText(val primary: String, val original: String?, val sizeSp: Float, val opacity: Float)
 
 internal fun CaptionSettings.previewText(placement: CaptionPlacement): PreviewText {
     val bubble = placement == CaptionPlacement.BUBBLE
     val translate = task == CaptionTask.TRANSLATE
     val japanese = sourceLanguageCode == "ja" && !(translate && processingEngine == CaptionProcessingEngine.OPENAI)
     val sentence = if (japanese) "この端末で字幕を読んでいます。" else "I'm reading captions on this device."
-    val includeOriginal = translate && processingEngine == CaptionProcessingEngine.OFFLINE &&
-        !readingFocusMode && (if (bubble) bubbleShowOriginal else showOriginal)
+    val focusCaption = readingFocusMode && (bubble || captionDisplayMode == CaptionDisplayMode.CAPTIONS)
+    val includeOriginal = supportsPairedOriginal() && !focusCaption &&
+        (if (bubble) bubbleShowOriginal else showOriginal)
     return PreviewText(
         if (translate) "이 기기에서 자막을 읽고 있어요." else sentence,
         sentence.takeIf { includeOriginal },
-        if (bubble) bubbleTextSizeSp else textSizeSp
+        if (bubble) bubbleTextSizeSp else textSizeSp,
+        if (placement == CaptionPlacement.POPUP) popupOpacity(overlayOpacity, focusCaption) else 1f
     )
 }
 
@@ -72,8 +77,7 @@ internal fun CaptionPreview(settings: CaptionSettings, onClose: () -> Unit) {
                         Modifier.padding(end = 8.dp), tint = Color.White)
                     Surface(
                         modifier = Modifier.weight(1f),
-                        color = Color(0xFF101010).copy(alpha =
-                            if (placement == CaptionPlacement.POPUP) settings.overlayOpacity else 1f),
+                        color = Color(0xFF101010).copy(alpha = sample.opacity),
                         shape = RoundedCornerShape(if (split) 0.dp else 12.dp)
                     ) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -40,6 +40,15 @@ data class MainUiState(
             (!overlayPermissionRequired || overlayPermissionGranted) && micPermissionGranted
 }
 
+/** A shared file can look incomplete until the selected task has verified its own model set. */
+internal fun MainUiState.modelDetails(task: CaptionTask): MainSetupState? {
+    val model = if (task == CaptionTask.TRANSCRIBE) recognitionModel else translationModel
+    val selected = !usesOpenAi && settings.task == task
+    if (!selected && model.stage != ModelSetupStage.READY && model.stage != ModelSetupStage.DOWNLOADING) return null
+    return MainSetupState(modelTask = task, modelStage = model.stage,
+        downloadedBytes = model.downloadedBytes, totalBytes = model.totalBytes)
+}
+
 /** A download may keep running after switching task or engine. */
 internal fun MainUiState.canShowHomeOffer(startPending: Boolean): Boolean =
     !startPending && !runtime.running && !runtime.stopping && !openAiKeyBusy &&

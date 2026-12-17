@@ -21,6 +21,9 @@ internal fun overlayActionColumns(availableDp: Int, count: Int, fontScale: Float
     return if (capacity >= count) count else minOf(capacity, (count + 1) / 2)
 }
 
+internal fun popupOpacity(requested: Float, focusCaption: Boolean): Float =
+    requested.coerceIn(if (focusCaption) 0.94f else 0.2f, 1f)
+
 internal fun CaptionSettings.supportsPairedOriginal() =
     task == CaptionTask.TRANSLATE && processingEngine == CaptionProcessingEngine.OFFLINE
 

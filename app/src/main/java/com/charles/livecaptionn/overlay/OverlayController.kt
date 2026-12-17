@@ -435,7 +435,7 @@ class OverlayController(
         val font = OverlayFontCatalog.find(ui.fontId)
         val s = uiStrings()
         val focusCaption = ui.readingFocusMode && ui.displayMode == CaptionDisplayMode.CAPTIONS
-        val effectiveOpacity = maxOf(ui.opacity.coerceIn(0.2f, 1.0f), if (focusCaption) 0.94f else 0.2f)
+        val effectiveOpacity = popupOpacity(ui.opacity, focusCaption)
         val radius = dp(if (ui.minimized) 28 else 14).toFloat()
         (container.background as? GradientDrawable)?.apply {
             setColor(withAlpha(theme.backgroundRgb, (effectiveOpacity * 255).roundToInt()))
