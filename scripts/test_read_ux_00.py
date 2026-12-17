@@ -43,6 +43,7 @@ class ReadUx00Tests(unittest.TestCase):
         self.assertEqual(result["status"], "ANNOTATED_UNVERIFIED")
         self.assertEqual(result["lag_source_start_to_first_visible_ms"]["median"], 2500)
         self.assertEqual(result["lag_source_end_to_first_visible_ms"]["median"], 1000)
+        self.assertEqual(result["lag_source_end_to_settled_ms"]["p95"], 1000)
         self.assertEqual(result["caption_visible_duration_ms"]["median"], 2500)
         self.assertAlmostEqual(result["display_chars_per_visible_second"]["median"], 7.2)
         self.assertFalse(result["actual_physical_device_proven"])
@@ -52,6 +53,7 @@ class ReadUx00Tests(unittest.TestCase):
         result = self.summary()
         self.assertEqual(result["counts"]["revised_cues"], 1)
         self.assertEqual(result["time_until_last_rewrite_ms"]["median"], 1000)
+        self.assertEqual(result["lag_source_end_to_settled_ms"]["p95"], 2000)
         self.assertEqual(result["review_flags"]["display_above_12_cps"], 1)
         self.assertEqual(result["review_flags"]["more_than_two_lines"], 1)
 
