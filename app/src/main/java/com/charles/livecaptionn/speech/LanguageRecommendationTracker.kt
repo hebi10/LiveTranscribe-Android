@@ -12,12 +12,21 @@ class LanguageRecommendationTracker(
     private var matchingIntervals = 0
     private val suppressed = mutableSetOf<String>()
     private var shown: String? = null
+    private var captureGeneration = 0L
 
     init {
         require(requiredIntervals >= 2)
     }
 
-    fun observe(detectedCode: String?): String? {
+    @Synchronized
+    fun observe(detectedCode: String?, generation: Long = 0L): String? {
+        if (generation < captureGeneration) return null
+        if (generation != captureGeneration) {
+            captureGeneration = generation
+            lastCode = null
+            matchingIntervals = 0
+            shown = null
+        }
         val code = detectedCode?.lowercase()?.takeIf { it in SUPPORTED }
         if (code == null || code == selectedCode || code in suppressed) {
             lastCode = null
@@ -31,6 +40,7 @@ class LanguageRecommendationTracker(
         return code
     }
 
+    @Synchronized
     fun dismiss(code: String) {
         suppressed.add(code)
         shown = null

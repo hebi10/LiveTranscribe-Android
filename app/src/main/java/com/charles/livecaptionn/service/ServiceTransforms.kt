@@ -170,6 +170,7 @@ internal fun retainCompletedCaptions(runtime: CaptionRuntimeState): CaptionRunti
         it.isFinal && (runtime.captionTask == CaptionTask.TRANSCRIBE || it.finalTranslationCommitted)
     }
     return runtime.copy(
+        suggestedLanguageCode = null,
         transcriptLines = lines,
         originalText = lines.lastOrNull()?.originalText.orEmpty(),
         translatedText = lines.lastOrNull()?.translatedText.orEmpty()

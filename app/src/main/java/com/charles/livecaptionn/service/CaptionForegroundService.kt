@@ -318,7 +318,7 @@ class CaptionForegroundService : Service() {
                         if (!pauseController.accepts(generation)) continue
                         val detected = app.container.languageIdentifier.detect(audio)
                         if (!pauseController.accepts(generation)) continue
-                        val suggestion = languageTracker?.observe(detected)
+                        val suggestion = languageTracker?.observe(detected, generation)
                         if (suggestion != null && captionSessionActive.get()) {
                             app.container.runtimeStore.update {
                                 if (!pauseController.accepts(generation) || it.stopping || it.changingLanguageCode != null) it
@@ -490,7 +490,8 @@ class CaptionForegroundService : Service() {
                 CoroutineScope(serviceScope.coroutineContext + Dispatchers.IO),
                 onFinalDropped = { request ->
                     app.container.runtimeStore.update {
-                        if (it.sessionId == captionSessionId) recordDroppedTranslation(it, request.lineId) else it
+                        if (it.sessionId == captionSessionId && pauseController.accepts(request.captureGeneration))
+                            recordDroppedTranslation(it, request.lineId) else it
                     }
                 },
                 translate = process@{ request ->
@@ -591,7 +592,9 @@ class CaptionForegroundService : Service() {
         if (!shouldTranslateCaption(queuedRequest.isFinal, captionSettings.stableCaptions)) return
         val request = queuedRequest.withDetectedWindowLanguage(windowLanguages[queuedRequest.audioWindowId])
         val translated = try {
-            translateCaptionRequest(request, app.container.translationRepository)
+            pauseController.translateIfCurrent(request.captureGeneration) {
+                translateCaptionRequest(request, app.container.translationRepository)
+            } ?: return
         } catch (_: TranslationTimeoutException) {
             if (!pauseController.accepts(request.captureGeneration)) return
             val message = "번역 시간이 초과되어 일부 문장을 번역하거나 저장하지 못했습니다."

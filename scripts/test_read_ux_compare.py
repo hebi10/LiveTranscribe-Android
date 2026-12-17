@@ -77,6 +77,60 @@ class ReadUxCompareTest(unittest.TestCase):
         self.assertIn("error_rate", flags)
         self.assertIn("new_critical_errors", flags)
 
+    def test_reference_length_is_constant_for_one_clip(self):
+        data = self.quality.read_text(encoding="utf-8")
+        self.quality.write_text(data.replace(",100,", ",1000,", 1), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "reference"):
+            self.results()
+
+    def test_inconsistent_metrics_cannot_be_reported_as_improvements(self):
+        path = self.candidate.parent / "correction_off-1.json"
+        source = path.read_text(encoding="utf-8")
+        for metric, key, value in (
+                ("lag_source_end_to_first_visible_ms", "p95", 1),
+                ("lag_source_end_to_settled_ms", "max", 1),
+                ("lag_source_end_to_settled_ms", "count", True),
+                ("lag_source_start_to_first_visible_ms", "count", 2),
+                ("time_until_last_rewrite_ms", "count", 1),
+                (None, "missing_rate_excluding_ambiguous", .5)):
+            with self.subTest(metric=metric, key=key):
+                report = json.loads(source)
+                (report[metric] if metric else report)[key] = value
+                path.write_text(json.dumps(report), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    self.results()
+
+    def test_faster_first_display_does_not_hide_a_longer_rewrite(self):
+        for n in (1, 2, 3):
+            path = self.candidate.parent / f"correction_on-{n}.json"
+            report = json.loads(path.read_text(encoding="utf-8"))
+            report["counts"].update(revised_cues=1, total_revisions=1)
+            report["time_until_last_rewrite_ms"] = ux.metric([100])
+            report["lag_source_end_to_settled_ms"] = ux.metric([
+                report["lag_source_end_to_first_visible_ms"]["p95"] + 100])
+            path.write_text(json.dumps(report), encoding="utf-8")
+        result = self.results()["conditions"]["correction_on"]
+        self.assertEqual(result["candidate"]["rewrite_p95_ms"], 100)
+        self.assertIn("rewrite_p95_ms", result["flags"])
+        self.assertNotIn("settled_p95_ms", result["flags"])
+
+    def test_equal_missing_rates_can_hide_different_matched_cues(self):
+        for manifest in (self.baseline, self.candidate):
+            for path in manifest.parent.glob("*.json"):
+                report = json.loads(path.read_text(encoding="utf-8"))
+                lag = report["lag_source_end_to_first_visible_ms"]["p95"]
+                cues = [dict(cue_id=f"C00{n}", source_start_ms=100 + n * 500,
+                             source_end_ms=500 + n * 500, outcome="MISSING") for n in (1, 2)]
+                cue = cues[1 if manifest == self.candidate else 0]
+                cue.update(outcome="MATCHED", first_visible_ms=cue["source_end_ms"] + lag,
+                           settled_ms=None, hidden_ms=None, display_chars=10, max_lines=1, revisions=0, duplicates=0)
+                changed = ux.summarize(cues, session_id=path.stem, source_sha=report["source_sha"], layout="popup")
+                path.write_text(json.dumps(changed), encoding="utf-8")
+        result = self.results()["conditions"]["focus_on"]
+        self.assertEqual(result["candidate"]["missing_rate"], .5)
+        self.assertIn("different_matched_cues", result["flags"])
+        self.assertIsNone(result["first_p95_reduction_percent"])
+
     def test_timing_must_refer_to_the_same_utterances(self):
         path = self.candidate.parent / "correction_off-1.json"
         report = json.loads(path.read_text(encoding="utf-8"))

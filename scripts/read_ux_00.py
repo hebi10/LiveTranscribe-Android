@@ -125,11 +125,13 @@ def summarize(rows: list[dict], *, session_id: str, source_sha: str, layout: str
     # Pair only the same source intervals and ambiguous exclusions across versions.
     cues = sorted((r["cue_id"], r["source_start_ms"], r["source_end_ms"],
                    r["outcome"] == "AMBIGUOUS") for r in rows)
+    matched_ids = sorted(r["cue_id"] for r in matched)
     return {
         "schema": "read-ux-00-v1", "session_id": session_id,
         "source_sha": source_sha, "layout": layout,
         "source_clip_ms": CLIP_MS, "capture_tail_ms": CAPTURE_TAIL_MS,
         "source_cues_digest": hashlib.sha256(json.dumps(cues).encode("utf-8")).hexdigest(),
+        "matched_cues_digest": hashlib.sha256(json.dumps(matched_ids).encode("utf-8")).hexdigest(),
         "status": "ANNOTATED_UNVERIFIED" if rows else "NOT_RUN",
         "source": "operator-supplied synchronized video annotation",
         "counts": {"annotated_cues": len(rows), "matched": len(matched), "missing": len(missing),

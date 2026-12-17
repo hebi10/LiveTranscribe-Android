@@ -10,8 +10,9 @@ class CaptionPauseControllerTest {
         val pending = CaptionRuntimeLine(2L, "two", isFinal = true)
         val draft = CaptionRuntimeLine(3L, "three", "셋")
         val state = CaptionRuntimeState(running = true, originalText = "three", translatedText = "셋",
-            transcriptLines = listOf(complete, pending, draft))
+            suggestedLanguageCode = "ja", transcriptLines = listOf(complete, pending, draft))
         val frozen = retainCompletedCaptions(state)
+        assertNull(frozen.suggestedLanguageCode)
         assertEquals(listOf(complete), frozen.transcriptLines)
         assertEquals("하나", frozen.translatedText)
         assertEquals("one", frozen.originalText)

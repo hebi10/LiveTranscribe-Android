@@ -2,7 +2,7 @@
 
 Run read_ux_00.py analyze for each recorded attempt before comparing. The separate
 quality CSV uses one row per matching session ID. Enter the same reference word
-count (English) or character count (Japanese) for each pair, the two edit counts
+count (English) or character count (Japanese) for the entire clip, the two edit counts
 (substitutions + insertions + deletions) and newly introduced critical translation
 errors from blind review. Never include raw captions, audio or recording URLs.
 """
@@ -38,7 +38,24 @@ def quality_rows(path: Path) -> dict:
                 raise ValueError("Missing reference units")
     if set(pairs) != EXPECTED:
         raise ValueError("Missing quality sessions")
+    if len({pair["reference_units"] for pair in pairs.values()}) != 1:
+        raise ValueError("The same clip must have a constant reference length")
     return pairs
+
+
+def latency_p95(report: dict, key: str, count: int, minimum: int = 0) -> int:
+    values = report.get(key)
+    if (not isinstance(values, dict) or type(values.get("count")) is not int
+            or values["count"] != count):
+        raise ValueError(f"Inconsistent observation count for {key}")
+    median, p95, maximum = (values.get(name) for name in ("median", "p95", "max"))
+    if not count and median is None and p95 is None and maximum is None:
+        return 0  # No caption was rewritten in this attempt.
+    if (not count or type(median) not in (int, float) or type(p95) is not int
+            or type(maximum) is not int or not minimum <= median <= p95 <= maximum <= 330_000
+            or (count == 1 and median != maximum) or (count < 20 and p95 != maximum)):
+        raise ValueError(f"Invalid latency distribution for {key}")
+    return p95
 
 
 def read_sessions(manifest: Path) -> dict:
@@ -50,21 +67,28 @@ def read_sessions(manifest: Path) -> dict:
             raise ValueError("Each attempt requires a distinct, complete QA-REAL-01-B session")
         report = json.loads(Path(run["_caption_path"]).read_text(encoding="utf-8"))
         counts = report["counts"]
-        for key in ("matched", "missing", "ambiguous", "total_duplicates"):
+        for key in ("matched", "missing", "ambiguous", "total_duplicates", "revised_cues"):
             if type(counts.get(key)) is not int or counts[key] < 0:
                 raise ValueError("Missing or invalid caption counts")
         if not counts["matched"] or counts["matched"] + counts["missing"] + counts["ambiguous"] != counts["annotated_cues"]:
             raise ValueError("Inconsistent caption counts")
-        for metric, alias in (("first_visible", "first"), ("settled", "settled")):
-            values = report.get(f"lag_source_end_to_{metric}_ms")
-            if (not isinstance(values, dict) or values.get("count") != counts["matched"]
-                    or type(values.get("p95")) is not int or not -300_000 <= values["p95"] <= 330_000):
-                raise ValueError("Use read_ux_00.py to measure first and settled latency from utterance end")
-            run[alias] = values["p95"]
+        matched, revised = counts["matched"], counts["revised_cues"]
+        if (revised > min(matched, counts["total_revisions"]) or
+                bool(revised) != bool(counts["total_revisions"]) or
+                run["missing_rate"] != round(counts["missing"] / (matched + counts["missing"]), 4)):
+            raise ValueError("Inconsistent revisions or missing rate")
+        started = latency_p95(report, "lag_source_start_to_first_visible_ms", matched)
+        run["first"] = latency_p95(report, "lag_source_end_to_first_visible_ms", matched, -300_000)
+        run["settled"] = latency_p95(report, "lag_source_end_to_settled_ms", matched, -300_000)
+        run["rewrite"] = latency_p95(report, "time_until_last_rewrite_ms", revised)
         digest = report.get("source_cues_digest")
-        if run["settled"] < run["first"] or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        matched_digest = report.get("matched_cues_digest")
+        if (run["first"] > started or run["settled"] < run["first"]
+                or (not revised and run["first"] != run["settled"])
+                or any(not isinstance(d, str) or not re.fullmatch("[0-9a-f]{64}", d)
+                       for d in (digest, matched_digest))):
             raise ValueError("Invalid cue alignment or settled latency")
-        sessions[name] = dict(run, counts=counts, cues=digest)
+        sessions[name] = dict(run, counts=counts, cues=digest, matched_cues=matched_digest)
     if set(sessions) != EXPECTED or len({run["source_sha"] for run in sessions.values()}) != 1:
         raise ValueError("A complete 9-session batch at a single commit is required")
     return sessions
@@ -81,6 +105,7 @@ def condition_stats(runs, quality, side):
     return {
         "first_p95_ms": statistics.median(run["first"] for run in runs),
         "settled_p95_ms": statistics.median(run["settled"] for run in runs),
+        "rewrite_p95_ms": statistics.median(run["rewrite"] for run in runs),
         "valid_cues": matched, "reference_units": units,
         "missing_rate": missing / (matched + missing),
         "duplicate_rate": total("total_duplicates") / matched,
@@ -108,19 +133,23 @@ def compare(baseline: Path, candidate: Path, quality: Path, profile: str, langua
         before = condition_stats([old[i] for i in ids], pairs, "baseline")
         after = condition_stats([new[i] for i in ids], pairs, "candidate")
         critical = sum(pairs[i]["new_critical_errors"] for i in ids)
-        flags = [key for key in ("settled_p95_ms", "missing_rate", "duplicate_rate", "error_rate")
+        flags = [key for key in ("settled_p95_ms", "rewrite_p95_ms", "missing_rate", "duplicate_rate", "error_rate")
                  if after[key] > before[key]]
         if critical:
             flags.append("new_critical_errors")
         start = before["first_p95_ms"]
         delta = (start - after["first_p95_ms"]) * 100
-        if start <= 0:
+        comparable = all(old[i]["matched_cues"] == new[i]["matched_cues"] for i in ids)
+        if not comparable:
+            flags.append("different_matched_cues")
+        elif start <= 0:
             flags.append("nonpositive_baseline")
         elif delta < 15 * start:
             flags.append("under_15_percent")
         conditions[condition] = {
             "baseline": before, "candidate": after, "new_critical_errors": critical,
-            "first_p95_reduction_percent": round(delta / start, 2) if start > 0 else None, "flags": flags,
+            "first_p95_reduction_percent": round(delta / start, 2) if comparable and start > 0 else None,
+            "flags": flags,
         }
     return {
         "baseline_sha": first["source_sha"], "candidate_sha": last["source_sha"],

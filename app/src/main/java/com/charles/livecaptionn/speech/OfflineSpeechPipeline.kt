@@ -128,8 +128,8 @@ internal class OfflineSpeechPipeline(
         try {
             val text = session.transcribe(window.pcm, sourceLanguageCode)
             if (text.isNotBlank()) {
-                val committed = sentences.accept(window.id, text, window.isFinal)
                 capture.publishIfCurrent(work.generation) {
+                    val committed = sentences.accept(window.id, text, window.isFinal)
                     if (committed.revisionConflict) onRevisionConflict()
                     if (committed.sentences.isNotEmpty()) onResult(SpeechResult(
                         committed.sentences.joinToString("\n"), isFinal = true,

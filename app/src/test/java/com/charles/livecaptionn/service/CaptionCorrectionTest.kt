@@ -7,6 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CaptionCorrectionTest {
+    @Test fun aRewriteMayRestyleButCannotInventAmountsChangeUnitsOrRemoveProhibitions() {
+        assertTrue(acceptableCaptionCorrection("회의는 열두 시입니다.", "회의는 12시입니다."))
+        assertFalse(acceptableCaptionCorrection("회의가 세 시에 시작됩니다.", "회의는 9시에 시작합니다."))
+        assertFalse(acceptableCaptionCorrection("배송비는 무료입니다.", "배송비는 5000원입니다."))
+        assertFalse(acceptableCaptionCorrection("10분 걸려요.", "10시간 걸립니다."))
+        assertFalse(acceptableCaptionCorrection("입장해도 안됩니다.", "입장해도 됩니다."))
+        assertFalse(acceptableCaptionCorrection("사용하면 안돼요.", "사용하면 돼요."))
+        assertFalse(acceptableCaptionCorrection("버튼을 누르지 마세요.", "버튼을 누르세요."))
+        assertTrue(acceptableCaptionCorrection("안내를 확인해 주세요.", "안내를 확인하세요."))
+    }
+
     @Test fun anOptionalRewriteCannotReplaceAmountsNamesOrReverseAnExplicitNegative() {
         assertFalse(acceptableCaptionCorrection("가격은 1,500원입니다.", "가격은 1,200원이에요."))
         assertFalse(acceptableCaptionCorrection("기온은 -3.5도입니다.", "기온은 3.5도입니다."))
