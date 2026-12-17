@@ -10,6 +10,24 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CaptureAudioBoundaryTest {
+    @Test fun acceptedFrameCannotPublishWhenAPauseRacesWithRecognition() {
+        val signals = CaptureSignalState({}, {})
+        val boundary = CaptureAudioBoundary(signals) {}
+        assertTrue(boundary.prepareRead { true })
+        assertTrue(boundary.acceptRead())
+        val old = boundary.generation
+        var messages = 0
+        signals.publishIfCurrent(old) { messages++ }
+        signals.pause()
+        signals.publishIfCurrent(old) { messages++ }
+        signals.resume()
+        signals.publishIfCurrent(old) { messages++ }
+        assertTrue(boundary.prepareRead { true })
+        assertTrue(boundary.acceptRead())
+        signals.publishIfCurrent(boundary.generation) { messages++ }
+        assertEquals(2, messages)
+    }
+
     @Test fun typedCaptureHintNeverClearsOrReplacesFatalError() {
         var error: String? = null
         var hint: String? = null

@@ -1,0 +1,99 @@
+package com.charles.livecaptionn.speech
+
+import com.charles.livecaptionn.cloud.CloudCaptionEvent
+import com.charles.livecaptionn.cloud.CloudCaptionSession
+import com.charles.livecaptionn.cloud.CloudCaptionTask
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+
+class CloudSpeechPipelineTest {
+    private class Link(val send: (CloudCaptionEvent) -> Unit) : CloudCaptionSession {
+        var aborted = false
+        var frames = 0
+        override fun start() = true
+        override fun offerPcm(bytes: ByteArray, length: Int): Boolean {
+            frames++
+            return true
+        }
+        override suspend fun finish(): Boolean {
+            send(CloudCaptionEvent.Closed)
+            return true
+        }
+        override fun abort() { aborted = true }
+    }
+
+    private val links = mutableListOf<Link>()
+    private val messages = mutableListOf<String>()
+    private val errors = mutableListOf<String>()
+    private var draftsCleared = 0
+    private var lineId = 0L
+    private val pipeline = CloudSpeechPipeline(
+        createSession = { _, _, callback -> Link(callback).also { links += it } },
+        task = CloudCaptionTask.TRANSLATE,
+        language = "auto",
+        nextId = { ++lineId },
+        publish = { _, text, _ -> messages += text },
+        discardDrafts = { draftsCleared++ },
+        onFailure = errors::add
+    )
+
+    @Test fun pauseDiscardsPendingAudioAndRejectsOldCallbacksEvenAfterResume() = runTest {
+        val first = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        val old = links.single()
+        assertFalse(pipeline.offerPcm(ByteArray(2), 2))
+        old.send(CloudCaptionEvent.Ready)
+        assertTrue(first.await())
+        assertTrue(pipeline.offerPcm(ByteArray(2), 2))
+        pipeline.pause()
+        assertTrue(old.aborted)
+        assertEquals(1, draftsCleared)
+        assertFalse(pipeline.offerPcm(ByteArray(2), 2))
+        assertFalse(pipeline.awaitReady())
+        pipeline.resume()
+        val second = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        val fresh = links.last()
+        assertNotSame(old, fresh)
+        fresh.send(CloudCaptionEvent.Ready)
+        assertTrue(second.await())
+        old.send(CloudCaptionEvent.Delta("이전", null))
+        old.send(CloudCaptionEvent.Error("connection"))
+        assertTrue(pipeline.offerPcm(ByteArray(2), 2))
+        assertEquals(listOf(1, 1), links.map { it.frames })
+        assertTrue(messages.isEmpty())
+        assertTrue(errors.isEmpty())
+        pipeline.endInput()
+        pipeline.resume()
+        assertFalse(pipeline.offerPcm(ByteArray(2), 2))
+        assertTrue(pipeline.finish())
+        assertFalse(pipeline.awaitReady())
+    }
+
+    @Test fun aDisconnectAfterStopCannotBeCountedAsSuccessfulFinalization() = runTest {
+        val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        links.single().send(CloudCaptionEvent.Ready)
+        assertTrue(ready.await())
+        pipeline.endInput()
+        links.single().send(CloudCaptionEvent.Error("connection"))
+        assertFalse(pipeline.finish())
+        assertTrue(links.single().aborted)
+        assertTrue(errors.isEmpty())
+        assertTrue(draftsCleared > 0)
+    }
+
+    @Test fun errorsGiveDistinctRecoveryActionsWithoutRawProviderDetailsOrAutoRetry() = runTest {
+        val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        links.single().send(CloudCaptionEvent.Error("quota"))
+        assertFalse(ready.await())
+        assertTrue(errors.single().contains("사용량"))
+        pipeline.resume()
+        assertFalse(pipeline.awaitReady())
+        assertEquals(1, links.size)
+        assertTrue(cloudErrorMessage("upstream").contains("잠시"))
+        assertTrue(cloudErrorMessage("connection").contains("네트워크"))
+        assertTrue(cloudErrorMessage("auth").contains("키"))
+        assertFalse(cloudErrorMessage("unknown-provider-detail").contains("unknown-provider-detail"))
+    }
+}

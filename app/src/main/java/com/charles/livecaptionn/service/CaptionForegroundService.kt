@@ -31,6 +31,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.charles.livecaptionn.LiveCaptionApp
+import com.charles.livecaptionn.BuildConfig
 import com.charles.livecaptionn.MainActivity
 import com.charles.livecaptionn.R
 import com.charles.livecaptionn.cloud.CloudCaptionTask
@@ -48,6 +49,7 @@ import com.charles.livecaptionn.speech.SpeechEngine
 import com.charles.livecaptionn.speech.SpeechResult
 import com.charles.livecaptionn.speech.StreamingSttEngine
 import com.charles.livecaptionn.speech.CloudSpeechPipeline
+import com.charles.livecaptionn.speech.OfflineSpeechTiming
 import com.charles.livecaptionn.translation.TranslationTimeoutException
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CoroutineScope
@@ -84,7 +86,7 @@ class CaptionForegroundService : Service() {
     @Volatile private var failureMessage: String? = null
     private val lineIdCounter = java.util.concurrent.atomic.AtomicLong(0)
     private var translationQueue: CaptionTranslationQueue<CaptionTranslationRequest>? = null
-    private var correctionJob: Job? = null
+    @Volatile private var correctionJob: Job? = null
     private var setupJob: Job? = null
     private var cleanupJob: Job? = null
     private var destroyed = false
@@ -98,7 +100,7 @@ class CaptionForegroundService : Service() {
 
     private var sessionPlacement = CaptionPlacement.POPUP
     private var currentAudioSource = AudioSource.SYSTEM
-    private var languageSamples: Channel<ByteArray>? = null
+    private var languageSamples: Channel<Pair<Long, ByteArray>>? = null
     private var languageDetectionJob: Job? = null
     private var languageTracker: LanguageRecommendationTracker? = null
     private val windowLanguages = CaptionWindowLanguages()
@@ -304,20 +306,22 @@ class CaptionForegroundService : Service() {
             }
 
             if (!online && !autoDetect) {
-                val samples = Channel<ByteArray>(
+                val samples = Channel<Pair<Long, ByteArray>>(
                     capacity = 2,
                     onBufferOverflow = BufferOverflow.DROP_OLDEST
                 )
                 languageSamples = samples
                 languageTracker = LanguageRecommendationTracker(sttLanguageCode)
                 languageDetectionJob = serviceScope.launch(Dispatchers.Default) {
-                    for (audio in samples) {
+                    for ((generation, audio) in samples) {
                         if (!captionSessionActive.get()) break
+                        if (!pauseController.accepts(generation)) continue
                         val detected = app.container.languageIdentifier.detect(audio)
-                        val suggestion = languageTracker?.observe(detected)
+                        if (!pauseController.accepts(generation)) continue
+                        val suggestion = languageTracker?.observe(detected, generation)
                         if (suggestion != null && captionSessionActive.get()) {
                             app.container.runtimeStore.update {
-                                if (it.stopping || it.changingLanguageCode != null) it
+                                if (!pauseController.accepts(generation) || it.stopping || it.changingLanguageCode != null) it
                                 else it.copy(suggestedLanguageCode = suggestion)
                             }
                         }
@@ -389,7 +393,7 @@ class CaptionForegroundService : Service() {
             }
 
             val cloud = if (!online) null else CloudSpeechPipeline(
-                client = cloudClient,
+                createSession = cloudClient::createSession,
                 task = if (task == CaptionTask.TRANSLATE) CloudCaptionTask.TRANSLATE else CloudCaptionTask.TRANSCRIBE,
                 language = if (task == CaptionTask.TRANSLATE) RecognitionLanguages.AUTO else sttLanguageCode,
                 nextId = lineIdCounter::incrementAndGet,
@@ -400,7 +404,7 @@ class CaptionForegroundService : Service() {
                 },
                 discardDrafts = {
                     app.container.runtimeStore.update {
-                        if (it.sessionId == captionSessionId) discardDirectDrafts(it) else it
+                        if (it.sessionId == captionSessionId) retainCompletedCaptions(it) else it
                     }
                 },
                 onFailure = { message ->
@@ -417,6 +421,8 @@ class CaptionForegroundService : Service() {
                 audioSource = currentAudioSource,
                 mediaProjection = mediaProjection,
                 languageCode = sttLanguageCode,
+                offlineTiming = OfflineSpeechTiming.select(BuildConfig.DEBUG && !online,
+                    intent.getStringExtra(EXTRA_DEBUG_OFFLINE_TIMING)),
                 onSkippedAudio = {
                     app.container.runtimeStore.update {
                         if (it.sessionId == captionSessionId) recordSkippedSpeechSegment(it) else it
@@ -430,13 +436,15 @@ class CaptionForegroundService : Service() {
                     if (it.sessionId == captionSessionId) it.copy(captureHint = hint) else it
                 } },
                 onRecognitionProcessing = { busy ->
+                    // A new first pass takes precedence over a speculative polish.
+                    if (busy) correctionJob?.cancel()
                     app.container.runtimeStore.update {
                         if (it.sessionId == captionSessionId) it.copy(recognizing = busy) else it
                     }
                 },
-                onRecognitionLatency = { elapsedMs ->
+                onRecognitionLatency = { elapsedMs, queuedMs ->
                     app.container.runtimeStore.update {
-                        if (it.sessionId == captionSessionId) it.recordRecognitionTiming(elapsedMs) else it
+                        if (it.sessionId == captionSessionId) it.recordRecognitionTiming(elapsedMs, queuedMs) else it
                     }
                 },
                 onLanguageIdentified = { windowId, detected ->
@@ -445,7 +453,10 @@ class CaptionForegroundService : Service() {
                         if (it.sessionId == captionSessionId) updateCaptionWindowLanguage(it, windowId, source) else it
                     }
                 },
-                onUtteranceAudio = if (autoDetect) null else { audio -> languageSamples?.trySend(audio); Unit },
+                onUtteranceAudio = if (autoDetect) null else { audio ->
+                    if (!paused) languageSamples?.trySend(pauseController.generation to audio)
+                    Unit
+                },
                 detectLanguage = if (autoDetect) app.container.languageIdentifier::detect else null,
                 onRevisionConflict = {
                     app.container.runtimeStore.update {
@@ -479,10 +490,13 @@ class CaptionForegroundService : Service() {
                 CoroutineScope(serviceScope.coroutineContext + Dispatchers.IO),
                 onFinalDropped = { request ->
                     app.container.runtimeStore.update {
-                        if (it.sessionId == captionSessionId) recordDroppedTranslation(it, request.lineId) else it
+                        if (it.sessionId == captionSessionId && pauseController.accepts(request.captureGeneration))
+                            recordDroppedTranslation(it, request.lineId) else it
                     }
                 },
-                translate = { request ->
+                translate = process@{ request ->
+                    if (!pauseController.accepts(request.captureGeneration)) return@process
+                    val queuedMs = (System.nanoTime() - request.submittedAtNanos).coerceAtLeast(0L) / 1_000_000
                     app.container.runtimeStore.update {
                         if (it.sessionId == captionSessionId) it.copy(translating = true) else it
                     }
@@ -491,6 +505,7 @@ class CaptionForegroundService : Service() {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
+                        if (!pauseController.accepts(request.captureGeneration)) return@process
                         val message = "번역 기록 처리에 실패했습니다. 저장 공간을 확인해 주세요."
                         failureMessage = failureMessage ?: message
                         app.container.runtimeStore.update {
@@ -499,8 +514,11 @@ class CaptionForegroundService : Service() {
                     } finally {
                         val elapsedMs = ((System.nanoTime() - request.submittedAtNanos).coerceAtLeast(0L) / 1_000_000)
                         app.container.runtimeStore.update {
-                            if (it.sessionId == captionSessionId)
-                                it.recordTranslationTiming(elapsedMs).copy(translating = false) else it
+                            when {
+                                it.sessionId != captionSessionId -> it
+                                !pauseController.accepts(request.captureGeneration) -> it.copy(translating = false)
+                                else -> it.recordTranslationTiming(elapsedMs, queuedMs).copy(translating = false)
+                            }
                         }
                     }
                 }
@@ -552,7 +570,10 @@ class CaptionForegroundService : Service() {
         // Speech always takes priority over a speculative second pass.
         correctionJob?.cancel()
         if (!shouldTranslateCaption(isFinal, stableCaptions)) return
+        val generation = pauseController.generation
+        if (!pauseController.accepts(generation)) return
         val request = snapshot.request(lineId, isFinal, app.container.historyRecordingGate.captureConsent())
+            .copy(captureGeneration = generation)
         val accepted = if (isFinal) translationQueue?.submitFinal(request) == true
             else translationQueue?.submitPartial(request) == true
         if (!accepted && isFinal) {
@@ -566,12 +587,16 @@ class CaptionForegroundService : Service() {
     private suspend fun translateSnapshot(queuedRequest: CaptionTranslationRequest, captionSessionId: Long) {
         if (app.container.runtimeStore.state.value.sessionId != captionSessionId) return
         val captionSettings = app.container.settingsRepository.settingsFlow.first()
+        if (!pauseController.accepts(queuedRequest.captureGeneration)) return
         // A pending preview may have been queued before the user enabled stability.
         if (!shouldTranslateCaption(queuedRequest.isFinal, captionSettings.stableCaptions)) return
         val request = queuedRequest.withDetectedWindowLanguage(windowLanguages[queuedRequest.audioWindowId])
         val translated = try {
-            translateCaptionRequest(request, app.container.translationRepository)
+            pauseController.translateIfCurrent(request.captureGeneration) {
+                translateCaptionRequest(request, app.container.translationRepository)
+            } ?: return
         } catch (_: TranslationTimeoutException) {
+            if (!pauseController.accepts(request.captureGeneration)) return
             val message = "번역 시간이 초과되어 일부 문장을 번역하거나 저장하지 못했습니다."
             if (request.isFinal) failureMessage = failureMessage ?: message
             app.container.runtimeStore.update {
@@ -581,6 +606,7 @@ class CaptionForegroundService : Service() {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            if (!pauseController.accepts(request.captureGeneration)) return
             val message = "일부 문장을 번역하거나 저장하지 못했습니다. 번역 모델을 확인해 주세요."
             if (request.isFinal) failureMessage = failureMessage ?: message
             app.container.runtimeStore.update {
@@ -588,26 +614,30 @@ class CaptionForegroundService : Service() {
             }
             return
         }
-        if (translated.isBlank()) return
+        if (translated.isBlank() || !pauseController.accepts(request.captureGeneration)) return
         val translatedWithGlossary = applyGlossary(translated, app.container.glossary.list())
         app.container.runtimeStore.update {
-            if (it.sessionId != captionSessionId) it else applyTranscriptTranslation(
+            if (it.sessionId != captionSessionId || !pauseController.accepts(request.captureGeneration)) it
+            else applyTranscriptTranslation(
                 runtime = it,
                 lineId = request.lineId,
                 translatedText = translatedWithGlossary,
                 isFinalTranslation = request.isFinal
             )
         }
-        if (request.isFinal && app.container.runtimeStore.state.value.sessionId == captionSessionId) {
+        if (request.isFinal && pauseController.accepts(request.captureGeneration) &&
+            app.container.runtimeStore.state.value.sessionId == captionSessionId) {
             val historyEntry = captionHistoryEntry(
                 request.withDetectedWindowLanguage(windowLanguages[request.audioWindowId]), translatedWithGlossary)
             val saved = app.container.historyRecordingGate.recordIfAllowed(request.historyConsent) {
                 app.container.transcriptHistory.add(historyEntry)
             }
             val currentCorrectionSettings = app.container.settingsRepository.settingsFlow.first()
-            if (shouldRefineCaptionDuringReading(currentCorrectionSettings) && captionSessionActive.get() && !stopping) {
+            if (shouldRefineCaptionDuringReading(currentCorrectionSettings) && captionSessionActive.get() &&
+                !stopping && pauseController.accepts(request.captureGeneration)) {
                 scheduleCaptionCorrection(
                     captionSessionId = captionSessionId,
+                    captureGeneration = request.captureGeneration,
                     lineId = request.lineId,
                     firstTranslation = translatedWithGlossary,
                     historyEntryId = if (saved) historyEntry.id else null,
@@ -621,6 +651,7 @@ class CaptionForegroundService : Service() {
 
     private fun scheduleCaptionCorrection(
         captionSessionId: Long,
+        captureGeneration: Long,
         lineId: Long,
         firstTranslation: String,
         historyEntryId: String?,
@@ -634,8 +665,9 @@ class CaptionForegroundService : Service() {
             delay(650)
             if (!shouldRefineCaptionDuringReading(app.container.settingsRepository.settingsFlow.first())) return@launch
             val before = app.container.runtimeStore.state.value
-            val target = before.transcriptLines.firstOrNull { it.id == lineId }
-            if (!captionSessionActive.get() || before.sessionId != captionSessionId ||
+            val target = before.transcriptLines.lastOrNull()?.takeIf { it.id == lineId }
+            if (!captionSessionActive.get() || !pauseController.accepts(captureGeneration) ||
+                before.sessionId != captionSessionId ||
                 !before.running || before.stopping || before.paused || before.recognizing || before.translating ||
                 translationQueue?.pendingFinalCount != 0 ||
                 target?.translatedText != firstTranslation || !target.finalTranslationCommitted) return@launch
@@ -658,7 +690,8 @@ class CaptionForegroundService : Service() {
             val until = if (highlightEnabled && currentSettings.correctionHighlightEnabled)
                 SystemClock.elapsedRealtime() + ms else 0L
             app.container.runtimeStore.update {
-                if (!captionSessionActive.get()) it else applyCaptionCorrection(
+                if (!captionSessionActive.get() || !pauseController.accepts(captureGeneration)) it
+                else applyCaptionCorrection(
                     runtime = it,
                     sessionId = captionSessionId,
                     lineId = lineId,
@@ -750,8 +783,10 @@ class CaptionForegroundService : Service() {
     private fun togglePause() {
         if (!captionSessionActive.get() || stopping) return
         pauseController.toggle()
+        if (paused) correctionJob?.cancel()
         app.container.runtimeStore.update {
-            it.copy(
+            val current = if (paused) retainCompletedCaptions(it) else it
+            current.copy(
                 paused = paused,
                 captureHint = null,
                 status = when {
@@ -1093,6 +1128,7 @@ class CaptionForegroundService : Service() {
         const val EXTRA_LANGUAGE_CODE = "caption.extra.LANGUAGE_CODE"
         const val EXTRA_AUDIO_SOURCE = "caption.extra.AUDIO_SOURCE"
         const val EXTRA_PROCESSING_ENGINE = "caption.extra.PROCESSING_ENGINE"
+        internal const val EXTRA_DEBUG_OFFLINE_TIMING = "caption.extra.DEBUG_OFFLINE_TIMING"
         const val EXTRA_CAPTION_TASK = "caption.extra.TASK"
         const val EXTRA_OPENAI_CONSENT = "caption.extra.OPENAI_CONSENT"
 

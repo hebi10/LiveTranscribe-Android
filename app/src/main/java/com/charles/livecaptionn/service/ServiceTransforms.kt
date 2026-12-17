@@ -164,9 +164,13 @@ internal fun applyDirectCaption(
     )
 }
 
-internal fun discardDirectDrafts(runtime: CaptionRuntimeState): CaptionRuntimeState {
-    val lines = runtime.transcriptLines.filter { it.isFinal }
+/** Drop drafts and queued source-only rows at a pause, but retain finalized ASR-only text. */
+internal fun retainCompletedCaptions(runtime: CaptionRuntimeState): CaptionRuntimeState {
+    val lines = runtime.transcriptLines.filter {
+        it.isFinal && (runtime.captionTask == CaptionTask.TRANSCRIBE || it.finalTranslationCommitted)
+    }
     return runtime.copy(
+        suggestedLanguageCode = null,
         transcriptLines = lines,
         originalText = lines.lastOrNull()?.originalText.orEmpty(),
         translatedText = lines.lastOrNull()?.translatedText.orEmpty()

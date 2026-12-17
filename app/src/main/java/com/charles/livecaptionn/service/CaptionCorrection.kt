@@ -59,12 +59,30 @@ internal fun correctionChangedRanges(previous: String, revised: String): List<Ca
     return ranges
 }
 
+// A polish is optional. Prefer the first pass when a review-sensitive token changes.
+private val amount = Regex("""[+\-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*(?:%|원|달러|엔|유로|만원|억원|시간|시|분|초|년|개월|월|일|주|명|개|회|도))?""")
+private val hours = listOf("한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열", "열한", "열두")
+private val writtenHour = Regex("""(?<![가-힣])(${hours.joinToString("|")})\s*시""")
+private val latinName = Regex("""[A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z0-9]+)*""")
+private val negative = Regex("""않|없|아니|아닙|아닌|아닐|아님|금지|불가|마세요|마십시오|(?:^|\s)(?:안(?=\s|되|돼|됩|된|될|됐)|못(?=\s|하|해|했))""")
+
+private fun amountsIn(text: String): List<String> {
+    val normalized = writtenHour.replace(text) { (hours.indexOf(it.groupValues[1]) + 1).toString() + "시" }
+    return amount.findAll(normalized)
+        .map { it.value.filterNot { ch -> ch == ',' || ch.isWhitespace() } }.toList()
+}
+
+private fun namesIn(text: String) = latinName.findAll(text).map { it.value.lowercase() }.toList()
+
 internal fun acceptableCaptionCorrection(original: String, revised: String): Boolean {
     val candidate = revised.trim()
     if (original.isBlank() || candidate.isBlank() || candidate == original.trim()) return false
     if (candidate.length > 600 || candidate.contains('\n') || candidate.contains('\r')) return false
     val length = original.trim().length.coerceAtLeast(1)
     if (candidate.length > length * 1.45 + 12 || candidate.length * 2 + 12 < length) return false
+    if (amountsIn(original) != amountsIn(candidate)) return false
+    if (namesIn(original) != namesIn(candidate)) return false
+    if (negative.findAll(original).count() != negative.findAll(candidate).count()) return false
     return !candidate.startsWith("번역:") && !candidate.startsWith("교정:") &&
         !candidate.startsWith("수정된 문장:") && !candidate.startsWith("Here is")
 }
@@ -79,10 +97,10 @@ internal fun applyCaptionCorrection(
     untilElapsedMs: Long,
     highlight: Boolean
 ): CaptionRuntimeState {
-    if (!runtime.running || runtime.stopping || runtime.sessionId != sessionId ||
+    if (!runtime.running || runtime.stopping || runtime.paused || runtime.recognizing || runtime.translating ||
+        runtime.sessionId != sessionId || runtime.transcriptLines.lastOrNull()?.id != lineId ||
         !acceptableCaptionCorrection(firstTranslation, revised)) return runtime
-    val index = runtime.transcriptLines.indexOfFirst { it.id == lineId }
-    if (index < 0) return runtime
+    val index = runtime.transcriptLines.lastIndex
     val line = runtime.transcriptLines[index]
     if (!line.isFinal || !line.finalTranslationCommitted || line.translatedText != firstTranslation) return runtime
     val newText = revised.trim()

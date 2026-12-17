@@ -1,10 +1,39 @@
 package com.charles.livecaptionn
 
 import com.charles.livecaptionn.speech.SpeechPcmSegmenter
+import com.charles.livecaptionn.speech.OfflineSpeechTiming
 import org.junit.Assert.*
 import org.junit.Test
 
 class SpeechPcmSegmenterTest {
+    @Test fun theShortPauseExperimentChangesOnlyTheSilenceThreshold() {
+        val normal = SpeechPcmSegmenter()
+        val alternate = SpeechPcmSegmenter(OfflineSpeechTiming.SHORT_PAUSE)
+        for (segmenter in listOf(normal, alternate)) {
+            assertTrue(segmenter.feed(pcm(16000, 1000)).isEmpty())
+            assertTrue(segmenter.feed(pcm(11200, 0)).isEmpty())
+        }
+        assertTrue(normal.feed(pcm(1600, 0)).isEmpty())
+        assertEquals(57_600, alternate.feed(pcm(1600, 0)).single().size)
+        assertEquals(64_000, normal.feed(pcm(3200, 0)).single().size)
+        assertEquals(2_000, OfflineSpeechTiming.SHORT_PAUSE.previewMillis(0))
+    }
+
+    @Test fun experimentsAreExplicitlyDebugOnlyAndCannotBeCombined() {
+        val baseline = OfflineSpeechTiming.BASELINE
+        assertEquals(baseline, OfflineSpeechTiming.select(false, "SHORT_PAUSE"))
+        assertEquals(baseline, OfflineSpeechTiming.select(true, null))
+        assertEquals(baseline, OfflineSpeechTiming.select(true, "SHORT_PAUSE,FEWER_PREVIEWS"))
+        assertEquals(OfflineSpeechTiming.SHORT_PAUSE, OfflineSpeechTiming.select(true, "SHORT_PAUSE"))
+        val fewer = OfflineSpeechTiming.select(true, "FEWER_PREVIEWS")
+        assertEquals(1_000, fewer.silenceMillis)
+        assertEquals(4_000, fewer.previewMillis(0))
+        assertEquals(8_000, fewer.previewMillis(4_001))
+        assertEquals(2_000, baseline.previewMillis(1_500))
+        assertEquals(4_000, baseline.previewMillis(1_501))
+        assertEquals(8_000, baseline.previewMillis(4_001))
+    }
+
     @Test fun incrementalSnapshotsKeepTheirWindowAndNeverConsumeFinalAudio() {
         val segmenter = SpeechPcmSegmenter()
         segmenter.feed(pcm(32000, 1000))

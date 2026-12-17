@@ -6,6 +6,18 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LanguageRecommendationTrackerTest {
+    @Test fun resumedCaptureNeedsTwoFreshIntervalsAndRemembersDismissals() {
+        val tracker = LanguageRecommendationTracker("en")
+        assertNull(tracker.observe("ja", 0L))
+        assertNull(tracker.observe("ja", 1L))
+        assertEquals("ja", tracker.observe("ja", 1L))
+        assertNull(tracker.observe("ja", 2L))
+        assertEquals("ja", tracker.observe("ja", 2L))
+        tracker.dismiss("ja")
+        assertNull(tracker.observe("ja", 3L))
+        assertNull(tracker.observe("ja", 3L))
+    }
+
     @Test fun twoConsecutiveJapaneseIntervalsSuggestJapanese() {
         val tracker = LanguageRecommendationTracker("en")
         assertNull(tracker.observe("ja"))

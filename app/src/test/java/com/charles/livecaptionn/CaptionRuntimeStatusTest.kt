@@ -8,6 +8,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptionRuntimeStatusTest {
+    @Test fun queueTimeAndWorkAreSeparatedOnlyInCompletedSessionDetails() {
+        val running = CaptionRuntimeState(running = true)
+            .recordRecognitionTiming(1_500, 200)
+            .recordTranslationTiming(2_300, 800)
+        assertEquals(200L, running.recognitionLatency.lastQueueMs)
+        assertEquals(1_500L, running.translationLatency.lastWorkMs)
+        assertFalse(running.information!!.contains("대기 200ms"))
+        val ended = completedCaptionSession(null, null, true,
+            recognitionLatency = running.recognitionLatency, translationLatency = running.translationLatency)
+        assertTrue(ended.information!!.contains("인식 대기 200ms · 처리 1300ms"))
+        assertTrue(ended.information!!.contains("번역 대기 800ms · 처리 1500ms"))
+        assertEquals(0L, CaptionLatencyWindow().record(1, 5).lastWorkMs)
+    }
+
     private val listening = CaptionRuntimeState(running = true, status = RecognitionStatus.LISTENING)
 
     @Test fun stoppingRetainsSessionAndCaptionUntilCleanupCompletes() {

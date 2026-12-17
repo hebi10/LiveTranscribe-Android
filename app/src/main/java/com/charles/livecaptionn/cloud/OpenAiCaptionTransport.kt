@@ -9,6 +9,13 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 
+internal fun captionHandshakeError(httpCode: Int?): String = when (httpCode ?: 0) {
+    401, 403 -> "auth"
+    402, 429 -> "quota"
+    in 500..599 -> "upstream"
+    else -> "connection"
+}
+
 /** Dedicated one-attempt WebSocket transport; no runtime URL override or logging. */
 internal class OpenAiCaptionTransport {
     private val http by lazy {
@@ -41,11 +48,7 @@ internal class OpenAiCaptionTransport {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val code = when (response?.code) {
-                    401, 403 -> "auth"
-                    402, 429 -> "quota"
-                    else -> "connection"
-                }
+                val code = captionHandshakeError(response?.code)
                 response?.body?.close()
                 listener.onDisconnected(code)
             }

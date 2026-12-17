@@ -28,7 +28,14 @@ internal class CaptureSignalState(
     }
 
     fun hint(message: String?) = synchronized(lock) {
-        if (fatalError == null) onHint(message)
+        if (fatalError == null && (!paused || message == null)) onHint(message)
+    }
+
+    fun accepts(generation: Long): Boolean = !paused && generation == pauseGeneration
+
+    /** Only short publication callbacks share the pause lock. Native inference never does. */
+    fun publishIfCurrent(generation: Long, publish: () -> Unit) = synchronized(lock) {
+        if (accepts(generation)) publish()
     }
 
     fun ready(listening: Boolean = true) = synchronized(lock) {
@@ -108,6 +115,7 @@ internal class CaptureAudioBoundary(
     private val onPauseBoundary: () -> Unit
 ) {
     private var observedPauseGeneration = signals.pauseGeneration
+    val generation: Long get() = observedPauseGeneration
     private val resumeBoundary = ResumeAudioBoundary(initialResumeGeneration)
 
     fun prepareRead(discardUntilEmpty: () -> Boolean): Boolean {

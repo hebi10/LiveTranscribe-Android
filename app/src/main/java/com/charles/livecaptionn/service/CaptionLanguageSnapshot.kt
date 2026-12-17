@@ -56,7 +56,8 @@ internal data class CaptionTranslationRequest(
     val autoDetect: Boolean,
     val historyConsent: HistoryRecordingGate.Consent?,
     val audioWindowId: Long? = null,
-    val submittedAtNanos: Long = System.nanoTime()
+    val submittedAtNanos: Long = System.nanoTime(),
+    val captureGeneration: Long = 0L
 )
 
 /** Resolve language immediately before work without changing the queued consent or automatic mode. */

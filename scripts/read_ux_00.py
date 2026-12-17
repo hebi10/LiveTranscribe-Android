@@ -7,6 +7,7 @@ The report is not evidence that any Android device was tested.
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import re
@@ -121,10 +122,16 @@ def summarize(rows: list[dict], *, session_id: str, source_sha: str, layout: str
            for r in matched if r["hidden_ms"] is not None]
     settle = [(r["settled_ms"] - r["first_visible_ms"]) for r in matched if r["revisions"] > 0]
     observed = len(matched) + len(missing)
+    # Pair only the same source intervals and ambiguous exclusions across versions.
+    cues = sorted((r["cue_id"], r["source_start_ms"], r["source_end_ms"],
+                   r["outcome"] == "AMBIGUOUS") for r in rows)
+    matched_ids = sorted(r["cue_id"] for r in matched)
     return {
         "schema": "read-ux-00-v1", "session_id": session_id,
         "source_sha": source_sha, "layout": layout,
         "source_clip_ms": CLIP_MS, "capture_tail_ms": CAPTURE_TAIL_MS,
+        "source_cues_digest": hashlib.sha256(json.dumps(cues).encode("utf-8")).hexdigest(),
+        "matched_cues_digest": hashlib.sha256(json.dumps(matched_ids).encode("utf-8")).hexdigest(),
         "status": "ANNOTATED_UNVERIFIED" if rows else "NOT_RUN",
         "source": "operator-supplied synchronized video annotation",
         "counts": {"annotated_cues": len(rows), "matched": len(matched), "missing": len(missing),
@@ -135,6 +142,10 @@ def summarize(rows: list[dict], *, session_id: str, source_sha: str, layout: str
         "missing_rate_excluding_ambiguous": round(len(missing) / observed, 4) if observed else None,
         "lag_source_start_to_first_visible_ms": metric([r["first_visible_ms"] - r["source_start_ms"] for r in matched]),
         "lag_source_end_to_first_visible_ms": metric([r["first_visible_ms"] - r["source_end_ms"] for r in matched]),
+        "lag_source_end_to_settled_ms": metric([
+            (r["settled_ms"] if r["revisions"] else r["first_visible_ms"]) - r["source_end_ms"]
+            for r in matched
+        ]),
         "caption_visible_duration_ms": metric(hold),
         "display_chars_per_visible_second": metric(cps),
         "time_until_last_rewrite_ms": metric(settle),

@@ -1,5 +1,6 @@
 package com.charles.livecaptionn
 
+import com.charles.livecaptionn.service.CaptionPauseController
 import com.charles.livecaptionn.service.CaptionTranslationQueue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -16,6 +17,42 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CaptionTranslationQueueTest {
+    @Test fun pauseReleasesTheWorkerWithoutLosingTheFirstResumedCaption() = runTest {
+        val pause = CaptionPauseController()
+        val translated = mutableListOf<String>()
+        var cancelled = false
+        val queue = CaptionTranslationQueue<Pair<Long, String>>(this) { (generation, text) ->
+            pause.translateIfCurrent(generation) {
+                if (text == "old") {
+                    try { delay(15_000) } finally { cancelled = true }
+                }
+                text
+            }?.let { translated += it }
+        }
+        queue.submitFinal(pause.generation to "old")
+        runCurrent()
+        queue.submitFinal(pause.generation to "stale")
+        pause.toggle()
+        pause.toggle()
+        for (value in listOf("one", "two", "three")) {
+            queue.submitFinal(pause.generation to value)
+            runCurrent()
+        }
+        assertTrue(cancelled)
+        assertEquals(0L, testScheduler.currentTime)
+        assertEquals(listOf("one", "two", "three"), translated)
+        assertTrue(queue.finish())
+    }
+
+    @Test fun normalTranslationFailureStillReachesTheCaller() = runTest {
+        val pause = CaptionPauseController()
+        val failure = runCatching {
+            pause.translateIfCurrent(pause.generation) { error("model") }
+        }.exceptionOrNull()
+        assertEquals("model", failure?.message)
+        assertEquals("next", pause.translateIfCurrent(pause.generation) { "next" })
+    }
+
     @Test fun defaultDrainAllowsActiveAndTwoRetainedNativeDeadlines() = runTest {
         val translated = mutableListOf<String>()
         val queue = CaptionTranslationQueue<String>(this) {
