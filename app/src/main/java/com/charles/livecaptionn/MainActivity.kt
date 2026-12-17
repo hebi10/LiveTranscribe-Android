@@ -239,6 +239,7 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f)
                                 )
                             } else {
+                                captionStateHolder.SaveableStateProvider("home") {
                                 MainScreen(
                                     viewModel = vm,
                                     onRequestAudioPermission = { requestMicrophonePermission() },
@@ -249,6 +250,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onStart = { startCaptioning() },
                                     onStop = { stopCaptionService() },
+                                    onPauseResume = { sendCaptionAction(CaptionForegroundService.ACTION_PAUSE_RESUME) },
                                     onHistory = { showHistory = true },
                                     onOpenCaptions = { openCaptions(reviewOnly = false) },
                                     onReviewCaptions = { openCaptions(reviewOnly = true) },
@@ -279,6 +281,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
+                                }
                             }
                         }
                         if (showAppPicker) SplitAppPicker(

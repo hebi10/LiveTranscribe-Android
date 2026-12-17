@@ -80,21 +80,26 @@ class UiGap07FinalCaptureTest {
         compose.onNodeWithText("음성 캡처 권한 허용").assertIsDisplayed()
 
         // App theme defaults to DARK; toggling Android night mode alone is not a UI theme test.
-        compose.onNodeWithText("세부 설정 열기").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("설정").performClick()
+        compose.onNodeWithText("자막과 화면 테마").performScrollTo().performClick()
         val appThemeLabel = if (expected.dark) "다크" else "라이트"
         compose.onNodeWithText(appThemeLabel).performScrollTo().performClick()
         compose.waitUntil(timeoutMillis = 15_000) {
             runCatching { compose.onNodeWithText(appThemeLabel).assertIsSelected() }.isSuccess
         }
         compose.onNodeWithText(appThemeLabel).assertIsSelected()
-        compose.onNodeWithText("설정 접기").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
         take("home")
 
-        compose.onNodeWithText("세부 설정 열기").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("설정").performClick()
         compose.onNodeWithText("개인정보처리방침 (외부 브라우저)")
             .performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText(appThemeLabel).performScrollTo().assertIsSelected()
         take("settings")
+        compose.onNodeWithText("자막과 화면 테마").performScrollTo().performClick()
+        compose.onNodeWithText(appThemeLabel).performScrollTo().assertIsSelected()
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
 
         compose.onNodeWithContentDescription("번역 기록").performClick()
         compose.onNodeWithText("아직 저장된 번역 기록이 없습니다.", substring = true).assertIsDisplayed()
@@ -103,6 +108,7 @@ class UiGap07FinalCaptureTest {
         compose.activityRule.scenario.onActivity {
             it.onBackPressedDispatcher.onBackPressed()
         }
+        compose.onNodeWithContentDescription("설정").performClick()
         compose.onNodeWithText("사용자 용어집 · 자막 프리셋").performScrollTo().performClick()
         compose.onNodeWithText("용어집·자막 프리셋").assertIsDisplayed()
         compose.onNodeWithText("용어 추가").performScrollTo().assertIsDisplayed()
@@ -111,11 +117,12 @@ class UiGap07FinalCaptureTest {
         compose.activityRule.scenario.onActivity {
             it.onBackPressedDispatcher.onBackPressed()
         }
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
         compose.onNodeWithText("분할 화면").performScrollTo().performClick()
         compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodesWithText("자막 화면 미리 보기").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("분할 자막 화면 열기").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("자막 화면 미리 보기").performScrollTo().performClick()
+        compose.onNodeWithText("분할 자막 화면 열기").performScrollTo().performClick()
         compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
         take("caption-preview")
 

@@ -11,7 +11,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -24,8 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -61,27 +58,21 @@ internal fun CaptionProcessingSettings(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("자막 작업", style = MaterialTheme.typography.titleMedium)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (task in listOf(CaptionTask.TRANSCRIBE, CaptionTask.TRANSLATE)) {
-                CaptionOption(task.optionLabel, ui.settings.task == task, canChange) { onTask(task) }
-            }
-        }
+        HomeChoices(
+            CaptionTask.entries.map { it to it.optionLabel }, ui.settings.task, canChange, onTask
+        )
         Text("처리 엔진", style = MaterialTheme.typography.titleMedium)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (engine in CaptionProcessingEngine.entries) {
-                CaptionOption(engine.optionLabel, ui.settings.processingEngine == engine, canChange) {
-                    onEngine(engine)
-                }
-            }
-        }
+        HomeChoices(
+            CaptionProcessingEngine.entries.map { it to it.optionLabel },
+            ui.settings.processingEngine, canChange, onEngine
+        )
         if (ui.usesOpenAi) Text(
             "동의한 음성을 OpenAI에 직접 보내 자막을 생성합니다. 등록한 키의 프로젝트에 API 사용료가 청구됩니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        if (ui.hasOpenAiApiKey) {
+        if (ui.hasOpenAiApiKey && (ui.usesOpenAi ||
+            (ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI && ui.runtime.running))) {
             Text("키 등록됨", style = MaterialTheme.typography.bodyMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -98,15 +89,6 @@ internal fun CaptionProcessingSettings(
             ui.openAiKeyError?.let { AppStatusMessage(message = it, isError = true) }
         }
     }
-}
-
-@Composable
-private fun CaptionOption(label: String, isSelected: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val modifier = Modifier.heightIn(min = 48.dp).semantics { selected = isSelected }
-    if (isSelected) FilledTonalButton(onClick = onClick, enabled = enabled,
-        shape = RectangleShape, modifier = modifier) { Text(label) }
-    else OutlinedButton(onClick = onClick, enabled = enabled,
-        shape = RectangleShape, modifier = modifier) { Text(label) }
 }
 
 @Composable

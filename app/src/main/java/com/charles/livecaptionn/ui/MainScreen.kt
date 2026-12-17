@@ -4,19 +4,19 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.selection.toggleable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -26,20 +26,14 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material.icons.outlined.VerticalSplit
-import androidx.compose.material.icons.outlined.PictureInPictureAlt
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
@@ -55,9 +49,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import com.charles.livecaptionn.settings.CorrectionHighlightPalette
 import com.charles.livecaptionn.update.LocalPlayUpdates
 import com.charles.livecaptionn.update.PlayUpdateNotice
 import com.charles.livecaptionn.BuildConfig
@@ -68,9 +59,7 @@ import com.charles.livecaptionn.monetization.AdPlacementPolicy
 import com.charles.livecaptionn.monetization.HomeAdBanner
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -81,17 +70,19 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.charles.livecaptionn.settings.AudioSource
-import com.charles.livecaptionn.settings.AppThemeMode
 import com.charles.livecaptionn.settings.CaptionPlacement
-import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
-import com.charles.livecaptionn.settings.BubbleCaptionOptions
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.translation.ModelSetupStage
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private enum class HomePage(val title: String) {
+    HOME("실시간 영상 번역"), SETTINGS("설정"), APPEARANCE("자막과 화면 테마"),
+    PREVIEW("자막 미리 보기"), ENGINE("모델과 API 키"), SUBSCRIPTION("광고 제거 구독")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
     viewModel: MainViewModel,
@@ -117,6 +108,7 @@ fun MainScreen(
     onRestoreSubscription: () -> Unit = {},
     modifier: Modifier = Modifier,
     allowUpdate: () -> Boolean = { false },
+    onPauseResume: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val ui by viewModel.state.collectAsStateWithLifecycle()
@@ -144,15 +136,25 @@ fun MainScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    var page by rememberSaveable { mutableStateOf(HomePage.HOME) }
+    val homeScroll = rememberScrollState()
+    val settingsScroll = rememberScrollState()
+    val home = page == HomePage.HOME
+    val back: () -> Unit = {
+        page = when (page) {
+            HomePage.ENGINE, HomePage.APPEARANCE, HomePage.SUBSCRIPTION -> HomePage.SETTINGS
+            else -> HomePage.HOME
+        }
+    }
+    BackHandler(enabled = !home, onBack = back)
     val action = ui.homeAction(startPending, setup)
-    var showAdvancedSettings by rememberSaveable { mutableStateOf(false) }
     var showOpenAiKeyEntry by remember { mutableStateOf(false) }
     var showOpenAiKeyRemoval by remember { mutableStateOf(false) }
     val previewUpdate = LocalPlayUpdates.current?.isPreview == true
     fun canShowUpdate(current: MainUiState): Boolean =
         !startPending && allowUpdate() && (current.canStart || previewUpdate) &&
             !current.runtime.running && !current.runtime.stopping && !current.openAiKeyBusy &&
-            current.activeModelDownload == null && !showAdvancedSettings &&
+            current.activeModelDownload == null && page == HomePage.HOME &&
             !showOpenAiKeyEntry && !showOpenAiKeyRemoval
     val canPresentUpdate = canShowUpdate(ui)
     val canInterruptUpdate = { canShowUpdate(viewModel.state.value) }
@@ -208,7 +210,7 @@ fun MainScreen(
             CenterAlignedTopAppBar(
                 title = {
                     Text(
-                        "실시간 영상 번역",
+                        page.title,
                         style = titleStyle,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
@@ -217,24 +219,35 @@ fun MainScreen(
                     )
                 },
                 navigationIcon = {
-                    Icon(Icons.Outlined.Subtitles, contentDescription = null,
-                        modifier = Modifier.padding(horizontal = 16.dp))
+                    if (home) {
+                        Icon(Icons.Outlined.Subtitles, null, Modifier.padding(horizontal = 12.dp))
+                    } else {
+                        IconButton(onClick = back) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "뒤로 가기")
+                        }
+                    }
                 },
                 actions = {
-                    IconButton(onClick = onHistory) {
-                        Icon(Icons.Outlined.History, contentDescription = "번역 기록")
+                    if (home) {
+                        IconButton(onClick = onHistory) {
+                            Icon(Icons.Outlined.History, "번역 기록")
+                        }
+                        IconButton(onClick = { page = HomePage.SETTINGS }, enabled = !startPending) {
+                            Icon(Icons.Outlined.Settings, "설정")
+                        }
                     }
                 },
                 expandedHeight = titleBarHeight
             )
         },
         bottomBar = {
-            Column(Modifier.fillMaxWidth()) {
+            if (home) Column(Modifier.fillMaxWidth()) {
                 PlayUpdateNotice(canPresentUpdate, canInterruptUpdate, installNotice = true)
                 if (AdPlacementPolicy.canShowHomeBanner(
                     BuildConfig.GMA_ADS_ENABLED, consent.adsAllowed, subscription.status,
-                    sessionBusy || ui.translationModel.stage == ModelSetupStage.CHECKING ||
-                        ui.translationModel.stage == ModelSetupStage.DOWNLOADING,
+                    sessionBusy || ui.activeModelDownload != null ||
+                        ui.translationModel.stage == ModelSetupStage.CHECKING ||
+                        ui.recognitionModel.stage == ModelSetupStage.CHECKING,
                     mainScreen = true
                 )) {
                     HomeAdBanner(visible = true)
@@ -255,22 +268,16 @@ fun MainScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (ui.hasLastCaptions && !startPending) {
-                            TextButton(onClick = onReviewCaptions,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                                Text("마지막 자막 보기")
-                            }
-                        }
                         if (action.kind == HomeActionKind.STOP || action.kind == HomeActionKind.PAUSE_DOWNLOAD) {
                             OutlinedButton(
-                                shape = RectangleShape,
+                                shape = RoundedCornerShape(8.dp),
                                 onClick = primaryAction,
                                 enabled = action.enabled,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             ) { Text(action.label) }
                         } else {
                             Button(
-                                shape = RectangleShape,
+                                shape = RoundedCornerShape(8.dp),
                                 onClick = primaryAction,
                                 enabled = action.enabled,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -281,9 +288,142 @@ fun MainScreen(
             }
         }
     ) { padding ->
+        if (page == HomePage.PREVIEW) {
+            Surface(Modifier.fillMaxSize().padding(padding)) { CaptionPreview(ui.settings, back) }
+            return@Scaffold
+        }
+        if (!home) {
+            val scroll = if (page == HomePage.SETTINGS) settingsScroll else rememberScrollState()
+            Column(
+                Modifier.fillMaxSize().padding(padding).verticalScroll(scroll).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                when (page) {
+                    HomePage.APPEARANCE -> CaptionAppearance(ui, viewModel)
+                    HomePage.SUBSCRIPTION -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("광고 제거 구독", style = MaterialTheme.typography.titleMedium)
+                            if (subscription.status == AdFreeStatus.ACTIVE) {
+                                Text("광고 제거 구독이 활성화되어 있습니다.",
+                                    style = MaterialTheme.typography.bodyMedium)
+                            } else {
+                                Text("홈 화면의 광고를 제거합니다. 실제 가격과 갱신 조건은 Google Play에서 확인해 주세요.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = onMonthlySubscription,
+                                        enabled = !sessionBusy && subscription.purchaseReady &&
+                                            subscription.monthly != null && subscription.status == AdFreeStatus.INACTIVE,
+                                        shape = RectangleShape, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                    ) {
+                                        Text("월간 " + (subscription.monthly?.price ?: "준비 중"))
+                                    }
+                                    OutlinedButton(
+                                        onClick = onYearlySubscription,
+                                        enabled = !sessionBusy && subscription.purchaseReady &&
+                                            subscription.yearly != null && subscription.status == AdFreeStatus.INACTIVE,
+                                        shape = RectangleShape, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                    ) {
+                                        Text("연간 " + (subscription.yearly?.price ?: "준비 중"))
+                                    }
+                                }
+                                if (subscription.planMessage.isNotBlank()) {
+                                    Text(subscription.planMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Text(subscription.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OutlinedButton(onClick = onRestoreSubscription, enabled = !sessionBusy,
+                                shape = RectangleShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                Text("구매 내역 다시 확인")
+                            }
+                            Text("구매에 사용한 Google Play 계정에서 확인해 주세요. 구독 관리·취소는 Google Play에서 할 수 있습니다.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (consent.privacyOptionsRequired) {
+                                TextButton(onClick = onPrivacyOptions) { Text("광고 개인정보 선택 변경") }
+                            }
+                        }
+                    }
+                    HomePage.ENGINE -> {
+                        Text("오프라인 모델", style = MaterialTheme.typography.titleMedium)
+                        for ((task, model) in listOf(CaptionTask.TRANSCRIBE to ui.recognitionModel,
+                            CaptionTask.TRANSLATE to ui.translationModel)) {
+                            val state = MainSetupState(modelTask = task, modelStage = model.stage,
+                                downloadedBytes = model.downloadedBytes, totalBytes = model.totalBytes)
+                            Text("${task.optionLabel} · ${state.modelStatusLabel()}")
+                            state.modelRemainingLabel()?.let { Text(it) }
+                        }
+                        Text("홈에서 작업을 고르면 필요한 파일만 내려받습니다.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        HorizontalDivider()
+                        Text("OpenAI API 키", style = MaterialTheme.typography.titleMedium)
+                        Text(if (ui.hasOpenAiApiKey) "키 등록됨 · 연결은 시작할 때 확인합니다."
+                            else "키가 없습니다. 등록하면 내 API 프로젝트에 사용 요금이 청구될 수 있습니다.")
+                        OutlinedButton(onClick = { showOpenAiKeyEntry = true },
+                            enabled = !sessionBusy && !ui.openAiKeyBusy,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text(if (ui.hasOpenAiApiKey) "API 키 변경" else "API 키 등록")
+                        }
+                        if (ui.hasOpenAiApiKey) TextButton(
+                            onClick = { showOpenAiKeyRemoval = true }, enabled = canRemoveOpenAiKey
+                        ) { Text("API 키 삭제") }
+                        ui.openAiKeyError?.let { AppStatusMessage(message = it, isError = true) }
+                    }
+                    HomePage.SETTINGS -> {
+                        Text("자막 설정", style = MaterialTheme.typography.titleMedium)
+                        SettingsEntry("자막과 화면 테마", "${ui.settings.textSizeSp.toInt()}sp · $placementLabel") {
+                            page = HomePage.APPEARANCE
+                        }
+                        SettingsEntry("사용자 용어집 · 자막 프리셋", "번역 용어와 자주 쓰는 설정", onOpenCaptionTools)
+                        SettingsEntry("모델과 API 키", if (ui.usesOpenAi) "OpenAI" else "오프라인") {
+                            page = HomePage.ENGINE
+                        }
+                        HorizontalDivider()
+                        Text("기록 및 개인정보", style = MaterialTheme.typography.titleMedium)
+                        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SettingToggle("오프라인 번역 기록 저장", ui.settings.saveHistory,
+                                        viewModel::updateSaveHistory)
+                                    Text("기록 저장 기본값은 꺼짐입니다. 저장을 꺼도 기존 기록은 남으며 기록 화면에서 삭제할 수 있습니다.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    OutlinedButton(
+                                        onClick = onHistory,
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                        shape = RectangleShape
+                                    ) { Text("저장된 번역 기록 관리") }
+                            }
+                        }
+                        Text("오프라인 엔진은 기기에서 처리합니다. OpenAI 엔진은 동의한 세션의 음성을 OpenAI에 직접 전송합니다. 앱은 온라인 자막을 기록에 저장하지 않습니다. 음성·자막은 광고·결제 요청에 포함하지 않습니다.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = {
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW,
+                                    Uri.parse("https://hebi10.github.io/LiveTranscribe-Android/privacy-policy.html")))
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(context, "웹 브라우저를 찾을 수 없습니다.", Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text("개인정보처리방침 (외부 브라우저)") }
+                        HorizontalDivider()
+                        SettingsEntry("광고 제거 구독", "구독 상태와 구매 내역 확인") {
+                            page = HomePage.SUBSCRIPTION
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            return@Scaffold
+        }
         Column(
             modifier = Modifier.fillMaxSize().padding(padding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(homeScroll)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -305,7 +445,7 @@ fun MainScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RectangleShape
+                shape = RoundedCornerShape(12.dp)
             ) {
                 Column(
                     Modifier.fillMaxWidth().padding(12.dp),
@@ -321,11 +461,20 @@ fun MainScreen(
                         Text(selectionLabel, fontWeight = FontWeight.Medium)
                         Text(statusLabel, style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (ui.runtime.running && !ui.runtime.stopping) {
+                            OutlinedButton(onClick = onPauseResume, modifier = Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp)) {
+                                Text(if (ui.runtime.paused) "다시 시작" else "일시정지")
+                            }
+                        }
                     } else {
-                        Text("선택한 자막 설정", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(selectionLabel, style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium)
+                        OutlinedButton(
+                            onClick = { page = HomePage.PREVIEW },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(8.dp)
+                        ) { Text("자막 화면 미리 보기") }
                     }
                     ui.runtime.lastError?.takeIf { it.isNotBlank() }?.let {
                         AppStatusMessage(message = it, isError = true)
@@ -377,125 +526,43 @@ fun MainScreen(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("화면 배치", style = MaterialTheme.typography.titleMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for ((placement, label) in listOf(
-                        CaptionPlacement.SPLIT_SCREEN to "분할 화면",
-                        CaptionPlacement.POPUP to "팝업",
-                        CaptionPlacement.BUBBLE to "버블 자막"
-                    )) {
-                        val selected = ui.settings.captionPlacement == placement
-                        val icon = when (placement) {
-                            CaptionPlacement.SPLIT_SCREEN -> Icons.Outlined.VerticalSplit
-                            CaptionPlacement.POPUP -> Icons.Outlined.PictureInPictureAlt
-                            CaptionPlacement.BUBBLE -> Icons.Outlined.ChatBubbleOutline
-                        }
-                        val content: @Composable () -> Unit = {
-                            Icon(icon, contentDescription = null)
-                            Text(label, modifier = Modifier.padding(start = 8.dp))
-                        }
-                        if (selected) FilledTonalButton(
-                            shape = RectangleShape,
-                            onClick = { viewModel.updateCaptionPlacement(placement) },
-                            enabled = !sessionBusy,
-                            modifier = Modifier.widthIn(min = 132.dp).heightIn(min = 48.dp)
-                                .semantics { this.selected = true }
-                        ) { content() }
-                        else OutlinedButton(
-                            shape = RectangleShape,
-                            onClick = { viewModel.updateCaptionPlacement(placement) },
-                            enabled = !sessionBusy,
-                            modifier = Modifier.widthIn(min = 132.dp).heightIn(min = 48.dp)
-                                .semantics { this.selected = false }
-                        ) { content() }
-                    }
-                }
+                HomeChoices(placements, ui.settings.captionPlacement, !sessionBusy, viewModel::updateCaptionPlacement)
                 Text(when (ui.settings.captionPlacement) {
-                    CaptionPlacement.SPLIT_SCREEN -> "영상 옆에 자막을 표시합니다. 화면 비율은 Android 구분선으로 조절합니다."
-                    CaptionPlacement.POPUP -> "영상 위에 자막창을 표시하며 위치·크기를 조절할 수 있습니다."
-                    CaptionPlacement.BUBBLE -> "화면 옆 원형 버튼에서 번역 자막이 펼쳐집니다. 버튼을 누르면 설정할 수 있습니다."
-                },
-                    style = MaterialTheme.typography.bodySmall,
+                    CaptionPlacement.SPLIT_SCREEN -> "영상과 자막 사이의 경계선을 끌어 크기를 조절하세요."
+                    CaptionPlacement.POPUP -> "영상 위에서 자막창을 옮기거나 크기를 조절할 수 있습니다."
+                    CaptionPlacement.BUBBLE -> "버블을 옮기거나 눌러 자막 표시 방법을 바꿀 수 있습니다."
+                }, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (sessionBusy) Text("화면 배치는 번역 종료 후 변경할 수 있습니다.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (sessionBusy) Text("화면 배치는 종료 후 바꿀 수 있습니다.",
+                    style = MaterialTheme.typography.bodySmall)
                 if (ui.settings.captionPlacement == CaptionPlacement.SPLIT_SCREEN) {
-                    OutlinedButton(shape = RectangleShape, onClick = onOpenCaptions, enabled = !startPending,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text(if (ui.runtime.running || ui.runtime.transcriptLines.isNotEmpty())
-                            "자막 화면으로" else "자막 화면 미리 보기")
-                    }
+                    TextButton(onClick = onOpenCaptions, enabled = !startPending && !ui.runtime.stopping,
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("분할 자막 화면 열기") }
                 }
             }
-
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("음성 입력", style = MaterialTheme.typography.titleMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val system = ui.settings.audioSource == AudioSource.SYSTEM
-                    if (system) FilledTonalButton(
-                        shape = RectangleShape,
-                        onClick = { viewModel.selectAudioSource(AudioSource.SYSTEM) },
-                        enabled = !sessionBusy,
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { selected = true }
-                    ) { Text("동영상 음성") }
-                    else OutlinedButton(
-                        shape = RectangleShape,
-                        onClick = { viewModel.selectAudioSource(AudioSource.SYSTEM) },
-                        enabled = !sessionBusy,
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { selected = false }
-                    ) { Text("동영상 음성") }
-                    if (!system) FilledTonalButton(
-                        shape = RectangleShape,
-                        onClick = { viewModel.selectAudioSource(AudioSource.MIC) },
-                        enabled = !sessionBusy,
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { selected = true }
-                    ) { Text("마이크") }
-                    else OutlinedButton(
-                        shape = RectangleShape,
-                        onClick = { viewModel.selectAudioSource(AudioSource.MIC) },
-                        enabled = !sessionBusy,
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { selected = false }
-                    ) { Text("마이크") }
-                }
+                HomeChoices(listOf(AudioSource.SYSTEM to "동영상 음성", AudioSource.MIC to "마이크"),
+                    ui.settings.audioSource, !sessionBusy, viewModel::selectAudioSource)
                 Text(if (ui.settings.audioSource == AudioSource.SYSTEM)
-                    "앱에서 캡처를 허용한 동영상 소리만 인식합니다."
+                    "캡처를 허용한 앱의 소리를 인식합니다. 다른 앱의 소리도 섞일 수 있습니다."
                     else "마이크로 들어오는 주변 음성을 사용합니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("음성 언어", style = MaterialTheme.typography.titleMedium)
-                if (!automaticOnlineTranslation) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for ((code, label) in listOf(
-                        RecognitionLanguages.AUTO to "자동 감지",
-                        "ja" to "일본어", "en" to "영어"
-                    )) {
-                        val selected = ui.settings.sourceLanguageCode == code
-                        if (selected) FilledTonalButton(
-                            shape = RectangleShape,
-                            onClick = { viewModel.selectSourceLanguage(code) },
-                            enabled = !sessionBusy,
-                            modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
-                        ) { Text(label) }
-                        else OutlinedButton(
-                            shape = RectangleShape,
-                            onClick = { viewModel.selectSourceLanguage(code) },
-                            enabled = !sessionBusy,
-                            modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
-                        ) { Text(label) }
-                    }
-                }
+                if (!automaticOnlineTranslation) HomeChoices(
+                    listOf(RecognitionLanguages.AUTO to "자동 감지", "ja" to "일본어", "en" to "영어"),
+                    ui.settings.sourceLanguageCode, !sessionBusy, viewModel::selectSourceLanguage
+                )
                 Text(if (ui.settings.task == CaptionTask.TRANSLATE) "번역 결과: 한국어" else "인식한 언어로 자막 표시",
                     fontWeight = FontWeight.Medium)
                 Text(
                     if (automaticOnlineTranslation)
-                        "OpenAI가 입력 언어를 자동으로 감지합니다."
+                        "OpenAI가 입력 언어를 자동으로 감지하고 한국어 자막만 표시합니다."
                     else if (ui.settings.sourceLanguageCode == RecognitionLanguages.AUTO)
                         "음성을 구간별로 감지합니다. 짧거나 여러 언어가 섞인 발화는 정확하지 않을 수 있습니다."
                     else "선택한 언어로 인식합니다. 여러 언어가 섞이면 자동 감지를 선택하세요.",
@@ -503,299 +570,31 @@ fun MainScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onOpenCaptionTools,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RectangleShape
-                ) { Text("사용자 용어집 · 자막 프리셋") }
-                Text("번역 용어를 바꾸거나 자막 글자 크기·언어 설정을 저장할 수 있습니다.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("자막 및 앱 설정", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "자막 크기 · 2차 AI 교정 · 팝업 · 화면 테마 · 기록",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(
-                    onClick = { showAdvancedSettings = !showAdvancedSettings },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                ) {
-                    Text(if (showAdvancedSettings) "설정 접기" else "세부 설정 열기")
-                    Icon(if (showAdvancedSettings) Icons.Outlined.ExpandLess
-                        else Icons.Outlined.ExpandMore, contentDescription = null)
+            if (ui.hasLastCaptions && !startPending) {
+                HorizontalDivider()
+                TextButton(onClick = onReviewCaptions,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("마지막 자막 보기")
                 }
-            }
-
-            if (showAdvancedSettings) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("자막 표시", style = MaterialTheme.typography.titleMedium)
-                    SettingToggle("시청 집중 모드", ui.settings.readingFocusMode,
-                        viewModel::updateReadingFocusMode)
-                    Text("최근 자막의 최신 번역 구간 하나에 집중합니다. 원문을 잠시 숨기고 2차 AI 교정을 생략해 문장 변경을 줄입니다. 기존 설정과 이전 자막은 보존됩니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for ((mode, label) in listOf(
-                            CaptionDisplayMode.CAPTIONS to "최근 자막",
-                            CaptionDisplayMode.CHAT to "자막 목록"
-                        )) {
-                            val selected = ui.settings.captionDisplayMode == mode
-                            if (selected) FilledTonalButton(
-                                shape = RectangleShape,
-                                onClick = { viewModel.updateCaptionDisplayMode(mode) },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
-                            ) { Text(label) }
-                            else OutlinedButton(
-                                shape = RectangleShape,
-                                onClick = { viewModel.updateCaptionDisplayMode(mode) },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
-                            ) { Text(label) }
-                        }
-                    }
-                    Text(if (ui.settings.captionDisplayMode == CaptionDisplayMode.CHAT)
-                        "최근 40개 자막 구간을 모아 봅니다. 읽는 동안 자동 이동이 멈춥니다."
-                        else if (ui.settings.readingFocusMode) "최신 번역 구간 1개를 표시합니다. 이전 자막은 목록에서 읽을 수 있습니다."
-                         else "최근 2개 자막 구간을 표시합니다. 창 너비에 따라 줄바꿈됩니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("확정된 문장부터 자막을 표시합니다. 인식이 지연되면 일부 음성 구간이 생략될 수 있습니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("글자 크기: " + ui.settings.textSizeSp.toInt() + "sp")
-                    Slider(value = ui.settings.textSizeSp, onValueChange = viewModel::updateTextSize,
-                        valueRange = 14f..40f)
-                    SettingToggle("원문도 함께 표시", ui.settings.showOriginal,
-                        viewModel::updateShowOriginal)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Text("2차 AI 자막 교정", style = MaterialTheme.typography.titleMedium)
-                    SettingToggle("확정 자막을 한 번 더 다듬기", ui.settings.aiCorrectionEnabled,
-                        viewModel::updateAiCorrectionEnabled)
-                    Text("1차 번역은 바로 표시합니다. 시청 집중 모드 또는 번역 대기 중에는 2차 교정을 생략합니다. 별도 AI 모델을 다운로드하지 않습니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    SettingToggle("교정된 단어 색상 강조", ui.settings.correctionHighlightEnabled,
-                        viewModel::updateCorrectionHighlightEnabled)
-                    Text("강조 색상", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
-                        for (swatch in CorrectionHighlightPalette.SWATCHES) {
-                            val selected = ui.settings.correctionHighlightColor == swatch.id
-                            val tint = Color(CorrectionHighlightPalette.colorInt(swatch.id, light))
-                            if (selected) FilledTonalButton(
-                                shape = RectangleShape,
-                                onClick = { viewModel.updateCorrectionHighlightColor(swatch.id) },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
-                            ) { Text(swatch.label, color = tint) }
-                            else OutlinedButton(
-                                shape = RectangleShape,
-                                onClick = { viewModel.updateCorrectionHighlightColor(swatch.id) },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
-                            ) { Text(swatch.label, color = tint) }
-                        }
-                    }
-                    Text("강조 시간", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (duration in CorrectionHighlightPalette.DURATIONS_MS) {
-                            val selected = ui.settings.correctionHighlightDurationMs == duration
-                            val label = when (duration) {
-                                1000 -> "1초"
-                                1500 -> "1.5초"
-                                else -> "2초"
-                            }
-                            if (selected) FilledTonalButton(
-                                shape = RectangleShape,
-                                onClick = { viewModel.updateCorrectionHighlightDuration(duration) },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
-                            ) { Text(label) }
-                            else OutlinedButton(
-                                shape = RectangleShape,
-                                onClick = { viewModel.updateCorrectionHighlightDuration(duration) },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
-                            ) { Text(label) }
-                        }
-                    }
-                    Text("기본값: 초록 · 1초. 강조가 끝나면 현재 자막 색상으로 복원합니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (ui.settings.captionPlacement == CaptionPlacement.BUBBLE) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Text("버블 자막", style = MaterialTheme.typography.titleMedium)
-                        Text("화면 가장자리의 원형 버튼을 누르면 같은 설정을 영상 위에서도 변경할 수 있습니다.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("자막 유지 시간", style = MaterialTheme.typography.labelLarge)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (duration in BubbleCaptionOptions.durationsMs) {
-                                val selected = ui.settings.bubbleHoldMs == duration
-                                if (selected) FilledTonalButton(
-                                    shape = RectangleShape,
-                                    onClick = { viewModel.updateBubbleHoldMs(duration) },
-                                    modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
-                                ) { Text((duration / 1000).toString() + "초") }
-                                else OutlinedButton(
-                                    shape = RectangleShape,
-                                    onClick = { viewModel.updateBubbleHoldMs(duration) },
-                                    modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
-                                ) { Text((duration / 1000).toString() + "초") }
-                            }
-                        }
-                        Text("버블 글자 크기", style = MaterialTheme.typography.labelLarge)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (size in BubbleCaptionOptions.textSizesSp) {
-                                val selected = ui.settings.bubbleTextSizeSp == size
-                                if (selected) FilledTonalButton(
-                                    shape = RectangleShape,
-                                    onClick = { viewModel.updateBubbleTextSizeSp(size) },
-                                    modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
-                                ) { Text(size.toInt().toString() + "sp") }
-                                else OutlinedButton(
-                                    shape = RectangleShape,
-                                    onClick = { viewModel.updateBubbleTextSizeSp(size) },
-                                    modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
-                                ) { Text(size.toInt().toString() + "sp") }
-                            }
-                        }
-                        SettingToggle("원문 함께 표시", ui.settings.bubbleShowOriginal,
-                            viewModel::updateBubbleShowOriginal)
-                        OutlinedButton(
-                            shape = RectangleShape,
-                            onClick = viewModel::resetBubblePosition,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        ) { Text("버블 위치 초기화") }
-                    }
-                    if (ui.settings.captionPlacement == CaptionPlacement.POPUP) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Text("팝업 자막창", style = MaterialTheme.typography.titleMedium)
-                        Text("팝업의 투명도를 조절하거나 저장된 위치와 크기를 초기화합니다.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("팝업 불투명도: " + (ui.settings.overlayOpacity * 100).toInt() + "%")
-                        Slider(value = ui.settings.overlayOpacity, onValueChange = viewModel::updateOpacity,
-                            valueRange = 0.2f..1f)
-                        OutlinedButton(
-                            shape = RectangleShape,
-                            onClick = viewModel::resetOverlayPosition,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        ) { Text("팝업 위치·크기 초기화") }
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("화면 테마", style = MaterialTheme.typography.titleMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for ((mode, label) in listOf(
-                            AppThemeMode.SYSTEM to "시스템",
-                            AppThemeMode.LIGHT to "라이트",
-                            AppThemeMode.DARK to "다크"
-                        )) {
-                            val selected = ui.settings.appThemeMode == mode
-                            if (selected) FilledTonalButton(
-                                shape = RectangleShape,
-                                onClick = { viewModel.updateAppThemeMode(mode) },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
-                            ) { Text(label) }
-                            else OutlinedButton(
-                                shape = RectangleShape,
-                                onClick = { viewModel.updateAppThemeMode(mode) },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
-                            ) { Text(label) }
-                        }
-                    }
-                    Text("시스템 모드는 기기의 밝기 설정에 따라 변경됩니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("광고 제거 구독", style = MaterialTheme.typography.titleMedium)
-                    if (subscription.status == AdFreeStatus.ACTIVE) {
-                        Text("광고 제거 구독이 활성화되어 있습니다.",
-                            style = MaterialTheme.typography.bodyMedium)
-                    } else {
-                        Text("홈 화면의 광고를 제거합니다. 실제 가격과 갱신 조건은 Google Play에서 확인해 주세요.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = onMonthlySubscription,
-                                enabled = !sessionBusy && subscription.purchaseReady &&
-                                    subscription.monthly != null && subscription.status == AdFreeStatus.INACTIVE,
-                                shape = RectangleShape, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                            ) {
-                                Text("월간 " + (subscription.monthly?.price ?: "준비 중"))
-                            }
-                            OutlinedButton(
-                                onClick = onYearlySubscription,
-                                enabled = !sessionBusy && subscription.purchaseReady &&
-                                    subscription.yearly != null && subscription.status == AdFreeStatus.INACTIVE,
-                                shape = RectangleShape, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                            ) {
-                                Text("연간 " + (subscription.yearly?.price ?: "준비 중"))
-                            }
-                        }
-                        if (subscription.planMessage.isNotBlank()) {
-                            Text(subscription.planMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    Text(subscription.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedButton(onClick = onRestoreSubscription, enabled = !sessionBusy,
-                        shape = RectangleShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text("구매 내역 다시 확인")
-                    }
-                    Text("구매에 사용한 Google Play 계정에서 확인해 주세요. 구독 관리·취소는 Google Play에서 할 수 있습니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (consent.privacyOptionsRequired) {
-                        TextButton(onClick = onPrivacyOptions) { Text("광고 개인정보 선택 변경") }
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("기록 및 개인정보", style = MaterialTheme.typography.titleMedium)
-                    SettingToggle("오프라인 번역 기록 저장", ui.settings.saveHistory,
-                        viewModel::updateSaveHistory)
-                    Text("기록 저장 기본값은 꺼짐입니다. 저장을 꺼도 기존 기록은 남으며 기록 화면에서 삭제할 수 있습니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedButton(
-                        onClick = onHistory,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        shape = RectangleShape
-                    ) { Text("저장된 번역 기록 관리") }
-                    Text("오프라인 엔진은 기기에서 처리합니다. OpenAI 엔진은 동의한 세션의 음성을 OpenAI에 직접 전송합니다. 앱은 온라인 자막을 기록에 저장하지 않습니다. 음성·자막은 광고·결제 요청에 포함하지 않습니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(onClick = {
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW,
-                                Uri.parse("https://hebi10.github.io/LiveTranscribe-Android/privacy-policy.html")))
-                        } catch (_: ActivityNotFoundException) {
-                            Toast.makeText(context, "웹 브라우저를 찾을 수 없습니다.", Toast.LENGTH_SHORT).show()
-                        }
-                    }) { Text("개인정보처리방침 (외부 브라우저)") }
-                }
+                Text("최근 40개까지 잠시 보관합니다. 새로 시작하거나 앱 프로세스가 종료되면 사라집니다.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
             Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsEntry(title: String, detail: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick, modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(detail, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -806,7 +605,7 @@ private fun StartSetupGuidance(setup: MainSetupState) {
     val deviceContext = LocalContext.current
     val visibleSteps = setup.visibleChecklistSteps(showAllDetails)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        if (!setup.isComplete) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
             Text("시작 준비", style = MaterialTheme.typography.titleMedium)
             Text("${setup.completedSteps}/${setup.totalSteps} 완료",
@@ -818,23 +617,18 @@ private fun StartSetupGuidance(setup: MainSetupState) {
             modifier = Modifier.fillMaxWidth()
         )
         if (setup.isComplete) {
-            Text(if (setup.openAiKeyRegistered == true)
-                "API 키 등록과 권한 준비가 완료되었습니다. OpenAI 연결은 자막을 시작할 때 확인합니다."
-            else "필수 권한과 모델 준비가 완료되었습니다. 아래에서 자막을 시작할 수 있습니다.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (setup.openAiKeyRegistered == true) {
+                Text("키 등록됨 · OpenAI 연결은 시작할 때 확인합니다.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             TextButton(
                 onClick = { showAllDetails = !showAllDetails },
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text(if (showAllDetails) "준비 항목 접기" else "준비 항목 확인")
+                Text(if (showAllDetails) "준비 항목 접기" else "준비 완료 · 항목 확인")
                 Icon(if (showAllDetails) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                     contentDescription = null)
             }
-        } else {
-            Text("${setup.remainingSteps}개 항목 남음 · 다음 준비 항목부터 진행하세요.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         if (visibleSteps.isNotEmpty()) {
@@ -997,19 +791,6 @@ private fun ModelDownloadProgress(setup: MainSetupState) {
         }
     } else if (setup.modelStage == ModelSetupStage.DOWNLOADING) {
         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-    }
-}
-
-@Composable
-private fun SettingToggle(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
