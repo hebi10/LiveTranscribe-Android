@@ -45,14 +45,9 @@ jobs:
         with:
           python-version: '3.12'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Prepare the exact pinned native dependencies
+      - name: Install the pinned Android SDK
         run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
-          python3 scripts/prepare_speech_support.py
-          python3 scripts/prepare_language_id.py
-          python3 scripts/prepare_native_translation.py
-          python3 scripts/prepare_speech_support.py --verify-only
-          python3 scripts/prepare_language_id.py --verify-only
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
       - name: Build and test actual arm64 APK
         run: |
           chmod +x gradlew

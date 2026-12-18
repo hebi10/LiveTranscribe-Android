@@ -42,6 +42,13 @@ internal class SubscriptionController(context: Context) {
     private val billing = BillingClient.newBuilder(context.applicationContext)
         .setListener(PurchasesUpdatedListener { result, purchases ->
             if (closed) return@PurchasesUpdatedListener
+            // A time purchase must not change an existing ad-free entitlement.
+            if (purchases?.any { p -> TimeProduct.catalog.any { it.id in p.products } } == true) {
+                notifyTimeChanged(purchaseResult = true)
+                if (purchases.none { AdPlacementPolicy.PRODUCT_ID in it.products }) return@PurchasesUpdatedListener
+            } else if (result.responseCode != BillingClient.BillingResponseCode.OK || purchases.isNullOrEmpty()) {
+                notifyTimeChanged(purchaseResult = true)
+            }
             if (result.responseCode == BillingClient.BillingResponseCode.OK && purchases != null) {
                 verifyPurchases(purchases)
             } else if (result.responseCode == BillingClient.BillingResponseCode.USER_CANCELED) {
@@ -55,6 +62,12 @@ internal class SubscriptionController(context: Context) {
         .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
         .enableAutoServiceReconnection()
         .build()
+
+    val timeBilling = TimeBilling(billing)
+
+    private fun notifyTimeChanged(purchaseResult: Boolean) {
+        timeBilling.onChanged?.invoke(purchaseResult)
+    }
 
     fun start() {
         if (closed) return
@@ -77,6 +90,7 @@ internal class SubscriptionController(context: Context) {
                 if (result.responseCode == BillingClient.BillingResponseCode.OK) {
                     connected = true
                     refresh()
+                    notifyTimeChanged(purchaseResult = false)
                 } else {
                     ++refreshRevision
                     ++plansRevision
@@ -268,6 +282,7 @@ internal class SubscriptionController(context: Context) {
 
     fun close() {
         closed = true
+        timeBilling.close()
         scope.cancel()
         billing.endConnection()
     }

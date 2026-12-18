@@ -11,8 +11,6 @@ import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.SystemClock
-import android.util.Log
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.CoroutineContext
 import androidx.core.content.ContextCompat
@@ -29,27 +27,16 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
-/** Captures PCM continuously; local recognition runs in a separate bounded worker. */
+/** Captures 16 kHz PCM only after consent. Drop stale audio when a new connection starts. */
 internal class StreamingSttEngine(
     private val context: Context,
     private val audioSource: AudioSource,
     private val mediaProjection: MediaProjection?,
     private val languageCode: String,
-    private val localSttClient: LocalQwenSttClient,
     private val scope: CoroutineScope,
-    private val onResult: (SpeechResult) -> Unit,
     private val onError: (String?) -> Unit = {},
-    private val onUtteranceAudio: ((ByteArray) -> Unit)? = null,
-    private val onSkippedAudio: () -> Unit = {},
     private val onHint: (String?) -> Unit = {},
-    private val onRecognitionProcessing: (Boolean) -> Unit = {},
-    private val onRecognitionLimit: () -> Unit = {},
-    private val detectLanguage: ((ByteArray) -> String?)? = null,
-    private val onLanguageIdentified: (Long, String?) -> Unit = { _, _ -> },
-    private val onRecognitionLatency: (Long, Long) -> Unit = { _, _ -> },
-    private val onRevisionConflict: () -> Unit = {},
-    private val cloud: CloudSpeechPipeline? = null,
-    private val offlineTiming: OfflineSpeechTiming = OfflineSpeechTiming.BASELINE
+    private val cloud: CloudSpeechPipeline
 ) : SpeechEngine {
 
     private val statusMutable = MutableStateFlow(RecognitionStatus.IDLE)
@@ -69,29 +56,29 @@ internal class StreamingSttEngine(
     override suspend fun stop() {
         preventCloudInput()
         lifecycle.stop { withContext(Dispatchers.IO) { stopMediaProjection() } }
-        val drained = cloud?.finish() ?: true
+        val drained = cloud.finish()
         signals.stopped()?.let { throw IllegalStateException(it) }
-        check(drained) { "OpenAI에서 마지막 음성 구간의 처리를 완료하지 못했습니다." }
+        check(drained) { "서버에서 마지막 음성 구간의 처리를 완료하지 못했습니다." }
     }
 
     fun preventCloudInput() {
-        cloud?.endInput()
+        cloud.endInput()
     }
 
     fun abortCloud() {
-        cloud?.abort()
+        cloud.abort()
     }
 
     override fun pause() {
         if (!lifecycle.isRunning) return
-        cloud?.pause()
+        cloud.pause()
         signals.pause()
     }
 
     override fun resume() {
         if (!lifecycle.isRunning) return
-        cloud?.resume()
-        signals.resume(listening = cloud == null)
+        cloud.resume()
+        signals.resume(listening = false)
     }
 
     private fun stopMediaProjection() {
@@ -102,35 +89,11 @@ internal class StreamingSttEngine(
     }
 
     private suspend fun runCapture(owner: CaptureLifecycle.Owner) {
-        var localSession: OfflineSttSession? = null
-        var pipeline: OfflineSpeechPipeline? = null
-        val ownerContext = currentCoroutineContext()
         var record: AudioRecord? = null
         try {
             val sourceMode = languageCode.lowercase(java.util.Locale.ROOT).substringBefore('-')
             check(sourceMode in setOf("auto", "en", "ja")) {
                 "지원하지 않는 음성 인식 모드입니다. 자동 감지·영어·일본어 중에서 선택해 주세요."
-            }
-            if (cloud == null) {
-                val openedSession = localSttClient.openSession()
-                localSession = openedSession
-                pipeline = OfflineSpeechPipeline(
-                    session = openedSession,
-                    capture = signals,
-                    timing = offlineTiming,
-                    onResult = onResult,
-                    onSkippedAudio = onSkippedAudio,
-                    onProcessing = onRecognitionProcessing,
-                    onRecognitionLimit = onRecognitionLimit,
-                    sourceLanguageCode = sourceMode,
-                    detectLanguage = if (sourceMode == "auto") detectLanguage else null,
-                    onLanguageIdentified = onLanguageIdentified,
-                    onRecognitionLatency = onRecognitionLatency,
-                    onRevisionConflict = onRevisionConflict,
-                    onFailure = { message ->
-                        if (ownerContext.isActive) signals.fail(message)
-                    }
-                )
             }
             currentCoroutineContext().ensureActive()
             val localRecord = buildAudioRecord()
@@ -155,8 +118,7 @@ internal class StreamingSttEngine(
             check(localRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                 "오디오 캡처를 시작하지 못했습니다. 다시 시작해 주세요."
             }
-            if (cloud == null) signals.ready()
-            captureLoop(localRecord, pipeline, resumeGenerationAtStart)
+            captureLoop(localRecord, resumeGenerationAtStart)
         } catch (t: CancellationException) {
             throw t
         } catch (t: Throwable) {
@@ -164,54 +126,25 @@ internal class StreamingSttEngine(
             currentCoroutineContext().ensureActive()
             abortCloud()
             val defaultMessage = "오디오 캡처에 실패했습니다. 다시 시작해 주세요."
-            if (cloud == null) {
-                Log.e(TAG, "Audio capture failed", t)
-                signals.fail(t.message ?: defaultMessage)
-            } else {
-                signals.fail(defaultMessage)
-            }
+            signals.fail(defaultMessage)
         } finally {
-            // Capture resources are independent of the copied audio in the native queue.
             owner.clearInterrupt()
             try { record?.stop() } catch (_: Throwable) {}
             try { record?.release() } catch (_: Throwable) {}
-            try {
-                try {
-                    pipeline?.finish()
-                } catch (failure: CancellationException) {
-                    throw failure
-                } catch (failure: Throwable) {
-                    // join() does not propagate an owning launch job's failure to stop().
-                    signals.fail(failure.message ?: "마지막 음성 구간을 처리하지 못했습니다.")
-                }
-            } finally {
-                try {
-                    if (pipeline == null) localSession?.close()
-                } finally {
-                    stopMediaProjection()
-                }
-            }
+            stopMediaProjection()
         }
     }
 
     private suspend fun captureLoop(
         record: AudioRecord,
-        pipeline: OfflineSpeechPipeline?,
         resumeGenerationAtStart: Long
     ) {
         val buffer = ByteArray(CHUNK_BYTES)
-        var silentChunkStreak = 0
         val playbackSignal = if (audioSource == AudioSource.SYSTEM) PlaybackSignalWatchdog { missing ->
             signals.hint(NO_CAPTURABLE_AUDIO_MESSAGE.takeIf { missing })
         } else null
-        val intervalPcm = ByteArrayOutputStream()
-        var voicedChunks = 0
         val audioBoundary = CaptureAudioBoundary(signals, resumeGenerationAtStart) {
             playbackSignal?.reset()
-            pipeline?.pauseBoundary()
-            intervalPcm.reset()
-            voicedChunks = 0
-            silentChunkStreak = 0
         }
         val captureContext = currentCoroutineContext()
 
@@ -224,7 +157,7 @@ internal class StreamingSttEngine(
                 continue
             }
 
-            if (cloud != null && !cloud.isReady) {
+            if (!cloud.isReady) {
                 signals.connecting()
                 if (!cloud.awaitReady()) {
                     delay(20)
@@ -253,39 +186,7 @@ internal class StreamingSttEngine(
                 continue
             }
 
-            val isSilent = avgAbs < SILENCE_AVERAGE_ABS_THRESHOLD
-            silentChunkStreak = if (isSilent) silentChunkStreak + 1 else 0
-
-            if (cloud != null) {
-                if (cloud.offerPcm(buffer, read)) signals.listening()
-                continue
-            }
-
-            if (onUtteranceAudio != null) {
-                if (intervalPcm.size() + read > MAX_LANGUAGE_AUDIO_BYTES) {
-                    intervalPcm.reset()
-                    voicedChunks = 0
-                }
-                intervalPcm.write(buffer, 0, read)
-                if (!isSilent) voicedChunks++
-            }
-
-            val boundary = checkNotNull(pipeline).feed(buffer, read, audioBoundary.generation)
-
-            // Acoustic intervals remain independent of recognized text so language
-            // recommendations still work when the selected source is incorrect.
-            if (boundary || (isSilent && silentChunkStreak == LANGUAGE_SILENCE_CHUNKS)) {
-                if (onUtteranceAudio != null &&
-                    intervalPcm.size() >= MIN_LANGUAGE_AUDIO_BYTES && voicedChunks >= 8
-                ) {
-                    val sample = intervalPcm.toByteArray()
-                    signals.publishIfCurrent(audioBoundary.generation) { onUtteranceAudio.invoke(sample) }
-                }
-                intervalPcm.reset()
-                voicedChunks = 0
-            }
-
-            if (currentCoroutineContext().isActive) signals.listening()
+            if (cloud.offerPcm(buffer, read)) signals.listening()
         }
     }
 
@@ -356,14 +257,9 @@ internal class StreamingSttEngine(
     }
 
     companion object {
-        private const val TAG = "StreamingSttEngine"
         private const val SAMPLE_RATE = 16_000
         /** ~100ms capture reads; cumulative recognition is independently throttled. */
         private const val CHUNK_BYTES = 3200
-        private const val LANGUAGE_SILENCE_CHUNKS = 7
-        private const val MIN_LANGUAGE_AUDIO_BYTES = SAMPLE_RATE * 2
-        private const val MAX_LANGUAGE_AUDIO_BYTES = SAMPLE_RATE * 2 * 15
-        private const val SILENCE_AVERAGE_ABS_THRESHOLD = 120
         private const val NO_CAPTURABLE_AUDIO_MESSAGE =
             "동영상 소리가 들리지 않습니다. 재생 여부와 음량을 확인해 주세요. 일부 앱은 소리 캡처를 제한합니다. (AU-01)"
 

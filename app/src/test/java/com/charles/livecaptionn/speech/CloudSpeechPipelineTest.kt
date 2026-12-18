@@ -83,17 +83,59 @@ class CloudSpeechPipelineTest {
         assertTrue(draftsCleared > 0)
     }
 
+    @Test fun onlyResumingRetriesThePreviousHoldAndNeverReplaysAudio() = runTest {
+        val initial = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        links.single().send(CloudCaptionEvent.Ready)
+        assertTrue(initial.await())
+        pipeline.pause()
+        pipeline.resume()
+        val blocked = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        links.last().send(CloudCaptionEvent.Error("busy"))
+        assertFalse(blocked.await())
+        assertTrue(errors.isEmpty())
+        val retry = async { pipeline.awaitReady() }
+        kotlinx.coroutines.delay(500)
+        assertEquals(3, links.size)
+        links.last().send(CloudCaptionEvent.Ready)
+        assertTrue(retry.await())
+        assertTrue(messages.isEmpty())
+    }
+
+    @Test fun depletedBalanceKeepsTheLastCaptionAndCompletesNormally() = runTest {
+        val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        val link = links.single()
+        link.send(CloudCaptionEvent.Ready)
+        assertTrue(ready.await())
+        link.send(CloudCaptionEvent.Caption("1", "last", "마지막", true))
+        link.send(CloudCaptionEvent.Balance(0L))
+        link.send(CloudCaptionEvent.Error("balance"))
+        assertEquals(listOf("마지막"), messages)
+        assertEquals(listOf(cloudErrorMessage("balance")), errors)
+        assertTrue(pipeline.finish())
+        assertFalse(pipeline.offerPcm(ByteArray(2), 2))
+    }
+
+    @Test fun finalSnapshotCannotBeReplayedOrReplaced() = runTest {
+        val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        links.single().send(CloudCaptionEvent.Ready)
+        assertTrue(ready.await())
+        val event = CloudCaptionEvent.Caption("1", "hello", "안녕하세요", true)
+        links.single().send(event)
+        links.single().send(event.copy(text = "중복"))
+        assertEquals(listOf("안녕하세요"), messages)
+    }
+
     @Test fun errorsGiveDistinctRecoveryActionsWithoutRawProviderDetailsOrAutoRetry() = runTest {
         val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
         links.single().send(CloudCaptionEvent.Error("quota"))
         assertFalse(ready.await())
-        assertTrue(errors.single().contains("사용량"))
+        assertTrue(errors.single().contains("서버"))
         pipeline.resume()
         assertFalse(pipeline.awaitReady())
         assertEquals(1, links.size)
         assertTrue(cloudErrorMessage("upstream").contains("잠시"))
         assertTrue(cloudErrorMessage("connection").contains("네트워크"))
-        assertTrue(cloudErrorMessage("auth").contains("키"))
+        assertTrue(cloudErrorMessage("auth").contains("로그인"))
         assertFalse(cloudErrorMessage("unknown-provider-detail").contains("unknown-provider-detail"))
     }
 }

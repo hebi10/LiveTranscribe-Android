@@ -14,14 +14,20 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** Integrity is used only by the optional purchase path. No speech or caption data enters it. */
+/** Only purchase verification and short-lived session tickets. No speech or caption data. */
 internal class BillingIntegrityProof(context: Context) {
     private val manager by lazy { IntegrityManagerFactory.createStandard(context) }
     private val mutex = Mutex()
     private var provider: StandardIntegrityManager.StandardIntegrityTokenProvider? = null
     private var lastPrepareAt: Long? = null
 
-    suspend fun tokenFor(method: String, body: ByteArray): String? {
+    suspend fun tokenFor(method: String, body: ByteArray): String? =
+        proof(billingRequestHash(method, body))
+
+    suspend fun walletToken(path: String, body: ByteArray): String? =
+        proof(walletRequestHash(path, body))
+
+    private suspend fun proof(hash: String): String? {
         if (BuildConfig.DEBUG || BuildConfig.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER <= 0L) return null
         return mutex.withLock {
             try {
@@ -33,7 +39,7 @@ internal class BillingIntegrityProof(context: Context) {
                         lastPrepareAt = now
                         prepare().also { provider = it }
                     }
-                    request(current, billingRequestHash(method, body))
+                    request(current, hash)
                         .takeIf { it.length in 32..16_384 && it.all { ch -> ch in '!'..'~' } }
                 }
             } catch (cancelled: CancellationException) {
@@ -76,4 +82,11 @@ internal fun billingRequestHash(method: String, body: ByteArray): String {
     digest.update("livetranscribe-billing-v1\n$method\n/verify\n".toByteArray(Charsets.UTF_8))
     digest.update(body)
     return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
+internal fun walletRequestHash(path: String, body: ByteArray): String {
+    require(path in setOf("/v1/prepare", "/v1/credit", "/v1/ticket"))
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update("livetranscribe-wallet-v1\nPOST\n$path\n".toByteArray(Charsets.UTF_8))
+    return digest.digest(body).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 }

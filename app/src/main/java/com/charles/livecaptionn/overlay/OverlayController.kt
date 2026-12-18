@@ -233,6 +233,7 @@ class OverlayController(
         minimizedRestoreButton = makeButton(R.drawable.ic_overlay_restore, "Restore overlay", onToggleMinimize)
         moveHandle = TextView(context).apply {
             text = "이동"
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             textSize = 12f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
@@ -295,6 +296,7 @@ class OverlayController(
         }
         controls?.addView(gestureHint)
         statusDetail = TextView(context).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             textSize = 12f
             minLines = 1
             visibility = View.GONE
@@ -454,7 +456,12 @@ class OverlayController(
             setTextIfChanged(this, label)
             contentDescription = "${s["Status"]}: $label. ${s["Move caption window"]}"
         }
-        val detail = ui.statusDetail?.trim().orEmpty()
+        moveHandle?.apply {
+            val warning = ui.timeWarning?.takeIf { ui.minimized }
+            setTextIfChanged(this, if (warning != null) ui.remainingClock ?: "이동" else "이동")
+            contentDescription = if (warning != null) "$warning · 자막 창 이동" else "자막 창 이동"
+        }
+        val detail = overlayNoticeText(ui)
         statusDetail?.apply {
             setTextColor(withAlpha(theme.textRgb, 200))
             setTypefaceIfChanged(this, font.typeface)

@@ -162,6 +162,7 @@ class MainActivity : ComponentActivity() {
         mainViewModel = ViewModelProvider(this, MainViewModelFactory(app.container, application))[MainViewModel::class.java]
         subscriptionController = SubscriptionController(applicationContext)
         adsConsent = AdsConsentController(applicationContext)
+        app.container.account.bindBilling(subscriptionController)
         subscriptionController.start()
         adsConsent.refresh(this)
         lifecycleScope.launch {
@@ -264,9 +265,6 @@ class MainActivity : ComponentActivity() {
                                         showCaptions = false
                                         showCaptionTools = true
                                     },
-                                    onSaveOpenAiApiKey = ::saveOpenAiApiKey,
-                                    onRemoveOpenAiApiKey = ::removeOpenAiApiKey,
-                                    onCancelModelPreparation = vm::cancelModelPreparation,
                                     startPending = startPending,
                                     audioPermissionSettingsRequired = audioPermissionSettingsRequired,
                                     onEnableCaptionNotifications = if (captionNotificationsEnabled) null
@@ -367,7 +365,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (::subscriptionController.isInitialized) subscriptionController.refresh()
-        if (::mainViewModel.isInitialized) mainViewModel.refreshOpenAiKeyState()
+        val services = (application as LiveCaptionApp).container
+        if (!startGate.busy && !services.runtimeStore.state.value.running) services.account.refresh()
         refreshAudioPermissionAction()
         refreshCaptionNotifications()
         if (companionLaunchPending) {
@@ -468,7 +467,7 @@ class MainActivity : ComponentActivity() {
     private fun startCaptioning() {
         val container = (application as LiveCaptionApp).container
         val runtime = container.runtimeStore.state.value
-        if (runtime.running || runtime.stopping || mainViewModel.state.value.openAiKeyBusy || !startGate.begin()) return
+        if (runtime.running || runtime.stopping || !mainViewModel.state.value.canStart || !startGate.begin()) return
         container.runtimeStore.update(::preparedCaptionStart)
         syncStartPending()
         continueStartCaptioning()
@@ -480,16 +479,14 @@ class MainActivity : ComponentActivity() {
             if (!startGate.checking) return@launch
             val settings = pendingCaptionSettings ?: app.container.settingsRepository.settingsFlow.first()
             if (!startGate.checking) return@launch
-            if (settings.processingEngine == CaptionProcessingEngine.OPENAI) {
-                if (!hasOpenAiApiKey()) {
-                    setError("OpenAI 엔진을 시작하려면 개인 API 키를 등록하세요.")
-                    return@launch
-                }
-                if (startGate.awaitCloudConsent()) {
-                    pendingCaptionSettings = settings
-                    cloudConsentSettings = settings
-                    return@launch
-                }
+            if (!app.container.account.state.value.canStart) {
+                setError("로그인과 이용 시간을 확인해 주세요.")
+                return@launch
+            }
+            if (startGate.awaitCloudConsent()) {
+                pendingCaptionSettings = settings
+                cloudConsentSettings = settings
+                return@launch
             }
             pendingCaptionSettings = settings
             if (settings.captionPlacement != CaptionPlacement.SPLIT_SCREEN &&
@@ -503,11 +500,6 @@ class MainActivity : ComponentActivity() {
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
                 requestMicrophonePermission(forStart = true)
-                return@launch
-            }
-            if (!hasRequiredOfflineModels(settings)) {
-                mainViewModel.refreshModelPreparationState()
-                setError("선택한 자막 작업의 모델 다운로드를 먼저 완료해 주세요.")
                 return@launch
             }
             if (!startGate.busy) return@launch
@@ -535,30 +527,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun hasRequiredOfflineModels(settings: CaptionSettings): Boolean {
-        if (settings.processingEngine == CaptionProcessingEngine.OPENAI) return true
-        val container = (application as LiveCaptionApp).container
-        return container.translationModels.isReady(settings.sourceLanguageCode, settings.task)
-    }
-
-    private fun hasOpenAiApiKey(): Boolean = (application as LiveCaptionApp).container.cloudCaptionClient.hasApiKey
-
     private fun startCaptionService(settings: CaptionSettings) {
-        val usesOpenAi = settings.processingEngine == CaptionProcessingEngine.OPENAI
-        if (usesOpenAi) {
-            val hasKey = hasOpenAiApiKey()
-            if (!hasKey || !startGate.takeCloudConsent()) {
-                MediaProjectionHolder.clear()
-                setError(if (!hasKey) "OpenAI 엔진을 시작하려면 개인 API 키를 등록하세요."
-                    else "OpenAI로 음성을 보내려면 새로운 자막 시작 요청에서 동의해 주세요.")
-                return
-            }
-        }
-        // Permission results may arrive after files changed; never trust a stale READY screen.
-        if (!hasRequiredOfflineModels(settings)) {
+        if (!startGate.takeCloudConsent() || !(application as LiveCaptionApp).container.account.state.value.canStart) {
             MediaProjectionHolder.clear()
-            mainViewModel.refreshModelPreparationState()
-            setError("선택한 자막 작업의 모델 다운로드를 먼저 완료해 주세요.")
+            setError("계정과 잔액을 확인하고 음성 전송에 다시 동의해 주세요.")
             return
         }
         startGate.serviceRequested()
@@ -566,16 +538,9 @@ class MainActivity : ComponentActivity() {
         val intent = Intent(this, CaptionForegroundService::class.java).apply {
             action = CaptionForegroundService.ACTION_START
             putExtra(CaptionForegroundService.EXTRA_AUDIO_SOURCE, settings.audioSource.name)
-            putExtra(CaptionForegroundService.EXTRA_PROCESSING_ENGINE, settings.processingEngine.name)
+            putExtra(CaptionForegroundService.EXTRA_PROCESSING_ENGINE, CaptionProcessingEngine.OPENAI.name)
             putExtra(CaptionForegroundService.EXTRA_CAPTION_TASK, settings.task.name)
-            if (BuildConfig.DEBUG && !usesOpenAi) {
-                val key = CaptionForegroundService.EXTRA_DEBUG_OFFLINE_TIMING
-                val candidate = this@MainActivity.intent.getStringExtra(key)
-                if (candidate == "SHORT_PAUSE" || candidate == "FEWER_PREVIEWS") {
-                    putExtra(key, candidate)
-                }
-            }
-            if (usesOpenAi) putExtra(CaptionForegroundService.EXTRA_OPENAI_CONSENT, true)
+            putExtra(CaptionForegroundService.EXTRA_OPENAI_CONSENT, true)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
@@ -606,18 +571,6 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    private fun saveOpenAiApiKey(key: String) {
-        if (!startGate.busy) mainViewModel.saveOpenAiApiKey(key)
-    }
-
-    private fun removeOpenAiApiKey() {
-        val runtime = (application as LiveCaptionApp).container.runtimeStore.state.value
-        if (((runtime.running || runtime.stopping) && runtime.processingEngine == CaptionProcessingEngine.OPENAI) ||
-            pendingCaptionSettings?.processingEngine == CaptionProcessingEngine.OPENAI) {
-            runCatching { stopCaptionService(CaptionForegroundService.ACTION_REVOKE_CLOUD_CONSENT) }
-        }
-        mainViewModel.removeOpenAiApiKey()
-    }
     private fun sendCaptionAction(action: String, languageCode: String? = null) {
         val runtime = (application as LiveCaptionApp).container.runtimeStore.state.value
         if (!runtime.running || runtime.stopping) return

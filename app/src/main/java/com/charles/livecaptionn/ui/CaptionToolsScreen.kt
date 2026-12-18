@@ -572,12 +572,12 @@ private fun ProfilePreviewDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("‘" + profile.name + "’ · 오프라인 한국어 번역 예시",
+                Text("‘" + profile.name + "’ · 한국어 번역 예시",
                     style = MaterialTheme.typography.bodyMedium)
                 ProfileSample("현재 설정", current.sourceLanguageCode, current.textSizeSp, current.showOriginal)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ProfileSample("적용 후", profile.sourceLanguage, profile.textSizeSp, profile.showOriginal)
-                Text("처리 엔진과 기록 저장 여부는 바뀌지 않습니다. 버블 자막은 별도 설정을 사용합니다.",
+                Text("기록 저장 여부는 바뀌지 않습니다. 버블 자막은 별도 설정을 사용합니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!canApply) Text("번역을 종료한 뒤 적용해 주세요.", color = MaterialTheme.colorScheme.error)

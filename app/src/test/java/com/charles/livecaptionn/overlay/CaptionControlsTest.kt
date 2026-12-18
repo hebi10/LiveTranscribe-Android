@@ -54,11 +54,11 @@ class CaptionControlsTest {
         assertEquals(1, overlayActionColumns(80, 5, 2f))
     }
 
-    @Test fun originalControlOnlyAppliesToOfflineTranslation() {
+    @Test fun originalControlAppliesToPairedOnlineTranslation() {
         val settings = CaptionSettings()
         assertTrue(settings.supportsPairedOriginal())
         assertFalse(settings.copy(task = CaptionTask.TRANSCRIBE).supportsPairedOriginal())
-        assertFalse(settings.copy(processingEngine = CaptionProcessingEngine.OPENAI).supportsPairedOriginal())
+        assertTrue(settings.copy(processingEngine = CaptionProcessingEngine.OPENAI).supportsPairedOriginal())
     }
 
     @Test fun minimizedWindowCanReachRightEdgeAndRestoresOriginalSize() {

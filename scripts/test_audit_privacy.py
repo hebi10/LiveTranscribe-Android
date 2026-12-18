@@ -13,16 +13,17 @@ class PrivacyAuditTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         source = Path(__file__).resolve().parents[1]
         for relative in (
-            "scripts/audit_privacy.py", "scripts/prepare_language_id.py",
+            "scripts/audit_privacy.py",
+            "app/src/main/java/com/charles/livecaptionn/cloud/OpenAiCaptionTransport.kt",
+            "app/src/main/java/com/charles/livecaptionn/cloud/OpenAiCaptionSession.kt",
+            "app/src/main/java/com/charles/livecaptionn/account/WalletApi.kt",
+            "app/src/main/java/com/charles/livecaptionn/account/AccountController.kt",
             "app/src/main/java/com/charles/livecaptionn/monetization/PurchaseVerifier.kt",
             "app/src/main/java/com/charles/livecaptionn/monetization/MonetizationPolicy.kt",
             "app/src/main/java/com/charles/livecaptionn/monetization/HomeAdBanner.kt",
             "app/build.gradle.kts", "app/src/main/AndroidManifest.xml",
             "app/src/main/res/xml/data_extraction_rules.xml",
             "app/src/main/java/com/charles/livecaptionn/data/TranscriptHistoryStore.kt",
-            "app/src/main/java/com/charles/livecaptionn/speech/OfflineSpokenLanguageIdentifier.kt",
-            "app/src/main/java/com/charles/livecaptionn/speech/LanguageRecommendationTracker.kt",
-            "app/src/main/java/com/charles/livecaptionn/translation/TranslationModelSetup.kt",
         ):
             target = self.root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -46,13 +47,36 @@ class PrivacyAuditTest(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("isolated package", result.stderr)
 
-    def test_fixed_model_get_transport_is_permitted(self):
+    def test_firebase_is_auth_only(self):
+        build = self.root / "app/build.gradle.kts"
+        build.write_text(build.read_text() + '\nimplementation("com.google.firebase:firebase-firestore")\n')
+        result = self.audit()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Forbidden runtime dependency", result.stderr)
+
+    def test_firebase_sdk_must_stay_in_account_controller(self):
+        path = self.root / "app/src/main/java/com/charles/livecaptionn/Upload.kt"
+        path.write_text("import com.google.firebase.auth.FirebaseAuth\n")
+        self.assertNotEqual(0, self.audit().returncode)
+
+    def test_wallet_cannot_access_audio_or_redirect(self):
+        path = self.root / "app/src/main/java/com/charles/livecaptionn/account/WalletApi.kt"
+        source = path.read_text()
+        for modified in (
+            source + "\nimport android.media.AudioRecord\n",
+            source.replace("instanceFollowRedirects = false", "instanceFollowRedirects = true"),
+            source.replace("/v1/credit", "/v1/upload"),
+            source + '\nprintln(token)\n',
+        ):
+            path.write_text(modified)
+            self.assertNotEqual(0, self.audit().returncode)
+
+    def test_removed_model_transport_is_not_a_network_exception(self):
         path = self.root / "app/src/main/java/com/charles/livecaptionn/models/ModelDownloadTransport.kt"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('import java.net.URL\nimport javax.net.ssl.HttpsURLConnection\n'
                         'connection.requestMethod = "GET"\nconnection.doOutput = false\n')
-        result = self.audit()
-        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertNotEqual(0, self.audit().returncode)
 
     def test_model_transport_cannot_send_request_body(self):
         path = self.root / "app/src/main/java/com/charles/livecaptionn/models/ModelDownloadTransport.kt"
@@ -148,23 +172,23 @@ class PrivacyAuditTest(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("OpenAI address", result.stderr)
 
-    def test_caption_transport_accepts_only_the_two_fixed_wss_addresses(self):
+    def test_only_authenticated_relay_may_open_a_socket(self):
         path = self.root / "app/src/main/java/com/charles/livecaptionn/cloud/OpenAiCaptionTransport.kt"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        text = (
-            'import okhttp3.OkHttpClient\n'
-            'val asr = "wss://api.openai.com/v1/realtime?intent=transcription"\n'
-            'val translation = "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate"\n'
-            'val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)'
-            '.retryOnConnectionFailure(false).build()\n'
-        )
-        path.write_text(text, encoding="utf-8")
-        result = self.audit()
-        self.assertEqual(0, result.returncode, result.stderr)
-        path.write_text(text.replace("wss://api.openai.com", "https://example.test"), encoding="utf-8")
-        result = self.audit()
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("fixed WSS endpoints", result.stderr)
+        source = path.read_text()
+        for modified in (
+            source.replace("/v1/live", "/other"),
+            source.replace("Bearer $ticket", "Bearer $apiKey"),
+            source.replace("followSslRedirects(false)", "followSslRedirects(true)"),
+            source + '\nval other = "wss://example.test"\n',
+            source + '\nval direct = "wss://api.openai.com"\n',
+        ):
+            path.write_text(modified)
+            self.assertNotEqual(0, self.audit().returncode)
+
+    def test_caption_session_cannot_open_a_second_connection(self):
+        path = self.root / "app/src/main/java/com/charles/livecaptionn/cloud/OpenAiCaptionSession.kt"
+        path.write_text(path.read_text() + "\nimport okhttp3.OkHttpClient\n")
+        self.assertNotEqual(0, self.audit().returncode)
 
     def write_browser_link(self, code):
         path = self.root / "app/src/main/java/com/charles/livecaptionn/ui/MainScreen.kt"

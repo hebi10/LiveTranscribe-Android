@@ -45,13 +45,19 @@ data class OverlayUiState(
     val suggestedLanguageCode: String? = null,
     /** Optional local font and theme identifiers; no subscriptions. */
     val themeId: String = OverlayThemeCatalog.FREE_THEME_ID,
-    val fontId: String = OverlayFontCatalog.FREE_FONT_ID
+    val fontId: String = OverlayFontCatalog.FREE_FONT_ID,
+    val remainingClock: String? = null,
+    val timeWarning: String? = null
 )
 
 
 /** A normal collapsed overlay keeps only its 44dp header; notices reserve space only while present. */
 internal fun showsOverlayNotice(ui: OverlayUiState): Boolean =
-    !ui.minimized && !ui.statusDetail.isNullOrBlank()
+    !ui.minimized && (!ui.statusDetail.isNullOrBlank() || ui.timeWarning != null)
+
+internal fun overlayNoticeText(ui: OverlayUiState): String =
+    listOfNotNull(ui.timeWarning, ui.statusDetail?.trim()?.takeIf { it.isNotEmpty() })
+        .joinToString("\n")
 
 internal fun overlayStatusLabel(ui: OverlayUiState): String {
     val suggestion = when (ui.suggestedLanguageCode) {
@@ -62,12 +68,13 @@ internal fun overlayStatusLabel(ui: OverlayUiState): String {
     val phase = captionPhaseLabel(ui.phase, ui.recognizing, ui.translating)
     if (ui.stopping) return phase
     val skipped = ui.skippedTranslations > 0 || ui.skippedSpeechSegments > 0
-    return listOfNotNull(suggestion, phase, "일부 자막 생략".takeIf { skipped }).joinToString(" · ")
+    return listOfNotNull(ui.remainingClock?.let { "$it 남음" },
+        suggestion, phase, "일부 자막 생략".takeIf { skipped }).joinToString(" · ")
 }
 
 /** A bubble menu exposes actionable notices without changing the caption itself. */
 internal fun bubbleStatusLabel(ui: OverlayUiState): String =
-    listOfNotNull(overlayStatusLabel(ui), ui.statusDetail?.takeIf { it.isNotBlank() })
+    listOfNotNull(overlayStatusLabel(ui), overlayNoticeText(ui).takeIf { it.isNotBlank() })
         .joinToString("\n")
 
 /** Expansion is presentation-only; never save it as the user's preferred popup height. */

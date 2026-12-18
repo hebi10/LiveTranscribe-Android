@@ -35,7 +35,7 @@ import com.charles.livecaptionn.settings.CorrectionHighlightPalette
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CaptionAppearance(ui: MainUiState, viewModel: MainViewModel) {
-    val offlineTranslation = ui.settings.task == CaptionTask.TRANSLATE && !ui.usesOpenAi
+    val translation = ui.settings.task == CaptionTask.TRANSLATE
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("화면 테마", style = MaterialTheme.typography.titleMedium)
         HomeChoices(
@@ -47,7 +47,7 @@ internal fun CaptionAppearance(ui: MainUiState, viewModel: MainViewModel) {
         Text("자막 표시", style = MaterialTheme.typography.titleMedium)
         SettingToggle("시청 집중 모드", ui.settings.readingFocusMode,
             viewModel::updateReadingFocusMode)
-        Text(if (offlineTranslation) "최근 자막에서 가장 새 문장에 집중합니다. 원문과 2차 교정은 잠시 꺼지며 기존 설정은 유지됩니다."
+        Text(if (translation) "최근 자막에서 새 문장에 집중합니다. 원문을 잠시 숨깁니다."
             else "최근 자막에서 가장 새 문장에 집중합니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -67,65 +67,9 @@ internal fun CaptionAppearance(ui: MainUiState, viewModel: MainViewModel) {
         Text("글자 크기: " + ui.settings.textSizeSp.toInt() + "sp")
         Slider(value = ui.settings.textSizeSp, onValueChange = viewModel::updateTextSize,
             valueRange = 14f..40f)
-        if (offlineTranslation) {
+        if (translation) {
             SettingToggle("원문도 함께 표시", ui.settings.showOriginal,
                 viewModel::updateShowOriginal)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("2차 AI 자막 교정", style = MaterialTheme.typography.titleMedium)
-            SettingToggle("확정 자막을 한 번 더 다듬기", ui.settings.aiCorrectionEnabled,
-                viewModel::updateAiCorrectionEnabled)
-            Text("1차 번역은 바로 표시합니다. 시청 집중 모드 또는 번역 대기 중에는 2차 교정을 생략합니다. 별도 AI 모델을 다운로드하지 않습니다.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            SettingToggle("교정된 단어 색상 강조", ui.settings.correctionHighlightEnabled,
-                viewModel::updateCorrectionHighlightEnabled)
-            Text("강조 색상", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
-                for (swatch in CorrectionHighlightPalette.SWATCHES) {
-                    val selected = ui.settings.correctionHighlightColor == swatch.id
-                    val tint = Color(CorrectionHighlightPalette.colorInt(swatch.id, light))
-                    if (selected) FilledTonalButton(
-                        shape = RectangleShape,
-                        onClick = { viewModel.updateCorrectionHighlightColor(swatch.id) },
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
-                    ) { Text(swatch.label, color = tint) }
-                    else OutlinedButton(
-                        shape = RectangleShape,
-                        onClick = { viewModel.updateCorrectionHighlightColor(swatch.id) },
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
-                    ) { Text(swatch.label, color = tint) }
-                }
-            }
-            Text("강조 시간", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (duration in CorrectionHighlightPalette.DURATIONS_MS) {
-                    val selected = ui.settings.correctionHighlightDurationMs == duration
-                    val label = when (duration) {
-                        1000 -> "1초"
-                        1500 -> "1.5초"
-                        else -> "2초"
-                    }
-                    if (selected) FilledTonalButton(
-                        shape = RectangleShape,
-                        onClick = { viewModel.updateCorrectionHighlightDuration(duration) },
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
-                    ) { Text(label) }
-                    else OutlinedButton(
-                        shape = RectangleShape,
-                        onClick = { viewModel.updateCorrectionHighlightDuration(duration) },
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
-                    ) { Text(label) }
-                }
-            }
-            Text("기본값: 초록 · 1초. 강조가 끝나면 현재 자막 색상으로 복원합니다.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else if (ui.settings.task == CaptionTask.TRANSLATE) {
-            Text("OpenAI 번역은 한국어 자막만 표시합니다. 원문과 교정 설정은 오프라인 번역에 적용됩니다.",
-                style = MaterialTheme.typography.bodyMedium)
         }
         if (ui.settings.captionPlacement == CaptionPlacement.BUBBLE) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -167,7 +111,7 @@ internal fun CaptionAppearance(ui: MainUiState, viewModel: MainViewModel) {
                     ) { Text(size.toInt().toString() + "sp") }
                 }
             }
-            if (offlineTranslation) {
+            if (translation) {
                 SettingToggle("원문 함께 표시", ui.settings.bubbleShowOriginal,
                     viewModel::updateBubbleShowOriginal)
             }

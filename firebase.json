@@ -1,0 +1,11 @@
+{
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "실시간 영상 번역",
+        "supportEmail": "asdlkj0104@gmail.com",
+        "authorizedRedirectUris": []
+      }
+    }
+  }
+}

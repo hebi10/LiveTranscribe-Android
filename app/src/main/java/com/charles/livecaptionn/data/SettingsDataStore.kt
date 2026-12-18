@@ -66,8 +66,7 @@ class SettingsDataStore(private val context: Context) : SettingsRepository {
                 correctionHighlightEnabled = p[CORRECTION_HIGHLIGHT_ENABLED] ?: defaults.correctionHighlightEnabled,
                 correctionHighlightColor = CorrectionHighlightPalette.normalizeColor(p[CORRECTION_COLOR]),
                 correctionHighlightDurationMs = CorrectionHighlightPalette.normalizeDuration(p[CORRECTION_DURATION] ?: defaults.correctionHighlightDurationMs),
-                processingEngine = CaptionProcessingEngine.entries.firstOrNull { it.name == p[PROCESSING_ENGINE] }
-                    ?: defaults.processingEngine,
+                processingEngine = CaptionProcessingEngine.OPENAI,
                 task = CaptionTask.entries.firstOrNull { it.name == p[CAPTION_TASK] } ?: defaults.task
             )
         }
@@ -131,7 +130,8 @@ class SettingsDataStore(private val context: Context) : SettingsRepository {
         private val OVERLAY_THEME = stringPreferencesKey("overlay_theme")
         private val OVERLAY_FONT = stringPreferencesKey("overlay_font")
         private val PLACEMENT = stringPreferencesKey("caption_placement")
-        private val SAVE_HISTORY = booleanPreferencesKey("save_history")
+        // Never carry offline history consent over to online captions.
+        private val SAVE_HISTORY = booleanPreferencesKey("online_save_history")
         private val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
         private val AI_CORRECTION_ENABLED = booleanPreferencesKey("ai_correction_enabled")
         private val CORRECTION_HIGHLIGHT_ENABLED = booleanPreferencesKey("correction_highlight_enabled")

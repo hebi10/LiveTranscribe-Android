@@ -143,15 +143,16 @@ internal fun applyDirectCaption(
     runtime: CaptionRuntimeState,
     lineId: Long,
     text: String,
-    isFinal: Boolean
+    isFinal: Boolean,
+    original: String = ""
 ): CaptionRuntimeState {
     val existing = runtime.transcriptLines.firstOrNull { it.id == lineId }
     if (existing?.isFinal == true) return runtime
     val remaining = runtime.transcriptLines.filterNot { it.id == lineId }
     val recognized = runtime.captionTask == CaptionTask.TRANSCRIBE
-    val ordered = if (text.isBlank()) remaining else (remaining + CaptionRuntimeLine(
+    val ordered = if (text.isBlank() && original.isBlank()) remaining else (remaining + CaptionRuntimeLine(
         id = lineId,
-        originalText = if (recognized) text else "",
+        originalText = if (recognized) text else original,
         translatedText = if (recognized) "" else text,
         isFinal = isFinal
     )).sortedBy { it.id }
@@ -199,6 +200,8 @@ internal fun buildOverlayUiState(runtime: CaptionRuntimeState, settings: Caption
         phase = runtime.phase,
         stopping = runtime.stopping,
         statusDetail = runtime.actionableNotice,
+        remainingClock = runtime.remainingClock,
+        timeWarning = runtime.timeWarning,
         information = runtime.information,
         skippedTranslations = runtime.skippedTranslations,
         skippedSpeechSegments = runtime.skippedSpeechSegments,

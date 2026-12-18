@@ -5,218 +5,111 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString.Companion.toByteString
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
-internal interface OpenAiSocket {
-    val queuedBytes: Long
-    fun send(text: String): Boolean
-    fun close()
-    fun cancel()
-}
-
-internal interface OpenAiSocketListener {
-    fun onOpen()
-    fun onMessage(text: String)
-    fun onDisconnected(code: String)
-}
-
-internal sealed interface OpenAiConnection {
-    data class Connected(val socket: OpenAiSocket) : OpenAiConnection
-    data class Rejected(val code: String) : OpenAiConnection
-}
-
-internal class OpenAiCaptionSession(
-    task: CloudCaptionTask,
-    language: String,
-    private val connect: (OpenAiSocketListener) -> OpenAiConnection,
-    private val onEvent: (CloudCaptionEvent) -> Unit,
-    private val onTerminated: () -> Unit = {},
-    private val readyTimeoutMs: Long = 12_000,
-    private val finishTimeoutMs: Long = if (task == CloudCaptionTask.TRANSLATE) 4_000 else 10_000,
-    private val maxSessionMs: Long = 30 * 60_000L,
-) : CloudCaptionSession, OpenAiSocketListener {
-    private enum class State { NEW, CONNECTING, READY, FINISHING, TERMINAL }
-
-    private data class Update(
-        val events: List<CloudCaptionEvent>,
-        val socket: OpenAiSocket? = null,
-        val finished: Boolean? = null,
-    )
-
-    private val lock = Any()
-    private val protocol = OpenAiRealtimeProtocol(task, language)
-    private val timerScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+/** No audio is buffered across reconnects. Never invoke the capture owner under a socket lock. */
+internal class RelaySession(
+    private val task: CloudCaptionTask,
+    private val language: String,
+    private val ticket: suspend () -> String?,
+    private val transport: RelayTransport,
+    private val publish: (CloudCaptionEvent) -> Unit,
+) : CloudCaptionSession, WebSocketListener() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val started = AtomicBoolean()
+    private val done = AtomicBoolean()
     private val completion = CompletableDeferred<Boolean>()
-    private var socket: OpenAiSocket? = null
-    private var state = State.NEW
-    private var configurationSent = false
+    @Volatile private var wire: WebSocket? = null
+    @Volatile private var ready = false
+    @Volatile private var finishing = false
+    private var sequence = 0
 
     override fun start(): Boolean {
-        val failure = synchronized(lock) {
-            if (state != State.NEW) return false
-            state = State.CONNECTING
-            val connection = try {
-                connect(this)
-            } catch (_: RuntimeException) {
-                OpenAiConnection.Rejected("connection")
-            }
-            when (connection) {
-                is OpenAiConnection.Connected -> {
-                    socket = connection.socket
-                    armDeadlineLocked(readyTimeoutMs, "connection", State.CONNECTING)
-                    return true
-                }
-
-                is OpenAiConnection.Rejected -> failLocked(connection.code)
+        if (!started.compareAndSet(false, true) || language !in setOf("auto", "en", "ja")) return false
+        scope.launch {
+            try {
+                val token = ticket()
+                if (done.get()) return@launch
+                if (token == null) return@launch terminate(CloudCaptionEvent.Error("auth"))
+                val opened = transport.connect(token, this@RelaySession)
+                wire = opened
+                if (done.get()) opened.cancel()
+            } catch (failure: com.charles.livecaptionn.account.WalletFailure) {
+                terminate(CloudCaptionEvent.Error(captionHandshakeError(failure.code)))
+            } catch (_: Exception) {
+                terminate(CloudCaptionEvent.Error("connection"))
             }
         }
-        publish(failure)
-        return false
+        return true
     }
 
-    override fun onOpen() {
-        val failure = synchronized(lock) {
-            if (state != State.CONNECTING || configurationSent) return
-            if (!sendLocked(listOf(protocol.configuration()))) failLocked("connection")
-            else {
-                configurationSent = true
-                null
-            }
+    override fun onOpen(webSocket: WebSocket, response: Response) {
+        wire = webSocket
+        if (done.get()) return webSocket.cancel()
+        val start = JSONObject().put("type", "start").put("task", task.name.lowercase())
+            .put("language", language)
+        if (!webSocket.send(start.toString())) terminate(CloudCaptionEvent.Error("connection"))
+    }
+
+    override fun onMessage(webSocket: WebSocket, text: String) {
+        if (done.get()) return
+        val event = try { relayEvent(text) } catch (_: Exception) {
+            return terminate(CloudCaptionEvent.Error("connection"))
         }
-        failure?.let(::publish)
+        when (event) {
+            is CloudCaptionEvent.Error, CloudCaptionEvent.Closed -> terminate(event)
+            CloudCaptionEvent.Ready -> {
+                ready = true
+                publish(event)
+                val ms = JSONObject(text).optLong("remainingMs", -1)
+                if (ms >= 0) publish(CloudCaptionEvent.Balance(ms))
+            }
+            else -> if (ready) publish(event)
+        }
     }
 
     override fun offerPcm(bytes: ByteArray, length: Int): Boolean {
-        if (length !in 2..MAX_PCM_FRAME || length > bytes.size || length % 2 != 0) return false
-        val update = synchronized(lock) {
-            if (state != State.READY) return false
-            applyLocked(protocol.offerPcm(bytes, length))
-        }
-        publish(update)
-        return update.finished == null
+        val socket = wire ?: return false
+        if (!ready || finishing || done.get() || socket.queueSize() > 32_000L) return false
+        val frame = relayFrame(sequence, bytes, length) ?: return false
+        sequence++
+        return socket.send(frame.toByteString())
     }
 
     override suspend fun finish(): Boolean {
-        val update = synchronized(lock) {
-            when (state) {
-                State.NEW, State.CONNECTING -> terminateLocked(emptyList(), finished = false)
-                State.READY -> {
-                    state = State.FINISHING
-                    applyLocked(protocol.finishInput()).also {
-                        if (state == State.FINISHING) {
-                            armDeadlineLocked(finishTimeoutMs, "connection", State.FINISHING)
-                        }
-                    }
-                }
-
-                State.FINISHING, State.TERMINAL -> null
-            }
+        finishing = true
+        if (!ready) {
+            abort()
+            return true
         }
-        update?.let(::publish)
-        return completion.await()
+        if (!done.get() && wire?.send("""{"type":"finish"}""") != true) abort()
+        return withTimeoutOrNull(20_000) { completion.await() } ?: run { abort(); false }
     }
 
-    override fun abort() {
-        val update = synchronized(lock) {
-            if (state == State.TERMINAL) return
-            terminateLocked(emptyList(), finished = false)
-        }
-        publish(update)
-    }
+    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+        terminate(CloudCaptionEvent.Error(captionHandshakeError(response?.code)))
 
-    override fun onMessage(text: String) {
-        val update = synchronized(lock) {
-            if (state == State.TERMINAL || !configurationSent) return
-            applyLocked(protocol.receive(text))
-        }
-        publish(update)
-    }
+    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) =
+        terminate(CloudCaptionEvent.Error("connection"))
 
-    override fun onDisconnected(code: String) {
-        val update = synchronized(lock) {
-            if (state == State.NEW || state == State.TERMINAL) return
-            failLocked(code)
-        }
-        publish(update)
-    }
+    override fun abort() = terminate(null)
 
-    private fun applyLocked(update: OpenAiProtocolUpdate): Update {
-        if (!sendLocked(update.outbound)) return failLocked("connection")
-        val events = mutableListOf<CloudCaptionEvent>()
-        for (event in update.events) {
-            when (event) {
-                CloudCaptionEvent.Ready -> if (state == State.CONNECTING) {
-                    state = State.READY
-                    armDeadlineLocked(maxSessionMs, "quota", State.READY, State.FINISHING)
-                    events += event
-                }
-
-                is CloudCaptionEvent.Delta, is CloudCaptionEvent.Final -> {
-                    if (state == State.READY || state == State.FINISHING) events += event
-                }
-
-                CloudCaptionEvent.Closed -> return if (state == State.FINISHING) {
-                    terminateLocked(events + event, finished = true)
-                } else failLocked("connection")
-
-                is CloudCaptionEvent.Error -> return terminateLocked(events + stableError(event.code), finished = false)
-            }
-        }
-        return Update(events)
-    }
-
-    private fun sendLocked(messages: List<String>): Boolean {
-        if (messages.isEmpty()) return true
-        val current = socket ?: return false
-        val outgoingBytes = messages.sumOf { it.encodeToByteArray().size.toLong() }
-        return current.queuedBytes + outgoingBytes <= MAX_QUEUED_BYTES && messages.all(current::send)
-    }
-
-    private fun armDeadlineLocked(timeoutMs: Long, code: String, vararg activeStates: State) {
-        timerScope.launch {
-            delay(timeoutMs)
-            val failed = synchronized(lock) {
-                if (state !in activeStates) return@launch
-                failLocked(code)
-            }
-            publish(failed)
-        }
-    }
-
-    private fun failLocked(code: String) = terminateLocked(listOf(stableError(code)), finished = false)
-
-    private fun stableError(code: String) = CloudCaptionEvent.Error(when (code) {
-        "auth", "config", "connection", "quota", "upstream" -> code
-        else -> "upstream"
-    })
-
-    private fun terminateLocked(events: List<CloudCaptionEvent>, finished: Boolean): Update {
-        state = State.TERMINAL
-        timerScope.cancel()
-        return Update(events, socket, finished).also { socket = null }
-    }
-
-    // Do not hold the transport lock while calling the owning capture engine. The owner
-    // ignores callbacks that were in flight when it invalidated its session on pause or stop.
-    private fun publish(update: Update) {
-        val finished = update.finished
-        if (finished == null) {
-            update.events.forEach(onEvent)
-            return
-        }
+    private fun terminate(event: CloudCaptionEvent?) {
+        if (!done.compareAndSet(false, true)) return
+        val drained = event == CloudCaptionEvent.Closed && finishing
+        if (drained) wire?.close(1000, null) else wire?.cancel()
+        scope.cancel()
         try {
-            if (finished) update.socket?.close() else update.socket?.cancel()
-            onTerminated()
-            update.events.forEach(onEvent)
+            if (event != null) publish(event)
         } finally {
-            completion.complete(finished)
+            completion.complete(drained)
         }
-    }
-
-    private companion object {
-        const val MAX_PCM_FRAME = 6_400
-        // 24 kHz PCM16 expands to 64,000 base64 bytes per second before JSON overhead.
-        const val MAX_QUEUED_BYTES = 64_000L
     }
 }

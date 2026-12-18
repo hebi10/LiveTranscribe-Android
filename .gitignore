@@ -19,8 +19,10 @@ overlay_state.png
 # Vosk model blobs — downloaded locally, not committed
 /app/src/main/assets/models/
 
-# Google Services JSON — generated from CI secret GOOGLE_SERVICES_JSON_B64
+# Firebase CLI state and local Android configuration
 /app/google-services.json
+/.firebase/
+/firebase-debug*.log
 
 # local tooling artifacts
 /.playwright-mcp/
