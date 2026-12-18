@@ -1,0 +1,3 @@
+-r requirements-wallet.txt
+aiohttp>=3.12,<4
+uvicorn[standard]>=0.34,<1
