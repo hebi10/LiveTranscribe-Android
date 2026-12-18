@@ -73,6 +73,30 @@ class WalletPolicyTest {
         assertEquals("57분 30초", durationLabel(1800L - 750 + 2400))
     }
 
+    @Test fun ordinaryRefreshCannotUnlockCheckoutEvenIfItWasQueuedBeforeLaunch() {
+        val queue = WalletRefreshQueue()
+        val open = AccountState(configured = true, walletConfigured = true, signedIn = true,
+            remainingSeconds = 1800, checkoutOpen = true, prices = mapOf(30 to "1,500원"))
+        assertFalse(open.canCheckout)
+        assertFalse(queue.request(open.copy(busy = true, checkoutOpen = false), resolveCheckout = false))
+        assertFalse(queue.request(open, resolveCheckout = requireNotNull(queue.take())))
+        assertFalse(queue.request(open, resolveCheckout = false))
+        assertTrue(queue.request(open, resolveCheckout = true))
+        assertNull(queue.take())
+    }
+
+    @Test fun aPlayResultDuringLaunchSurvivesQueuedLifecycleRefreshes() {
+        val queue = WalletRefreshQueue()
+        val launching = AccountState(busy = true)
+        for (event in listOf(false, true, false)) {
+            assertFalse(queue.request(launching, resolveCheckout = event))
+        }
+        val open = launching.copy(busy = false, checkoutOpen = true)
+        assertTrue(queue.request(open, resolveCheckout = requireNotNull(queue.take())))
+        assertNull(queue.take())
+        assertTrue(queue.request(open.copy(checkoutOpen = false), resolveCheckout = false))
+    }
+
     @Test fun delayedCreditAllowsOnlyPreviouslyConfirmedTime() {
         val confirmed = AccountState(configured = true, walletConfigured = true, signedIn = true, remainingSeconds = 25L,
             prices = mapOf(30 to "1,500원"), history = listOf(TimeEntry("debit", -15L, 1L)))

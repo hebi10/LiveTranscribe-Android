@@ -25,7 +25,7 @@ internal class TimeReceipt(val productId: String, val token: String, val owner: 
 
 /** Shares the activity's Play client. Only the server grants time and consumes one-time purchases. */
 internal class TimeBilling(private val client: BillingClient) {
-    var onChanged: (() -> Unit)? = null
+    var onChanged: ((purchaseResult: Boolean) -> Unit)? = null
     private var closed = false
     private val ready get() = !closed && client.isReady
 

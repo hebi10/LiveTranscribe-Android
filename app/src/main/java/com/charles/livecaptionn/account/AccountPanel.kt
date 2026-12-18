@@ -89,9 +89,13 @@ fun AccountPanel(controller: AccountController, sessionBusy: Boolean, modifier: 
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!state.deletionRequested) {
                         if (state.prices.isEmpty()) {
-                            OutlinedButton(onClick = controller::refresh, enabled = !state.busy,
+                            OutlinedButton(onClick = controller::checkPurchases, enabled = !state.busy,
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                                Text(if (state.busy) "조회 중" else "다시 조회")
+                                Text(when {
+                                    state.busy -> "조회 중"
+                                    state.checkoutOpen -> "결제 결과 확인"
+                                    else -> "다시 조회"
+                                })
                             }
                         } else {
                             OutlinedButton(onClick = { dialog = PanelDialog.CHECKOUT },

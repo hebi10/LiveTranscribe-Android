@@ -84,6 +84,22 @@ internal fun AccountState.pendingCredit(failure: Exception): AccountState {
     return copy(prices = emptyMap(), message = "결제를 확인 중입니다. 잠시 후 다시 조회해 주세요.")
 }
 
+/** Main-thread only. An ordinary resume or connection event cannot resolve a Play sheet. */
+internal class WalletRefreshQueue {
+    private var pending: Boolean? = null
+
+    fun request(state: AccountState, resolveCheckout: Boolean): Boolean {
+        if (state.busy) {
+            // A result can arrive inside launchBillingFlow, before checkoutOpen is set.
+            pending = pending == true || resolveCheckout
+            return false
+        }
+        return !state.checkoutOpen || resolveCheckout
+    }
+
+    fun take(): Boolean? = pending.also { pending = null }
+}
+
 class AccountController(context: Context) {
     private val app = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -95,7 +111,7 @@ class AccountController(context: Context) {
     private val mutable = MutableStateFlow(identity())
     val state = mutable.asStateFlow()
     private var billing: TimeBilling? = null
-    private var refreshQueued = false
+    private val refreshQueue = WalletRefreshQueue()
     private var accountId: String? = null
     @Volatile private var walletUid: String? = null
 
@@ -130,7 +146,9 @@ class AccountController(context: Context) {
     internal fun bindBilling(subscription: SubscriptionController) {
         if (!walletConfigured) return
         billing?.onChanged = null
-        billing = subscription.timeBilling.also { it.onChanged = ::refresh }
+        billing = subscription.timeBilling.also { client ->
+            client.onChanged = { purchaseResult -> scheduleRefresh(resolveCheckout = purchaseResult) }
+        }
     }
 
     // Never cache Firebase tokens in settings, saved state, logs or intent extras.
@@ -170,10 +188,7 @@ class AccountController(context: Context) {
                 resetIdentity(message)
             } finally {
                 mutable.value = mutable.value.copy(busy = false)
-                if (refreshQueued) {
-                    refreshQueued = false
-                    refresh()
-                }
+                refreshQueue.take()?.let { scheduleRefresh(resolveCheckout = it) }
             }
         }
     }
@@ -212,17 +227,18 @@ class AccountController(context: Context) {
         }
     }
 
-    fun refresh() {
+    fun refresh() = scheduleRefresh(resolveCheckout = false)
+
+    // Explicit recovery for a lost Play callback. It never launches a new purchase.
+    internal fun checkPurchases() = scheduleRefresh(resolveCheckout = true)
+
+    private fun scheduleRefresh(resolveCheckout: Boolean) {
         // Billing callbacks and service shutdown can arrive off the main thread.
-        scope.launch { requestRefresh() }
+        scope.launch { requestRefresh(resolveCheckout) }
     }
 
-    private fun requestRefresh() {
-        if (auth == null) return
-        if (mutable.value.busy) {
-            refreshQueued = true
-            return
-        }
+    private fun requestRefresh(resolveCheckout: Boolean) {
+        if (auth == null || !refreshQueue.request(mutable.value, resolveCheckout)) return
         val uid = auth.currentUser?.uid
         if (!walletConfigured || uid == null) {
             resetIdentity(mutable.value.message)

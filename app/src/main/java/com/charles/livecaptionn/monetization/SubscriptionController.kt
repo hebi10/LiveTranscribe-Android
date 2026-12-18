@@ -44,10 +44,10 @@ internal class SubscriptionController(context: Context) {
             if (closed) return@PurchasesUpdatedListener
             // A time purchase must not change an existing ad-free entitlement.
             if (purchases?.any { p -> TimeProduct.catalog.any { it.id in p.products } } == true) {
-                notifyTimeChanged()
+                notifyTimeChanged(purchaseResult = true)
                 if (purchases.none { AdPlacementPolicy.PRODUCT_ID in it.products }) return@PurchasesUpdatedListener
             } else if (result.responseCode != BillingClient.BillingResponseCode.OK || purchases.isNullOrEmpty()) {
-                notifyTimeChanged()
+                notifyTimeChanged(purchaseResult = true)
             }
             if (result.responseCode == BillingClient.BillingResponseCode.OK && purchases != null) {
                 verifyPurchases(purchases)
@@ -65,8 +65,8 @@ internal class SubscriptionController(context: Context) {
 
     val timeBilling = TimeBilling(billing)
 
-    private fun notifyTimeChanged() {
-        timeBilling.onChanged?.invoke()
+    private fun notifyTimeChanged(purchaseResult: Boolean) {
+        timeBilling.onChanged?.invoke(purchaseResult)
     }
 
     fun start() {
@@ -90,7 +90,7 @@ internal class SubscriptionController(context: Context) {
                 if (result.responseCode == BillingClient.BillingResponseCode.OK) {
                     connected = true
                     refresh()
-                    notifyTimeChanged()
+                    notifyTimeChanged(purchaseResult = false)
                 } else {
                     ++refreshRevision
                     ++plansRevision
