@@ -1,10 +1,12 @@
 package com.charles.livecaptionn
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -209,15 +211,77 @@ class UiGap07FinalCaptureTest {
         assertTrue("Capture evidence not exported", exported.containsAll(captures + manifestName))
     }
 
+    /**
+     * Changing size and density can leave an Android 15 emulator's Pixel Launcher
+     * ANR above the app. Compose assertions still pass underneath. Only choose
+     * Wait on that exact system dialog, never dismiss an app failure or consent.
+     */
+    private fun awaitUncoveredWindow() {
+        val automation = instrumentation.uiAutomation
+        val info = requireNotNull(automation.serviceInfo)
+        val originalFlags = info.flags
+        info.flags = originalFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        automation.serviceInfo = info
+        try {
+            repeat(10) {
+                val roots = automation.windows.mapNotNull { it.root }
+                val launcher = roots.firstOrNull { root ->
+                    root.packageName?.toString() == "android" &&
+                        root.findAccessibilityNodeInfosByText("Pixel Launcher").any { title ->
+                            title.text?.toString()?.replace('’', '\'')?.replace(Regex("\\p{Cf}"), "")?.trim()
+                                ?.replace(Regex("\\s+"), " ") == "Pixel Launcher isn't responding"
+                        }
+                }
+                if (launcher != null) {
+                    val waitAction = launcher.findAccessibilityNodeInfosByText("Wait")
+                        .singleOrNull { it.text?.toString() == "Wait" && it.isVisibleToUser }
+                    checkNotNull(waitAction) { "Pixel Launcher is covering the app: Wait not found" }
+                    check(waitAction.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        "Could not wait for Pixel Launcher"
+                    }
+                    Thread.sleep(750)
+                } else if (automation.rootInActiveWindow?.packageName?.toString() ==
+                    instrumentation.targetContext.packageName) {
+                    return
+                } else {
+                    Thread.sleep(250)
+                }
+            }
+            error("A different window is covering the app; refusing to publish a screenshot")
+        } finally {
+            info.flags = originalFlags
+            automation.serviceInfo = info
+        }
+    }
+
+    // Also catch the observed system dialog if it appeared after the window check.
+    // Sample a read-only copy; the evidence is always the original full screenshot.
+    private fun verifyNoLauncherDialog(screenshot: Bitmap) {
+        val pixels = requireNotNull(screenshot.copy(Bitmap.Config.ARGB_8888, false))
+        try {
+            var matches = 0
+            for (ix in 1 until 24) for (iy in 1 until 32) {
+                if (pixels.getPixel(pixels.width * ix / 24, pixels.height * iy / 32) ==
+                    0xfff1f0f7.toInt()) matches++
+            }
+            check(matches < 50) { "Android system dialog obscured capture ($matches of 713 samples)" }
+        } finally {
+            pixels.recycle()
+        }
+    }
+
     private fun capture(folder: File, name: String, variant: Variant) {
         compose.waitForIdle()
         instrumentation.waitForIdleSync()
         instrumentation.uiAutomation.waitForIdle(1_000, 10_000)
         Thread.sleep(350)
+        if (Build.VERSION.SDK_INT == 35) awaitUncoveredWindow()
         val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {
             assertEquals(variant.width, screenshot.width)
             assertEquals(variant.height, screenshot.height)
+            if (Build.VERSION.SDK_INT == 35) verifyNoLauncherDialog(screenshot)
             File(folder, name).outputStream().use { stream ->
                 assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, stream))
             }
