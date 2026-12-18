@@ -38,6 +38,32 @@ class WalletPolicyTest {
         assertEquals("57분 30초", durationLabel(1800L - 750 + 2400))
     }
 
+    @Test fun delayedCreditAllowsOnlyPreviouslyConfirmedTime() {
+        val confirmed = AccountState(configured = true, signedIn = true, remainingSeconds = 25L,
+            prices = mapOf(30 to "1,500원"), history = listOf(TimeEntry("debit", -15L, 1L)))
+        for (error in listOf(WalletFailure(409), WalletFailure(429), WalletFailure(503),
+            java.net.SocketTimeoutException(), java.net.UnknownHostException())) {
+            val waiting = confirmed.pendingCredit(error)
+            assertTrue(waiting.canStart)
+            assertEquals(confirmed.remainingSeconds, waiting.remainingSeconds)
+            assertEquals(confirmed.history, waiting.history)
+            assertTrue(waiting.prices.isEmpty())
+            assertFalse(waiting.message.isNullOrBlank())
+            assertFalse(confirmed.copy(remainingSeconds = 0L).pendingCredit(error).canStart)
+            assertFalse(confirmed.copy(remainingSeconds = null).pendingCredit(error).canStart)
+            assertFalse(confirmed.copy(deletionRequested = true).pendingCredit(error).canStart)
+        }
+    }
+
+    @Test fun rejectedCreditAndCancelledRequestsStillFailClosed() {
+        val confirmed = AccountState(configured = true, signedIn = true, remainingSeconds = 25L)
+        for (failure in listOf(WalletFailure(400), WalletFailure(401), WalletFailure(403),
+            IllegalArgumentException(), javax.net.ssl.SSLHandshakeException("failed"),
+            kotlinx.coroutines.CancellationException("cancelled"))) {
+            assertSame(failure, assertThrows(Exception::class.java) { confirmed.pendingCredit(failure) })
+        }
+    }
+
     @Test fun onlyValidatedServerStateIsAccepted() {
         val valid = JSONObject().put("accountId", "a".repeat(64))
             .put("balanceSeconds", 1800).put("deletionRequested", false)

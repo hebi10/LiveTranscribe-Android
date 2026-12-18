@@ -342,6 +342,7 @@ fun MainScreen(
                                     ) { Text("저장된 번역 기록 관리") }
                             }
                         }
+                        LegacyStorageSettings(enabled = !sessionBusy)
                         Text("동의한 음성을 자막 서버와 OpenAI에 전송합니다. 음성과 자막은 광고·결제 요청에 포함하지 않습니다.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -399,12 +400,14 @@ fun MainScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (!setup.isVisible) {
-                        val engine = if (ui.runtime.running || ui.runtime.stopping)
-                            ui.runtime.processingEngine else ui.settings.processingEngine
                         val task = if (ui.runtime.running || ui.runtime.stopping)
                             ui.runtime.captionTask else ui.settings.task
-                        Text("${engine.optionLabel} · ${task.optionLabel}",
+                        Text("온라인 · ${task.optionLabel}",
                             style = MaterialTheme.typography.titleMedium)
+                        ui.runtime.remainingClock?.let { clock ->
+                            Text(ui.runtime.timeWarning ?: "남은 시간  $clock",
+                                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        }
                         Text(selectionLabel, fontWeight = FontWeight.Medium)
                         Text(statusLabel, style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)

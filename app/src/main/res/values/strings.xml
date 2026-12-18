@@ -4,5 +4,5 @@
     <string name="notification_channel_name">실시간 자막</string>
     <string name="notification_channel_desc">번역 자막 실행 중 표시되는 알림입니다.</string>
     <string name="notification_title">영상 번역 실행 중</string>
-    <string name="notification_text">음성을 기기 내에서 인식하고 번역하고 있습니다.</string>
+    <string name="notification_text">온라인으로 음성을 인식하고 번역하고 있습니다.</string>
 </resources>

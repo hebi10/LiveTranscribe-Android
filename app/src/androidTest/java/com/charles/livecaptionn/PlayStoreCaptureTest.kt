@@ -226,7 +226,7 @@ class PlayStoreCaptureTest {
                 canvas.drawColor(Color.rgb(17, 17, 17))
                 drawLauncherLayers(context, canvas, 64, 142, 216)
                 val title = "실시간 영상 번역"
-                val description = "기기 안에서 음성 인식 · 번역 자막"
+                val description = "온라인 음성 인식 · 한국어 자막"
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.WHITE
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)

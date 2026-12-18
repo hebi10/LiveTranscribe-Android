@@ -16,6 +16,10 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
+import java.io.EOFException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +51,17 @@ data class AccountState(
 ) {
     val canStart get() = configured && signedIn && !busy && !checkoutOpen && !deletionRequested &&
         (remainingSeconds ?: 0L) > 0
+}
+
+/** Called only after this refresh has obtained a wallet from the server for the same user. */
+internal fun AccountState.pendingCredit(failure: Exception): AccountState {
+    val retryable = when (failure) {
+        is WalletFailure -> failure.code in setOf(408, 409, 429) || failure.code in 500..599
+        is SocketTimeoutException, is SocketException, is UnknownHostException, is EOFException -> true
+        else -> false
+    }
+    if (!retryable) throw failure
+    return copy(prices = emptyMap(), message = "결제를 확인 중입니다. 잠시 후 다시 조회해 주세요.")
 }
 
 class AccountController(context: Context) {
@@ -195,8 +210,10 @@ class AccountController(context: Context) {
     }
 
     private suspend fun syncWallet() {
+        val uid = auth?.currentUser?.uid ?: throw WalletFailure(401)
         val bearer = token()
         val wallet = api.wallet(bearer)
+        if (auth.currentUser?.uid != uid) throw WalletFailure(401)
         applyWallet(wallet)
         if (wallet.deleting) return
         val play = billing
@@ -214,7 +231,15 @@ class AccountController(context: Context) {
                 ReceiptAction.VERIFY -> Unit
             }
             // The server verifies ownership, grants once and consumes. Never increment locally.
-            val confirmed = api.credit(bearer, receipt)
+            val confirmed = try {
+                api.credit(bearer, receipt)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                if (auth.currentUser?.uid != uid) throw WalletFailure(401)
+                mutable.value = mutable.value.pendingCredit(failure)
+                return
+            }
+            if (auth.currentUser?.uid != uid) throw WalletFailure(401)
             check(wallet.accountId == confirmed.accountId)
             applyWallet(confirmed)
             if (confirmed.deleting) return

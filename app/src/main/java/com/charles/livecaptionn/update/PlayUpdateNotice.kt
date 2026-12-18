@@ -145,7 +145,7 @@ internal fun AppVersionSettings(available: Boolean) {
         shape = RectangleShape, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
     ) { Text("업데이트 확인") }
     if (!available) {
-        Text("자막과 모델 준비가 끝난 뒤 확인할 수 있습니다.")
+        Text("자막을 종료한 뒤 확인할 수 있습니다.")
     } else if (result != ManualCheck.IDLE) {
         Text(result.label, style = MaterialTheme.typography.bodyMedium)
         if (result == ManualCheck.AVAILABLE && !updates.isPreview) {

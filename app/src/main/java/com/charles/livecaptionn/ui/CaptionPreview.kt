@@ -32,7 +32,6 @@ import com.charles.livecaptionn.overlay.popupOpacity
 import com.charles.livecaptionn.overlay.supportsPairedOriginal
 import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.CaptionPlacement
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.CaptionTask
 
@@ -41,7 +40,7 @@ internal data class PreviewText(val primary: String, val original: String?, val 
 internal fun CaptionSettings.previewText(placement: CaptionPlacement): PreviewText {
     val bubble = placement == CaptionPlacement.BUBBLE
     val translate = task == CaptionTask.TRANSLATE
-    val japanese = sourceLanguageCode == "ja" && !(translate && processingEngine == CaptionProcessingEngine.OPENAI)
+    val japanese = sourceLanguageCode == "ja"
     val sentence = if (japanese) "この端末で字幕を読んでいます。" else "I'm reading captions on this device."
     val focusCaption = readingFocusMode && (bubble || captionDisplayMode == CaptionDisplayMode.CAPTIONS)
     val includeOriginal = supportsPairedOriginal() && !focusCaption &&

@@ -179,7 +179,9 @@ internal class CloudSpeechPipeline(
     }
 
     private companion object {
-        const val READY_TIMEOUT_MS = 35_000L
+        // This includes Play Integrity warm-up (55 s), ticket HTTP (6 + 40 s) and socket setup.
+        // A pause or stop still detaches immediately. Only a ready session receives audio.
+        const val READY_TIMEOUT_MS = 125_000L
     }
 }
 

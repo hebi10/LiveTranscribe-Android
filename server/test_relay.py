@@ -21,11 +21,12 @@ class Credit:
         self.remaining_samples = samples
         self.used = []
         self.pending = 0
+        self.hold_limit = RATE * 10
         self.closed = False
 
     def reserve(self):
         assert not self.pending and not self.closed
-        self.pending = min(RATE * 10, self.remaining_samples)
+        self.pending = min(self.hold_limit, self.remaining_samples)
         return self.pending
 
     def settle(self, used):
@@ -50,10 +51,19 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.stream = LiveStream(self.socket, self.credit, self.provider, "translate")
 
     async def feed(self, *frames):
-        self.socket.receive.side_effect = [
+        messages = iter([
             *({"type": "websocket.receive", "bytes": frame} for frame in frames),
             {"type": "websocket.receive", "text": '{"type":"finish"}'},
-        ]
+        ])
+
+        async def receive():
+            message = next(messages, None)
+            if message is not None:
+                return message
+            # The Android client keeps the connection open for the final caption.
+            await asyncio.Event().wait()
+
+        self.socket.receive.side_effect = receive
         await play(self.stream)
 
     def emitted(self, kind):
@@ -140,6 +150,99 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(started.is_set())
         self.assertEqual(self.credit.used, [0])
         self.assertFalse(any(item["final"] for item in self.emitted("caption")))
+
+    async def test_disconnect_after_finish_cancels_translation_and_releases_credit(self):
+        started = asyncio.Event()
+        messages = iter([
+            {"type": "websocket.receive", "bytes": packet(0, 1600)},
+            {"type": "websocket.receive", "text": '{"type":"finish"}'},
+        ])
+
+        async def receive():
+            message = next(messages, None)
+            if message is not None:
+                return message
+            await started.wait()
+            return {"type": "websocket.disconnect", "code": 1001}
+
+        async def translate(_):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.socket.receive.side_effect = receive
+        self.provider.translate.side_effect = translate
+        with self.assertRaisesRegex(RelayError, "connection"):
+            await asyncio.wait_for(play(self.stream), timeout=2)
+        self.assertTrue(started.is_set())
+        self.assertEqual(self.credit.used, [0])
+        self.assertFalse(any(item["final"] for item in self.emitted("caption")))
+
+    async def test_audio_after_finish_never_enters_provider(self):
+        self.socket.receive.side_effect = [
+            {"type": "websocket.receive", "text": '{"type":"finish"}'},
+            {"type": "websocket.receive", "bytes": packet(0, 1600)},
+        ]
+        with self.assertRaisesRegex(RelayError, "config"):
+            await play(self.stream)
+        self.provider.append.assert_not_awaited()
+        self.assertEqual(self.credit.used, [0])
+
+    async def test_four_seconds_of_android_frames_can_wait_for_provider_and_finish(self):
+        # Force the first 3 s commit to block at a hold boundary until all forty
+        # 100 ms frames have arrived. No sleeps and no live socket or provider.
+        queued = asyncio.Event()
+        translating = asyncio.Event()
+        closed = asyncio.Event()
+        sequence = 0
+        finished = False
+        self.credit.hold_limit = 3 * RATE
+
+        async def translate(_):
+            translating.set()
+            await queued.wait()
+            return "번역"
+
+        async def receive():
+            nonlocal sequence, finished
+            if sequence >= 30:
+                await translating.wait()
+            if sequence < 70:
+                sequence += 1
+                return {"type": "websocket.receive", "bytes": packet(sequence - 1, 1600)}
+            if not finished:
+                finished = True
+                queued.set()
+                return {"type": "websocket.receive", "text": '{"type":"finish"}'}
+            await closed.wait()
+            return {"type": "websocket.disconnect", "code": 1000}
+
+        async def send(data):
+            if data["type"] == "closed":
+                closed.set()
+
+        self.socket.receive.side_effect = receive
+        self.socket.send_json.side_effect = send
+        self.provider.translate.side_effect = translate
+        with patch("relay.check_pace"):
+            await asyncio.wait_for(play(self.stream), timeout=2)
+        self.assertEqual(self.credit.used, [3 * RATE, 3 * RATE, RATE])
+        self.assertEqual(len(self.emitted("closed")), 1)
+
+    async def test_large_frames_cannot_bypass_audio_byte_limit(self):
+        with patch("relay.check_pace"), self.assertRaisesRegex(RelayError, "connection"):
+            await self.feed(*(packet(i, RATE) for i in range(13)))
+        self.assertEqual(sum(self.credit.used), 0)
+
+    async def test_tiny_frames_are_bounded_even_before_audio_byte_limit(self):
+        with self.assertRaisesRegex(RelayError, "connection"):
+            await self.feed(*(packet(i, 1) for i in range(129)))
+        self.assertEqual(sum(self.credit.used), 0)
+
+    async def test_stale_backlog_is_not_forwarded_or_billed(self):
+        with patch("relay.MAX_QUEUE_AGE", -1), self.assertRaisesRegex(RelayError, "connection"):
+            await self.feed(packet(0, RATE))
+        self.provider.append.assert_not_awaited()
+        self.assertEqual(sum(self.credit.used), 0)
 
     async def test_disconnect_preserves_already_delivered_caption(self):
         delivered = asyncio.Event()

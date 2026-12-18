@@ -61,13 +61,14 @@ jobs:
           set +e
           ./gradlew --no-daemon -PplayCaptureAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.charles.livecaptionn.PlayStoreCaptureTest -Pandroid.testInstrumentationRunnerArguments.captureRevision="$GITHUB_SHA" connectedDebugAndroidTest
           capture_status=$?
-          adb logcat -d > play-captures/logcat.txt
-          adb pull /sdcard/Download/hebi-play-captures/. play-captures/
+          # Gradle can return before the emulator is back online. Preserve every test and pull status.
+          timeout 45s adb wait-for-device && adb logcat -d > play-captures/logcat.txt
+          timeout 45s adb wait-for-device && adb pull /sdcard/Download/hebi-play-captures/. play-captures/
           pull_status=$?
           if [ "$capture_status" -eq 0 ] && [ "$pull_status" -eq 0 ]; then
             ./gradlew --no-daemon -PplayCaptureAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.charles.livecaptionn.OverlayVisualCaptureTest connectedDebugAndroidTest
             overlay_status=$?
-            adb pull /sdcard/Download/hebi-overlay-captures/. play-captures/
+            timeout 45s adb wait-for-device && adb pull /sdcard/Download/hebi-overlay-captures/. play-captures/
             overlay_pull_status=$?
           else
             overlay_status=1
@@ -76,7 +77,7 @@ jobs:
           if [ "$overlay_status" -eq 0 ] && [ "$overlay_pull_status" -eq 0 ]; then
             ./gradlew --no-daemon -PplayCaptureAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.charles.livecaptionn.HistoryUiCaptureTest connectedDebugAndroidTest
             history_status=$?
-            adb pull /sdcard/Download/hebi-history-qa-captures/. play-captures/
+            timeout 45s adb wait-for-device && adb pull /sdcard/Download/hebi-history-qa-captures/. play-captures/
             history_pull_status=$?
           else
             history_status=1
@@ -175,7 +176,7 @@ jobs:
                   "inferenceVerified": False,
                   "screenshots": evidence,
                   "notCaptured": [
-                      "model download success or failure",
+                      "Firebase sign-in and Play test purchases",
                       "real microphone or video audio recognition",
                       "real translated captions",
                       "permission denial and recovery",

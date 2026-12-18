@@ -2,34 +2,19 @@ package com.charles.livecaptionn.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import com.charles.livecaptionn.settings.AudioSource
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 
 internal val CaptionTask.optionLabel: String
@@ -38,13 +23,6 @@ internal val CaptionTask.optionLabel: String
         CaptionTask.TRANSLATE -> "한국어 번역"
     }
 
-internal val CaptionProcessingEngine.optionLabel: String
-    get() = when (this) {
-        CaptionProcessingEngine.OFFLINE -> "오프라인"
-        CaptionProcessingEngine.OPENAI -> "온라인"
-    }
-
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CaptionProcessingSettings(
     ui: MainUiState,

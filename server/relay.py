@@ -17,6 +17,11 @@ app.include_router(router)
 MAX_TURN = 3 * RATE
 QUIET_END = 550 * RATE // 1000
 SILENCE_LIMIT = 10 * RATE
+# Android normally writes 100 ms frames. Bound both memory and actual wait
+# time without blocking the reader that also observes consent withdrawal.
+MAX_QUEUED_FRAMES = 128
+MAX_QUEUED_BYTES = 12 * RATE * 2
+MAX_QUEUE_AGE = 8.0
 ERROR_CODES = {"auth", "balance", "busy", "upstream", "silence", "config", "connection"}
 
 
@@ -56,6 +61,7 @@ class LiveStream:
         self.deadline = 0.0
         self.has_voice = False
         self.unrecognized = 0
+        self.queued_bytes = 0
 
     async def reserve(self):
         self.deadline = asyncio.get_running_loop().time() + 27
@@ -175,32 +181,55 @@ class LiveStream:
         await self._write(pcm)
 
 
-async def read_frames(socket: WebSocket, frames: asyncio.Queue):
-    # Continue observing disconnects while an ASR commit or translation is in
-    # flight. The queue is bounded and belongs only to this socket.
-    while True:
-        message = await socket.receive()
-        if message["type"] != "websocket.receive":
-            raise RelayError("connection")
-        await frames.put(message)
-        if message.get("bytes") is None:
-            return  # finish is the only allowed text message after start
+async def read_frames(stream: LiveStream, frames: asyncio.Queue, worker: asyncio.Task):
+    # A finish marker closes input only. Keep reading for a disconnect until
+    # the worker delivers the last caption and confirms settlement.
+    finishing = False
+    try:
+        while True:
+            message = await stream.socket.receive()
+            if message["type"] != "websocket.receive":
+                raise RelayError("connection")
+            if finishing:
+                raise RelayError("config")
+            pcm = message.get("bytes")
+            if pcm is None:
+                text = message.get("text") or ""
+                try:
+                    if len(text) > 64 or json.loads(text) != {"type": "finish"}:
+                        raise RelayError("config")
+                except ValueError:
+                    raise RelayError("config") from None
+                finishing = True
+            else:
+                if not 6 <= len(pcm) <= RATE * 2 + 4 or len(pcm) % 2:
+                    raise RelayError("config")
+                stream.queued_bytes += len(pcm) - 4
+                if frames.qsize() >= MAX_QUEUED_FRAMES or stream.queued_bytes > MAX_QUEUED_BYTES:
+                    raise RelayError("connection")
+            # One extra slot is reserved for the finish marker.
+            frames.put_nowait((time.monotonic(), pcm))
+    except Exception:
+        # Never process stale audio while waiting for the supervisor to wake.
+        if not worker.done():
+            worker.cancel()
+            if stream.pending is not None:
+                stream.pending.cancel()
+        raise
 
 
 async def consume_frames(stream: LiveStream, frames: asyncio.Queue):
     while True:
         # Apply the lease limit even if a peer trickles sub-frame messages.
         async with asyncio.timeout_at(stream.deadline):
-            message = await asyncio.wait_for(frames.get(), timeout=5)
-            if message.get("bytes") is not None:
-                await stream.audio(message["bytes"])
+            async with asyncio.timeout(5):
+                arrived, pcm = await frames.get()
+            if time.monotonic() - arrived > MAX_QUEUE_AGE:
+                raise RelayError("connection")
+            if pcm is not None:
+                stream.queued_bytes -= len(pcm) - 4
+                await stream.audio(pcm)
                 continue
-            text = message.get("text") or ""
-            try:
-                if len(text) > 64 or json.loads(text) != {"type": "finish"}:
-                    raise RelayError("config")
-            except ValueError:
-                raise RelayError("config")
             await stream.commit()
             await stream.drain()
             remaining = await stream.settle()
@@ -216,17 +245,20 @@ async def play(stream: LiveStream):
             "type": "ready", "remainingMs": remaining_ms(stream.account.remaining_samples),
         })
         stream.started = time.monotonic()
-        frames = asyncio.Queue(maxsize=10)
-        reader = asyncio.create_task(read_frames(stream.socket, frames))
+        frames = asyncio.Queue(maxsize=MAX_QUEUED_FRAMES + 1)
         worker = asyncio.create_task(consume_frames(stream, frames))
+        reader = asyncio.create_task(read_frames(stream, frames, worker))
         try:
             done, _ = await asyncio.wait((reader, worker), return_when=asyncio.FIRST_COMPLETED)
-            if reader in done:
-                await reader  # disconnect cancels the worker, normal finish drains it
+            # A client may close immediately upon receiving "closed". Prefer
+            # the worker's result if the terminal messages crossed in flight.
+            if reader in done and (not worker.done() or worker.cancelled()):
+                await reader
             await worker
         finally:
             reader.cancel()
-            worker.cancel()
+            if not worker.done() and not worker.cancelling():
+                worker.cancel()
             await asyncio.gather(reader, worker, return_exceptions=True)
     finally:
         # Pause/revocation and abrupt disconnect skip the final commit. Only

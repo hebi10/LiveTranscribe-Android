@@ -35,7 +35,7 @@ object KoreanUiStrings {
         "Enlarge caption window" to "자막 창 크게",
         "Shrink caption window" to "자막 창 작게",
         "Captioning in progress" to "영상 번역 실행 중",
-        "Listening and translating speech." to "기기 내부에서 실시간 번역 중",
+        "Listening and translating speech." to "온라인으로 실시간 번역 중",
         "Pause/Resume" to "일시정지/재개",
         "Stop" to "중지",
         "Listening" to "음성 인식 중",
