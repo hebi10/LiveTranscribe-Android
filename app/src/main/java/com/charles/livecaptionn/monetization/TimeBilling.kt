@@ -75,7 +75,7 @@ internal class TimeBilling(private val client: BillingClient) {
         val product = TimeProduct.catalog.singleOrNull { it.id == productId } ?: return null
         if (productType != BillingClient.ProductType.INAPP) return null
         return oneTimePurchaseOfferDetailsList?.singleOrNull()?.takeIf {
-            it.rentalDetails == null && it.preorderDetails == null && it.offerToken.isNotBlank() &&
+            it.rentalDetails == null && it.preorderDetails == null && !it.offerToken.isNullOrBlank() &&
                 it.formattedPrice.isNotBlank() && product.accepts(it.priceCurrencyCode, it.priceAmountMicros)
         }
     }
@@ -94,7 +94,7 @@ internal class TimeBilling(private val client: BillingClient) {
         val params = BillingFlowParams.newBuilder()
             .setObfuscatedAccountId(accountId)
             .setProductDetailsParamsList(listOf(BillingFlowParams.ProductDetailsParams.newBuilder()
-                .setProductDetails(detail).setOfferToken(offer.offerToken).build()))
+                .setProductDetails(detail).setOfferToken(offer.offerToken ?: return false).build()))
             .build()
         return client.launchBillingFlow(activity, params).responseCode == BillingClient.BillingResponseCode.OK
     }

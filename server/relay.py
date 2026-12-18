@@ -67,8 +67,14 @@ class LiveStream:
     async def settle(self):
         if self.held:
             self.held = 0
-            remaining = await asyncio.to_thread(self.account.settle, self.delivered)
-            return remaining
+            # Cancelling a coroutine cannot cancel a running Firestore thread. Do
+            # not let session.close race a debit for already delivered captions.
+            write = asyncio.create_task(asyncio.to_thread(self.account.settle, self.delivered))
+            try:
+                return await asyncio.shield(write)
+            except asyncio.CancelledError:
+                await write
+                raise
         return self.account.remaining_samples
 
     async def _complete(self, turn_id, samples):
@@ -129,6 +135,11 @@ class LiveStream:
                 await self.socket.send_json({"type": "balance", "remainingMs": remaining_ms(remaining)})
                 if remaining == 0:
                     raise RelayError("balance")
+                # A short final hold with no transcript did not spend any time.
+                # Do not split the rest of this frame into repeated tiny, padded
+                # ASR requests against the same remaining sample(s).
+                if self.delivered == 0:
+                    raise RelayError("silence")
                 await self.reserve()
 
     async def audio(self, frame: bytes):
@@ -154,13 +165,48 @@ class LiveStream:
             return
         if self.has_voice and self.silent:
             # Assign an inter-phrase gap to the next successful caption. It is
-            # never charged on its own and cannot consume the final audio sample.
-            gap = min(self.silent, self.held - self.sent - 1)
+            # never charged on its own. Prioritize the real frame over the gap
+            # when only a fraction of a second is left in the current hold.
+            gap = min(self.silent, max(0, self.held - self.sent - len(pcm) // 2))
             self.sent += gap
             self.gap += gap
         self.silent = 0
         self.has_voice = True
         await self._write(pcm)
+
+
+async def read_frames(socket: WebSocket, frames: asyncio.Queue):
+    # Continue observing disconnects while an ASR commit or translation is in
+    # flight. The queue is bounded and belongs only to this socket.
+    while True:
+        message = await socket.receive()
+        if message["type"] != "websocket.receive":
+            raise RelayError("connection")
+        await frames.put(message)
+        if message.get("bytes") is None:
+            return  # finish is the only allowed text message after start
+
+
+async def consume_frames(stream: LiveStream, frames: asyncio.Queue):
+    while True:
+        # Apply the lease limit even if a peer trickles sub-frame messages.
+        async with asyncio.timeout_at(stream.deadline):
+            message = await asyncio.wait_for(frames.get(), timeout=5)
+            if message.get("bytes") is not None:
+                await stream.audio(message["bytes"])
+                continue
+            text = message.get("text") or ""
+            try:
+                if len(text) > 64 or json.loads(text) != {"type": "finish"}:
+                    raise RelayError("config")
+            except ValueError:
+                raise RelayError("config")
+            await stream.commit()
+            await stream.drain()
+            remaining = await stream.settle()
+            await stream.socket.send_json({"type": "balance", "remainingMs": remaining_ms(remaining)})
+            await stream.socket.send_json({"type": "closed"})
+            return
 
 
 async def play(stream: LiveStream):
@@ -170,28 +216,18 @@ async def play(stream: LiveStream):
             "type": "ready", "remainingMs": remaining_ms(stream.account.remaining_samples),
         })
         stream.started = time.monotonic()
-        while True:
-            # Socket idle limit and hard lease margin both apply even if an
-            # untrusted client trickles sub-frame messages.
-            async with asyncio.timeout_at(stream.deadline):
-                message = await asyncio.wait_for(stream.socket.receive(), timeout=5)
-                if message["type"] != "websocket.receive":
-                    raise RelayError("connection")
-                if message.get("bytes") is not None:
-                    await stream.audio(message["bytes"])
-                    continue
-                text = message.get("text") or ""
-                try:
-                    if len(text) > 64 or json.loads(text) != {"type": "finish"}:
-                        raise RelayError("config")
-                except ValueError:
-                    raise RelayError("config")
-                await stream.commit()
-                await stream.drain()
-                remaining = await stream.settle()
-                await stream.socket.send_json({"type": "balance", "remainingMs": remaining_ms(remaining)})
-                await stream.socket.send_json({"type": "closed"})
-                return
+        frames = asyncio.Queue(maxsize=10)
+        reader = asyncio.create_task(read_frames(stream.socket, frames))
+        worker = asyncio.create_task(consume_frames(stream, frames))
+        try:
+            done, _ = await asyncio.wait((reader, worker), return_when=asyncio.FIRST_COMPLETED)
+            if reader in done:
+                await reader  # disconnect cancels the worker, normal finish drains it
+            await worker
+        finally:
+            reader.cancel()
+            worker.cancel()
+            await asyncio.gather(reader, worker, return_exceptions=True)
     finally:
         # Pause/revocation and abrupt disconnect skip the final commit. Only
         # captions already handed to the client survive cancellation.

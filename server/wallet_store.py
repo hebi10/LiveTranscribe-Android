@@ -102,6 +102,9 @@ def grant(owner: str, token: str, product: str, consumed: bool) -> bool:
             if row.get("refunded") or row.get("owner") != owner or row.get("product") != product:
                 raise WalletError("forbidden")
             return not row["consumed"]
+        # A delayed purchase may complete after a deletion request. Check in
+        # this transaction, without stranding existing consumption retries.
+        account.require_active()
         if consumed or not account.data.get("preparedMs"):
             raise WalletError("forbidden")
         account.credit(key, product)

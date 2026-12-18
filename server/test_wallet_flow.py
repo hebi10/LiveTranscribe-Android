@@ -8,7 +8,7 @@ from cryptography.fernet import Fernet
 
 from test_wallet import purchase
 import wallet
-from wallet_ledger import BLOCK, WalletError
+from wallet_ledger import BLOCK, CONSUMED, WalletError
 import wallet_play as play
 import wallet_store as store
 
@@ -21,6 +21,13 @@ class Documents:
 
     def doc(self, name, key):
         return name, key
+
+    def collection(self, group):
+        def stream():
+            for (name, key), value in list(self.data.items()):
+                if name == group:
+                    yield Mock(id=key, to_dict=lambda data=value: deepcopy(data))
+        return Mock(stream=stream)
 
     def ref(self, name, key):
         target = self.doc(name, key)
@@ -67,7 +74,7 @@ class WalletFlow(unittest.TestCase):
     def setUp(self):
         self.db = Documents()
         self.mock = self.enterContext(patch.object(store, "backend", return_value=(
-            None, None, Fernet(Fernet.generate_key()))))
+            None, self.db, Fernet(Fernet.generate_key()))))
         self.enterContext(patch.object(store, "doc", self.db.ref))
         self.enterContext(patch.object(store, "transact", self.db.transact))
         store.prepare(self.owner)
@@ -80,7 +87,8 @@ class WalletFlow(unittest.TestCase):
 
     def test_consume_retry_credits_only_once(self):
         with patch.object(play, "play", side_effect=[
-            purchase(), WalletError("unavailable"), purchase(), {}, purchase()
+            purchase(), WalletError("unavailable"), purchase(), WalletError("unavailable"),
+            purchase(), {}, purchase()
         ]) as publisher:
             play.credit(self.owner, self.product, self.token)
             self.assertEqual(self.balance(), 1800)
@@ -90,9 +98,65 @@ class WalletFlow(unittest.TestCase):
             self.assertEqual(self.balance(), 1800)
             self.assertNotIn((store.RETRIES, store.digest(self.token)), self.db.data)
             play.credit(self.owner, self.product, self.token)
-            self.assertEqual(publisher.call_count, 5)
+            self.assertEqual(publisher.call_count, 7)
             self.assertEqual(self.balance(), 1800)
             self.assertEqual(len(store.snapshot(self.owner)["history"]), 1)
+
+    def test_lost_consume_response_rechecks_play_without_second_post(self):
+        result = purchase()
+        result["productLineItem"][0]["productOfferDetails"]["consumptionState"] = CONSUMED
+        with patch.object(play, "play", side_effect=[
+            purchase(), WalletError("unavailable"), result
+        ]) as api:
+            play.credit(self.owner, self.product, self.token)
+        self.assertEqual(api.call_count, 3)
+        self.assertEqual(self.balance(), 1800)
+        self.assertNotIn((store.RETRIES, store.digest(self.token)), self.db.data)
+
+    def test_consumption_retried_immediately_if_still_unconsumed(self):
+        with patch.object(play, "play", side_effect=[
+            purchase(), WalletError("unavailable"), purchase(), {}
+        ]) as api:
+            play.credit(self.owner, self.product, self.token)
+        self.assertEqual([len(call.args) for call in api.call_args_list], [1, 2, 1, 2])
+        self.assertEqual(self.balance(), 1800)
+        self.assertNotIn((store.RETRIES, store.digest(self.token)), self.db.data)
+
+    def test_cancel_during_consume_revokes_only_remaining_lot(self):
+        with patch.object(play, "play", side_effect=[
+            purchase(), WalletError("unavailable"), purchase("CANCELLED")
+        ]):
+            play.credit(self.owner, self.product, self.token)
+        self.assertEqual(self.balance(), 0)
+        self.assertNotIn((store.RETRIES, store.digest(self.token)), self.db.data)
+        with self.assertRaises(WalletError):
+            self.add()
+
+    def test_void_page_error_does_not_block_time_sensitive_consumption(self):
+        self.add()
+        def respond(path, method="GET"):
+            if path.startswith("voidedpurchases?"):
+                raise WalletError("unavailable")
+            return {} if method == "POST" else purchase()
+        with patch.object(play, "play", side_effect=respond):
+            with self.assertRaises(WalletError):
+                play.reconcile()
+        self.assertEqual(self.balance(), 1800)
+        self.assertNotIn((store.RETRIES, store.digest(self.token)), self.db.data)
+
+    def test_bad_queue_item_and_bad_void_do_not_block_other_refunds(self):
+        self.add()
+        self.db.data[(store.RETRIES, "bad")] = {"tokenCiphertext": b"invalid"}
+        def respond(path, method="GET"):
+            if path.startswith("voidedpurchases?"):
+                return {"voidedPurchases": [{}, {"purchaseToken": self.token}]}
+            raise WalletError("unavailable")
+        with patch.object(play, "play", side_effect=respond):
+            with self.assertRaises(WalletError):
+                play.reconcile()
+        self.assertEqual(self.balance(), 0)
+        self.assertNotIn((store.RETRIES, store.digest(self.token)), self.db.data)
+        self.assertIn((store.RETRIES, "bad"), self.db.data)
 
     def test_reject_unknown_consumed_and_cross_account_replay(self):
         with self.assertRaises(WalletError):
@@ -138,6 +202,25 @@ class WalletFlow(unittest.TestCase):
             store.prepare(self.owner)
         with self.assertRaises(WalletError):
             store.redeem(ticket)
+
+    def test_late_approval_after_deletion_creates_no_entitlement_or_consumption(self):
+        store.deletion(self.owner, "fixture")
+        with patch.object(play, "play", return_value=purchase()) as api:
+            with self.assertRaisesRegex(WalletError, "forbidden"):
+                play.credit(self.owner, self.product, self.token)
+        self.assertEqual(api.call_count, 1)
+        self.assertEqual(self.balance(), 0)
+        for collection in (store.RECEIPTS, store.RETRIES):
+            self.assertNotIn((collection, store.digest(self.token)), self.db.data)
+
+    def test_deletion_does_not_duplicate_or_strand_a_previously_granted_receipt(self):
+        self.add()
+        store.deletion(self.owner, "fixture")
+        with patch.object(play, "play", side_effect=[purchase(), {}]):
+            play.credit(self.owner, self.product, self.token)
+        self.assertEqual(self.balance(), 1800)
+        self.assertNotIn((store.RETRIES, store.digest(self.token)), self.db.data)
+        self.assertEqual(len(store.snapshot(self.owner)["history"]), 1)
 
     def test_tickets_expire_even_before_ttl_cleanup(self):
         self.add()

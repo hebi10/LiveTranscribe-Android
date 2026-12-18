@@ -53,6 +53,9 @@ import androidx.compose.ui.platform.LocalDensity
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -123,7 +126,8 @@ fun CaptionScreen(
     val pairedOriginal = currentTask == CaptionTask.TRANSLATE
     val focusCaption = displaySettings.readingFocusMode && displaySettings.captionDisplayMode == CaptionDisplayMode.CAPTIONS
     val startAction = if (ui.settings.task == CaptionTask.TRANSCRIBE) "자막 시작" else "번역 시작"
-    val notice = listOfNotNull(ui.runtime.actionableNotice, ui.runtime.restartNotice,
+    val remaining = presentation.remainingClock?.takeUnless { reviewOnly }?.let { "$it 남음" }
+    val notice = listOfNotNull(remaining, ui.runtime.actionableNotice, ui.runtime.restartNotice,
         ui.runtime.information).distinct().joinToString("\n\n")
     val suggestion = ui.runtime.suggestedLanguageCode
     // Regular timing updates remain in the details dialog. They aren't user alerts.
@@ -164,6 +168,7 @@ fun CaptionScreen(
                             if (!compact && !reviewOnly) Text(when {
                                 suggestion != null -> "언어 전환 추천 · 자세히"
                                 needsAttention -> "알림 · 자세히 보기"
+                                remaining != null -> "이용 시간 $remaining"
                                 currentEngine == CaptionProcessingEngine.OPENAI -> "OpenAI · 분할 자막"
                                 else -> "분할 자막"
                             }, style = MaterialTheme.typography.labelSmall,
@@ -175,8 +180,12 @@ fun CaptionScreen(
                                     Box(Modifier.padding(end = 6.dp).size(8.dp)
                                         .background(if (dark) Color(0xFF43CA71) else Color(0xFF14763A), CircleShape))
                                 }
-                                Text(if (reviewOnly) "마지막 자막"
-                                    else if (compact && (suggestion != null || needsAttention)) "알림 · $status" else status,
+                                Text(when {
+                                    reviewOnly -> "마지막 자막"
+                                    compact && (suggestion != null || needsAttention) -> "알림 · $status"
+                                    compact && remaining != null && !ui.runtime.paused -> remaining
+                                    else -> status
+                                },
                                     style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -198,6 +207,12 @@ fun CaptionScreen(
                 }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (!reviewOnly) presentation.timeWarning?.let {
+                    Text(it, style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite })
+                }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     if (messages.isEmpty()) {
                         Column(
@@ -275,6 +290,7 @@ fun CaptionScreen(
         text = {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                 Text("분할 화면", style = MaterialTheme.typography.labelLarge)
+                if (remaining != null) Text("이용 시간 $remaining")
                 if (!following && messages.isNotEmpty()) TextButton(
                     onClick = { readingView?.showLatest(); showMore = false }, modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("최신 자막으로 이동") }

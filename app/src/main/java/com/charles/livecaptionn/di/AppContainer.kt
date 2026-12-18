@@ -16,6 +16,7 @@ import com.charles.livecaptionn.data.TranscriptHistoryStore
 import com.charles.livecaptionn.data.HistoryRecordingGate
 import kotlinx.coroutines.flow.first
 import com.charles.livecaptionn.account.AccountController
+import com.charles.livecaptionn.service.CaptionRuntimeStore
 
 class AppContainer(context: Context) {
     val settingsRepository: SettingsRepository = SettingsDataStore(context.applicationContext)

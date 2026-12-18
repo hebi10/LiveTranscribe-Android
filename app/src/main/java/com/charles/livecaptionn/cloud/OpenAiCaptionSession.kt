@@ -90,7 +90,7 @@ internal class RelaySession(
             return true
         }
         if (!done.get() && wire?.send("""{"type":"finish"}""") != true) abort()
-        return withTimeoutOrNull(12_000) { completion.await() } ?: run { abort(); false }
+        return withTimeoutOrNull(20_000) { completion.await() } ?: run { abort(); false }
     }
 
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =

@@ -1,4 +1,5 @@
 """Offline exercises only: no HTTP, Firebase credentials or provider keys."""
+import asyncio
 import struct
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -94,6 +95,72 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.emitted("balance")[-1]["remainingMs"], 0)
         self.assertEqual(sum(len(c.args[0]) for c in self.provider.append.await_args_list), 642)
         self.assertTrue(self.emitted("caption")[-1]["final"])
+
+    async def test_unrecognized_tail_is_not_repeated_with_padding(self):
+        for samples in (1, 320):
+            with self.subTest(samples=samples):
+                self.setUp()
+                self.credit.remaining_samples = samples
+                self.provider.transcript.return_value = ""
+                # A single Android frame is longer than this account's balance.
+                with self.assertRaisesRegex(RelayError, "silence"):
+                    await self.feed(packet(0, 1600))
+                self.assertEqual(self.credit.used, [0])
+                self.assertEqual(self.credit.remaining_samples, samples)
+                self.provider.commit.assert_awaited_once()
+                self.provider.translate.assert_not_awaited()
+
+    async def test_gap_cannot_squeeze_a_real_phrase_into_one_sample(self):
+        self.credit.remaining_samples = RATE + 1600
+        with patch("relay.check_pace"), self.assertRaisesRegex(RelayError, "balance"):
+            await self.feed(packet(0, RATE), packet(1, RATE, 0), packet(2, 1600))
+        self.assertEqual(self.credit.used, [RATE + 1600])
+        self.assertEqual(len(self.provider.append.await_args_list[-1].args[0]), 3200)
+
+    async def test_disconnect_while_draining_aborts_unfinished_translation(self):
+        started = asyncio.Event()
+        frames = iter(packet(i, RATE) for i in range(3))
+        self.credit.remaining_samples = 3 * RATE
+
+        async def receive():
+            frame = next(frames, None)
+            if frame is not None:
+                return {"type": "websocket.receive", "bytes": frame}
+            await started.wait()
+            return {"type": "websocket.disconnect", "code": 1001}
+
+        async def wait_for_provider(_):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.socket.receive.side_effect = receive
+        self.provider.translate.side_effect = wait_for_provider
+        with patch("relay.check_pace"), self.assertRaisesRegex(RelayError, "connection"):
+            await asyncio.wait_for(play(self.stream), timeout=2)
+        self.assertTrue(started.is_set())
+        self.assertEqual(self.credit.used, [0])
+        self.assertFalse(any(item["final"] for item in self.emitted("caption")))
+
+    async def test_disconnect_preserves_already_delivered_caption(self):
+        delivered = asyncio.Event()
+        frames = iter(packet(i, RATE) for i in range(3))
+
+        async def receive():
+            frame = next(frames, None)
+            if frame is not None:
+                return {"type": "websocket.receive", "bytes": frame}
+            await delivered.wait()
+            return {"type": "websocket.disconnect", "code": 1001}
+
+        async def send(data):
+            if data.get("final"):
+                delivered.set()
+
+        self.socket.receive.side_effect = receive
+        self.socket.send_json.side_effect = send
+        with patch("relay.check_pace"), self.assertRaisesRegex(RelayError, "connection"):
+            await asyncio.wait_for(play(self.stream), timeout=2)
+        self.assertEqual(self.credit.used, [3 * RATE])
 
     async def test_no_balance_blocks_provider(self):
         self.credit.remaining_samples = 0
@@ -194,6 +261,14 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(translation_text(ok), "완료")
         with self.assertRaisesRegex(RelayError, "upstream"):
             translation_text(dict(ok, status="incomplete"))
+
+    def test_malformed_refused_and_partial_outputs_are_not_billable(self):
+        for output in (None, [None], [{"type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": "partial"}, {"type": "refusal", "refusal": "no"}
+        ]}], [{"type": "message", "role": "assistant", "status": "incomplete",
+               "content": [{"type": "output_text", "text": "partial"}]}]):
+            with self.assertRaisesRegex(RelayError, "upstream"):
+                translation_text({"status": "completed", "output": output})
 
     def test_resampling_chunk_edges_and_signed_pcm(self):
         pcm = struct.pack("<hh", -300, 300) * RATE

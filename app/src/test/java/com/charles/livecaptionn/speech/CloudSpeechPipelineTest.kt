@@ -83,6 +83,38 @@ class CloudSpeechPipelineTest {
         assertTrue(draftsCleared > 0)
     }
 
+    @Test fun onlyResumingRetriesThePreviousHoldAndNeverReplaysAudio() = runTest {
+        val initial = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        links.single().send(CloudCaptionEvent.Ready)
+        assertTrue(initial.await())
+        pipeline.pause()
+        pipeline.resume()
+        val blocked = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        links.last().send(CloudCaptionEvent.Error("busy"))
+        assertFalse(blocked.await())
+        assertTrue(errors.isEmpty())
+        val retry = async { pipeline.awaitReady() }
+        kotlinx.coroutines.delay(500)
+        assertEquals(3, links.size)
+        links.last().send(CloudCaptionEvent.Ready)
+        assertTrue(retry.await())
+        assertTrue(messages.isEmpty())
+    }
+
+    @Test fun depletedBalanceKeepsTheLastCaptionAndCompletesNormally() = runTest {
+        val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        val link = links.single()
+        link.send(CloudCaptionEvent.Ready)
+        assertTrue(ready.await())
+        link.send(CloudCaptionEvent.Caption("1", "last", "마지막", true))
+        link.send(CloudCaptionEvent.Balance(0L))
+        link.send(CloudCaptionEvent.Error("balance"))
+        assertEquals(listOf("마지막"), messages)
+        assertEquals(listOf(cloudErrorMessage("balance")), errors)
+        assertTrue(pipeline.finish())
+        assertFalse(pipeline.offerPcm(ByteArray(2), 2))
+    }
+
     @Test fun finalSnapshotCannotBeReplayedOrReplaced() = runTest {
         val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
         links.single().send(CloudCaptionEvent.Ready)

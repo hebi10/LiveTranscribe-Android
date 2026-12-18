@@ -230,6 +230,14 @@ class BubbleOverlayController(
         setPadding(dp(6), dp(4), dp(6), dp(4))
         text = "번역 대기 중"
     }
+    private val timeWarningText = TextView(context).apply {
+        visibility = View.GONE
+        setTextColor(Color.WHITE)
+        textSize = 14f
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        background = panelBackground()
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
 
     private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
         fitAfterLayout()
@@ -246,6 +254,8 @@ class BubbleOverlayController(
                 dismissButton.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
                 captionContent.setPadding(dp(12), dp(8), 0, dp(8))
                 captionPanel.background = panelBackground()
+                timeWarningText.background = panelBackground()
+                timeWarningText.textSize = 14f
                 menu.background = panelBackground()
                 translatedView.textSize = latestSettings.bubbleTextSizeSp
                 translatedView.setLineSpacing(dp(2).toFloat(), 1f)
@@ -278,6 +288,7 @@ class BubbleOverlayController(
         menuContent.addView(pauseAction)
         menuContent.addView(stopAction)
         root.addView(captionRow)
+        root.addView(timeWarningText)
         root.addView(menu)
     }
 
@@ -384,6 +395,11 @@ class BubbleOverlayController(
         captionPanel.visibility = if (hasCaption) View.VISIBLE else View.GONE
         val insets = safeInsets()
         val width = bubbleCaptionWidth(displayWidth() - insets.left - insets.right, density)
+        val warning = latestUi?.timeWarning
+        timeWarningText.maxWidth = width
+        if (timeWarningText.text.toString() != warning.orEmpty()) timeWarningText.text = warning.orEmpty()
+        timeWarningText.visibility = if (!settingsOpen && !draggingBubble && warning != null)
+            View.VISIBLE else View.GONE
         captionPanel.layoutParams = LinearLayout.LayoutParams(
             width,
             ViewGroup.LayoutParams.WRAP_CONTENT

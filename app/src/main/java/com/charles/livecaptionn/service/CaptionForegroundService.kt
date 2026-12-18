@@ -23,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.core.app.NotificationCompat
@@ -45,6 +46,7 @@ import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.speech.SpeechEngine
 import com.charles.livecaptionn.speech.StreamingSttEngine
 import com.charles.livecaptionn.speech.CloudSpeechPipeline
+import com.charles.livecaptionn.speech.cloudErrorMessage
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +81,9 @@ class CaptionForegroundService : Service() {
     private val paused: Boolean get() = pauseController.paused
     @Volatile private var failureMessage: String? = null
     private val lineIdCounter = java.util.concurrent.atomic.AtomicLong(0)
+    private val savedCaptions = Channel<com.charles.livecaptionn.data.TranscriptEntry>(capacity = 32)
+    private var historyWriter: Job? = null
+    @Volatile private var historyFailed = false
     private var setupJob: Job? = null
     private var cleanupJob: Job? = null
     private var destroyed = false
@@ -216,7 +221,10 @@ class CaptionForegroundService : Service() {
         ownedSessionId = sessionId
         getSystemService(NotificationManager::class.java)?.cancel(ERROR_NOTIFICATION_ID)
         observeNotificationUpdates(sessionId)
-        setupJob = serviceScope.launch {
+        val setupFailure = kotlinx.coroutines.CoroutineExceptionHandler { _, _ ->
+            if (captionSessionActive.get()) failAndStop("저장된 자막 설정을 읽을 수 없습니다. 저장 공간을 확인해 주세요.")
+        }
+        setupJob = serviceScope.launch(setupFailure) {
             val captionSessionId = app.container.runtimeStore.state.value.sessionId
             val settings = app.container.settingsRepository.settingsFlow.first()
             val engineMode = CaptionProcessingEngine.OPENAI
@@ -252,6 +260,20 @@ class CaptionForegroundService : Service() {
             history.initialize()
             val consent = history.captureConsent()
             val glossary = app.container.glossary.list()
+            if (task == CaptionTask.TRANSLATE && consent != null) {
+                // Drain only completed captions. Never carry a consent change across an in-flight write.
+                historyWriter = serviceScope.launch(NonCancellable + Dispatchers.IO) {
+                    for (entry in savedCaptions) {
+                        try {
+                            history.recordIfAllowed(consent) { app.container.transcriptHistory.add(entry) }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            historyFailed = true
+                        }
+                    }
+                }
+            }
             val sttLanguageCode = RecognitionLanguages.normalizeMode(settings.sourceLanguageCode)
             app.container.runtimeStore.update {
                 it.copy(running = true, paused = paused,
@@ -318,13 +340,10 @@ class CaptionForegroundService : Service() {
                     }
                     if (task == CaptionTask.TRANSLATE && event.final && translated.isNotBlank() &&
                         store.state.value.sessionId == captionSessionId && consent != null) {
-                        serviceScope.launch {
-                            history.recordIfAllowed(consent) {
-                                app.container.transcriptHistory.add(com.charles.livecaptionn.data.TranscriptEntry(
-                                    originalText = event.original, translatedText = translated,
-                                    sourceLanguage = sttLanguageCode, targetLanguage = "ko"))
-                            }
-                        }
+                        val queued = savedCaptions.trySend(com.charles.livecaptionn.data.TranscriptEntry(
+                            originalText = event.original, translatedText = translated,
+                            sourceLanguage = sttLanguageCode, targetLanguage = "ko"))
+                        if (queued.isFailure) historyFailed = true
                     }
                 },
                 onBalance = { ms ->
@@ -349,7 +368,8 @@ class CaptionForegroundService : Service() {
                 onFailure = { message ->
                     serviceScope.launch {
                         if (captionSessionActive.get() && app.container.runtimeStore.state.value.sessionId == captionSessionId) {
-                            failAndStop(message)
+                            if (message == cloudErrorMessage("balance")) stopFlow(message)
+                            else failAndStop(message)
                         }
                     }
                 }
@@ -555,7 +575,7 @@ class CaptionForegroundService : Service() {
         }
         if (error != null) failureMessage = error
         captionSessionActive.set(false)
-        // Dismiss overlays immediately; the existing cleanup owner still drains native work safely.
+        // Dismiss overlays immediately; the existing cleanup owner still drains final captions safely.
         overlayController?.hide()
         overlayController = null
         bubbleOverlayController?.hide()
@@ -564,7 +584,7 @@ class CaptionForegroundService : Service() {
         beginCleanup(error, completionMessage)
     }
 
-    /** One cleanup owner survives Service destruction until blocking native work has returned. */
+    /** One cleanup owner survives Service destruction until final captions and history writes finish. */
     private fun beginCleanup(error: String? = null, completionMessage: String? = null) {
         if (cleanupJob != null) return
         val sessionId = ownedSessionId
@@ -590,6 +610,9 @@ class CaptionForegroundService : Service() {
             app.container.runtimeStore.update {
                 if (it.sessionId == sessionId && it.infoMessage == waitingMessage) it.copy(infoMessage = null) else it
             }
+            savedCaptions.close()
+            historyWriter?.join()
+            if (historyFailed) failureMessage = failureMessage ?: "일부 자막을 저장하지 못했습니다. 기기 저장 공간을 확인해 주세요."
             speechEngine = null
             releaseUnstartedProjection()
             val drained = failureMessage == null

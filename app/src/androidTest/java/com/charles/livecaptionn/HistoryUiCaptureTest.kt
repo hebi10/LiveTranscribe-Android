@@ -123,7 +123,7 @@ class HistoryUiCaptureTest {
         compose.waitForIdle()
         capture(output, "qa-13-history-list-dark.png")
 
-        compose.onNodeWithText("오프라인 번역 기록 저장").performScrollTo().performClick()
+        compose.onNodeWithText("번역 기록을 이 기기에 저장").performScrollTo().performClick()
         compose.onNodeWithText("꺼짐").assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextInput("another")
         compose.onNodeWithText("검색 결과 1개 / 전체 2개").assertIsDisplayed()

@@ -46,13 +46,28 @@ def translation_body(original: str) -> dict:
 
 
 def translation_text(body: dict) -> str:
-    if body.get("status") != "completed":
+    if not isinstance(body, dict) or body.get("status") != "completed" or body.get("error"):
         raise RelayError("upstream")
-    text = "".join(
-        c["text"] for m in body.get("output", [])
-        if m.get("type") == "message" and m.get("role") == "assistant"
-        for c in m.get("content", []) if c.get("type") == "output_text"
-    ).strip()
+    output = body.get("output")
+    if not isinstance(output, list):
+        raise RelayError("upstream")
+    parts = []
+    for message in output:
+        if not isinstance(message, dict):
+            raise RelayError("upstream")
+        if message.get("type") == "reasoning":
+            continue
+        if (message.get("type") != "message" or message.get("role") != "assistant"
+                or message.get("status", "completed") != "completed"
+                or not isinstance(message.get("content"), list)):
+            raise RelayError("upstream")
+        for part in message["content"]:
+            if (not isinstance(part, dict) or part.get("type") != "output_text"
+                    or not isinstance(part.get("text"), str)):
+                # Never treat a refusal with partial text as a delivered translation.
+                raise RelayError("upstream")
+            parts.append(part["text"])
+    text = "".join(parts).strip()
     if not text or len(text) > 8192:
         raise RelayError("upstream")
     return text

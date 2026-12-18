@@ -84,8 +84,19 @@ data class CaptionRuntimeState(
     val recognitionLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
     val translationLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
     val processingEngine: CaptionProcessingEngine = CaptionProcessingEngine.OFFLINE,
-    val captionTask: CaptionTask = CaptionTask.TRANSLATE
+    val captionTask: CaptionTask = CaptionTask.TRANSLATE,
+    val warnedAtSeconds: Long? = null,
+    val showTimeWarning: Boolean = false
 ) {
+    val remainingClock: String? get() = remainingSeconds?.takeIf { running && !stopping && it >= 0 }
+        ?.let { String.format(Locale.ROOT, "%d:%02d", it / 60, it % 60) }
+
+    val timeWarning: String? get() {
+        val start = warnedAtSeconds ?: return null
+        if (!running || paused || stopping || !showTimeWarning) return null
+        return if (start <= 60) "이용 시간 1분 이하" else "이용 시간 5분 이하"
+    }
+
     val phase: CaptionPhase get() = when {
         stopping -> CaptionPhase.STOPPING
         status == RecognitionStatus.ERROR || !lastError.isNullOrBlank() -> CaptionPhase.ERROR
@@ -152,7 +163,10 @@ internal fun captionNotificationPresentation(runtime: CaptionRuntimeState): Capt
         runtime.status != RecognitionStatus.LISTENING -> "$task 준비 중"
         else -> "$task 중"
     }
-    return CaptionNotificationPresentation(message, CaptionNotificationPauseAction.PAUSE)
+    return CaptionNotificationPresentation(
+        runtime.timeWarning?.let { "$it · $message" } ?: message,
+        CaptionNotificationPauseAction.PAUSE
+    )
 }
 
 private fun captionProcessingTimesMessage(recognitionMs: Long, translationMs: Long): String? {
@@ -216,12 +230,30 @@ internal fun interruptedCaptionSession(runtime: CaptionRuntimeState, ownedSessio
         "자막 서비스가 종료되어 남은 문장의 처리·저장을 완료하지 못했습니다.")
 
 
+// The relay may settle several seconds at once. Never run a second billing clock on-device.
+private fun CaptionRuntimeState.withBalanceWarning(): CaptionRuntimeState {
+    val seconds = remainingSeconds
+    val previous = warnedAtSeconds
+    if (!running || stopping || paused || seconds == null || seconds <= 0) {
+        return if (showTimeWarning) copy(showTimeWarning = false) else this
+    }
+    if ((seconds <= 60 && (previous == null || previous > 60)) ||
+        (seconds <= 300 && previous == null)) {
+        return copy(warnedAtSeconds = seconds, showTimeWarning = true)
+    }
+    // A short notice for six processed seconds. Keep the threshold across pause/resume.
+    if (showTimeWarning && previous != null && previous - seconds !in 0L..5L) {
+        return copy(showTimeWarning = false)
+    }
+    return this
+}
+
 class CaptionRuntimeStore {
     private val mutable = MutableStateFlow(CaptionRuntimeState())
     val state: StateFlow<CaptionRuntimeState> = mutable.asStateFlow()
 
     fun update(transform: (CaptionRuntimeState) -> CaptionRuntimeState) {
-        mutable.update(transform)
+        mutable.update { transform(it).withBalanceWarning() }
     }
 
     /** Claim before launching settings I/O; detection cannot turn a second tap into another write. */

@@ -29,44 +29,84 @@ def ready():
     play("voidedpurchases?maxResults=1")
 
 
+def _consume(key: str, product: str, safe: str, consumed: bool):
+    if not consumed:
+        play(f"products/{product}/tokens/{safe}:consume", "POST")
+    store.finish_consumption(key)
+
+
+def _retry_consumption(key: str, token: str):
+    """Only recover a verified grant. Never create an entitlement from a queue item."""
+    receipt = store.doc(store.RECEIPTS, key).get().to_dict()
+    if not receipt or receipt["refunded"] or receipt["consumed"]:
+        return
+    safe = quote(token, safe="")
+    data = play(f"productsv2/tokens/{safe}")
+    if data.get("purchaseStateContext", {}).get("purchaseState") == "CANCELLED":
+        # This exact token is already linked to the verified original receipt.
+        store.void_purchase(key)
+        return
+    consumed = verify_purchase(data, receipt["owner"], receipt["product"])
+    _consume(key, receipt["product"], safe, consumed)
+
+
 def credit(owner: str, product: str, token: str):
     safe = quote(token, safe="")
     data = play(f"productsv2/tokens/{safe}")
     consumed = verify_purchase(data, owner, product)
     if not store.grant(owner, token, product, consumed):
         return
-    if not consumed:
+    key = store.digest(token)
+    try:
+        _consume(key, product, safe, consumed)
+    except WalletError:
+        # Test purchases have a three-minute acknowledgment window. A lost
+        # response might have succeeded: recheck once before another POST.
         try:
-            play(f"products/{product}/tokens/{safe}:consume", "POST")
+            _retry_consumption(key, token)
         except WalletError:
-            # The wallet was credited. The private retry job rechecks Play before consuming.
+            # The encrypted retry record was persisted atomically with the credit.
             return
-    store.finish_consumption(store.digest(token))
 
 
-def reconcile():
-    """Run as a private scheduled job, never as a client-callable HTTP handler."""
+def _retry_queue():
     _, db, cipher = store.backend()
-    cursor = ""
-    while True:
-        query = {"token": cursor} if cursor else {"maxResults": 500}
-        page = play("voidedpurchases?" + urlencode(query))
-        for entry in page.get("voidedPurchases", []):
-            store.void_purchase(store.digest(entry["purchaseToken"]))
-        cursor = page.get("tokenPagination", {}).get("nextPageToken")
-        if not cursor:
-            break
     errors = 0
     for row in db.collection(store.RETRIES).stream():
         try:
             token = cipher.decrypt(row.to_dict()["tokenCiphertext"]).decode()
             if store.digest(token) != row.id:
                 raise WalletError("forbidden")
-            receipt = store.doc(store.RECEIPTS, row.id).get().to_dict()
-            if not receipt["refunded"]:
-                credit(receipt["owner"], receipt["product"], token)
+            _retry_consumption(row.id, token)
             if store.doc(store.RETRIES, row.id).get().exists:
                 errors += 1
+        except Exception:
+            errors += 1
+    return errors
+
+
+def _apply_voids():
+    errors = 0
+    cursor = ""
+    while True:
+        query = {"token": cursor} if cursor else {"maxResults": 500}
+        page = play("voidedpurchases?" + urlencode(query))
+        for entry in page.get("voidedPurchases", []):
+            try:
+                store.void_purchase(store.digest(entry["purchaseToken"]))
+            except Exception:
+                errors += 1
+        cursor = page.get("tokenPagination", {}).get("nextPageToken")
+        if not cursor:
+            return errors
+
+
+def reconcile():
+    """Prioritize consumption. A failing source must not suppress the other job."""
+    errors = 0
+    for task in (_retry_queue, _apply_voids):
+        try:
+            errors += task()
         except Exception:
             errors += 1
     if errors:

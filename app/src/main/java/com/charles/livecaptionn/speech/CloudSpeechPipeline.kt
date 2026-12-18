@@ -32,12 +32,16 @@ internal class CloudSpeechPipeline(
     private var inputEnabled = true
     private var ended = false
     private var drainFailed = false
+    private var releaseRetries = 0
+    private var retryDelayMs = 0L
 
     val isReady: Boolean get() = synchronized(lock) {
         inputEnabled && current?.ready == true
     }
 
     suspend fun awaitReady(): Boolean {
+        val delayMs = synchronized(lock) { retryDelayMs.also { retryDelayMs = 0 } }
+        if (delayMs > 0) kotlinx.coroutines.delay(delayMs)
         val connection = synchronized(lock) {
             if (!inputEnabled || ended) return false
             current ?: startConnection()
@@ -72,7 +76,11 @@ internal class CloudSpeechPipeline(
     }
 
     fun resume() = synchronized(lock) {
-        if (!ended) inputEnabled = true
+        if (!ended && !inputEnabled) {
+            // A cancelled socket may still have an unsettled hold on the server.
+            releaseRetries = 2
+            inputEnabled = true
+        }
     }
 
     fun endInput() = synchronized(lock) {
@@ -112,6 +120,7 @@ internal class CloudSpeechPipeline(
         when (event) {
             CloudCaptionEvent.Ready -> {
                 if (!inputEnabled) return@synchronized
+                releaseRetries = 0
                 connection.ready = true
                 connection.readiness.complete(true)
             }
@@ -141,6 +150,10 @@ internal class CloudSpeechPipeline(
             is CloudCaptionEvent.Error -> if (event.code == "silence" && inputEnabled && onSilence != null) {
                 pause()
                 onSilence.invoke()
+            } else if (event.code == "busy" && inputEnabled && !connection.ready && releaseRetries > 0) {
+                retryDelayMs = if (releaseRetries == 2) 450L else 1_400L
+                releaseRetries--
+                detach()
             } else fail(connection, event.code)
         }
         Unit
@@ -151,7 +164,7 @@ internal class CloudSpeechPipeline(
         val report = inputEnabled
         // The transport can fail between closing input and awaiting the last caption.
         // Preserve that failure for finish() without issuing a second stop callback.
-        drainFailed = true
+        drainFailed = code != "balance" || !connection.ready
         endInput()
         detach()
         discardDrafts()
