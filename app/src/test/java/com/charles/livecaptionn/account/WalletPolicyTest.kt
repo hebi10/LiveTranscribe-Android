@@ -9,6 +9,41 @@ import org.junit.Test
 import java.security.MessageDigest
 
 class WalletPolicyTest {
+    @Test fun loginWorksWithoutTheWalletOnlyOnConfiguredReleaseBuilds() {
+        fun access(debug: Boolean = false, appId: String = "app", project: String = "project",
+            key: String = "key", client: String = "client", origin: String = "https://example.invalid",
+            integrity: Long = 1) = accountAccess(debug, appId, project, key, client, origin, integrity)
+        assertEquals(AccountAccess.DISABLED, access(debug = true))
+        assertEquals(AccountAccess.DISABLED, access(appId = ""))
+        assertEquals(AccountAccess.DISABLED, access(project = ""))
+        assertEquals(AccountAccess.DISABLED, access(key = " "))
+        assertEquals(AccountAccess.DISABLED, access(client = ""))
+        assertEquals(AccountAccess.LOGIN_ONLY, access(origin = ""))
+        assertEquals(AccountAccess.LOGIN_ONLY, access(origin = "http://example.invalid"))
+        assertEquals(AccountAccess.LOGIN_ONLY, access(integrity = 0))
+        assertEquals(AccountAccess.LOGIN_ONLY, access(origin = "", integrity = 0))
+        assertEquals(AccountAccess.WALLET, access())
+        val stale = AccountState(configured = true, signedIn = true, remainingSeconds = 50,
+            prices = mapOf(30 to "1,500원"))
+        assertFalse(stale.canStart)
+        assertFalse(stale.canCheckout)
+        val ready = stale.copy(walletConfigured = true)
+        assertTrue(ready.canCheckout)
+        assertFalse(ready.copy(signedIn = false).canCheckout)
+        assertFalse(ready.copy(deletionRequested = true).canCheckout)
+        assertFalse(ready.copy(remainingSeconds = null).canCheckout)
+        assertTrue(ready.copy(remainingSeconds = 0L).canCheckout)
+    }
+
+    @Test fun prepareBindsOnlyTheSelectedCatalogProduct() {
+        for (product in TimeProduct.catalog) {
+            val body = prepareBody(product).toString()
+            assertEquals("""{"productId":"lt_minutes_${product.minutes}"}""", body)
+            assertNotEquals(walletRequestHash("/v1/prepare", "{}".toByteArray()),
+                walletRequestHash("/v1/prepare", body.toByteArray()))
+        }
+    }
+
     @Test fun exactKrwPricesForSixteenProductsOnly() {
         assertEquals(16, TimeProduct.catalog.size)
         for (minutes in 0..190) {
@@ -25,7 +60,7 @@ class WalletPolicyTest {
     }
 
     @Test fun emptyUnknownAndSuspendedBalancesCannotStart() {
-        val ready = AccountState(configured = true, signedIn = true, remainingSeconds = 1)
+        val ready = AccountState(configured = true, walletConfigured = true, signedIn = true, remainingSeconds = 1)
         assertTrue(ready.canStart)
         assertFalse(ready.copy(configured = false).canStart)
         assertFalse(ready.copy(remainingSeconds = 0).canStart)
@@ -39,7 +74,7 @@ class WalletPolicyTest {
     }
 
     @Test fun delayedCreditAllowsOnlyPreviouslyConfirmedTime() {
-        val confirmed = AccountState(configured = true, signedIn = true, remainingSeconds = 25L,
+        val confirmed = AccountState(configured = true, walletConfigured = true, signedIn = true, remainingSeconds = 25L,
             prices = mapOf(30 to "1,500원"), history = listOf(TimeEntry("debit", -15L, 1L)))
         for (error in listOf(WalletFailure(409), WalletFailure(429), WalletFailure(503),
             java.net.SocketTimeoutException(), java.net.UnknownHostException())) {
@@ -56,7 +91,7 @@ class WalletPolicyTest {
     }
 
     @Test fun rejectedCreditAndCancelledRequestsStillFailClosed() {
-        val confirmed = AccountState(configured = true, signedIn = true, remainingSeconds = 25L)
+        val confirmed = AccountState(configured = true, walletConfigured = true, signedIn = true, remainingSeconds = 25L)
         for (failure in listOf(WalletFailure(400), WalletFailure(401), WalletFailure(403),
             IllegalArgumentException(), javax.net.ssl.SSLHandshakeException("failed"),
             kotlinx.coroutines.CancellationException("cancelled"))) {

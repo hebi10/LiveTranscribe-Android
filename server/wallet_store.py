@@ -5,19 +5,22 @@ from hashlib import sha256
 import hmac
 import os
 import secrets
+from threading import Lock
 import time
 
 from cryptography.fernet import Fernet
 import firebase_admin
 from firebase_admin import firestore
 
-from wallet_ledger import Account, WalletError
+from wallet_ledger import Account, CATALOG, WalletError
 
 ACCOUNTS = "liveTestWallets"
 RECEIPTS = "liveTestPurchases"
 TICKETS = "liveTestTickets"
 RETRIES = "liveTestConsumption"
 TICKET_MS = 60_000
+_APP_NAME = "lt-test-wallet"
+_APP_LOCK = Lock()
 
 
 def now_ms():
@@ -37,8 +40,16 @@ def backend():
     if not project or not database or len(os.environ["LIVE_ACCOUNT_SECRET"]) < 32:
         raise WalletError("unavailable")
     cipher = Fernet(os.environ["LIVE_TOKEN_KEY"].encode("ascii"))
-    app = firebase_admin.initialize_app(options={"projectId": project}, name="lt-test-wallet")
-    return app, firestore.client(app=app, database_id=database), cipher
+    # Concurrent cache misses can enter here together. A failed Firestore
+    # initialization can also leave the named Firebase app registered.
+    with _APP_LOCK:
+        try:
+            app = firebase_admin.get_app(_APP_NAME)
+        except ValueError:
+            app = firebase_admin.initialize_app(options={"projectId": project}, name=_APP_NAME)
+        if app.project_id != project:
+            raise WalletError("unavailable")
+        return app, firestore.client(app=app, database_id=database), cipher
 
 
 def account_id(uid: str):
@@ -69,12 +80,26 @@ def snapshot(owner: str):
     return Account(data, now_ms()).snapshot(owner)
 
 
-def prepare(owner: str):
+def _preparations(account):
+    # The old timestamp has no SKU. Keep it for review instead of matching
+    # the next order or discarding an outstanding, already paid purchase.
+    if "preparedMs" in account.data:
+        raise WalletError("pending")
+    return account.data.setdefault("preparedByProduct", {})
+
+
+def prepare(owner: str, product: str):
+    if product not in CATALOG:
+        raise WalletError("bad_request")
+
     def mark(account, tx):
         account.require_active()
+        prepared = _preparations(account)
         if len(account.lots) >= 2000:
             raise WalletError("busy")
-        account.data["preparedMs"] = account.now
+        # One slot per SKU. Cancelled sheets and duplicate requests cannot
+        # accumulate authorizations. Other pending products stay independent.
+        prepared.setdefault(product, account.now)
         return account.snapshot(owner)
     return change(owner, mark)
 
@@ -105,11 +130,16 @@ def grant(owner: str, token: str, product: str, consumed: bool) -> bool:
         # A delayed purchase may complete after a deletion request. Check in
         # this transaction, without stranding existing consumption retries.
         account.require_active()
-        if consumed or not account.data.get("preparedMs"):
+        if consumed or product not in CATALOG:
             raise WalletError("forbidden")
+        prepared = _preparations(account)
+        if product not in prepared:
+            raise WalletError("forbidden")
+        prepared_ms = prepared.pop(product)
         account.credit(key, product)
         tx.create(receipt, {
             "owner": owner, "product": product, "creditedMs": account.now,
+            "preparedMs": prepared_ms,
             "consumed": False, "refunded": False,
         })
         # Keep raw tokens out of the ledger; no external call inside retryable transactions.

@@ -3,6 +3,7 @@ package com.charles.livecaptionn.account
 import android.content.Context
 import com.charles.livecaptionn.BuildConfig
 import com.charles.livecaptionn.monetization.BillingIntegrityProof
+import com.charles.livecaptionn.monetization.TimeProduct
 import com.charles.livecaptionn.monetization.TimeReceipt
 import com.charles.livecaptionn.monetization.readBoundedVerifierResponse
 import java.net.URL
@@ -34,10 +35,13 @@ internal fun walletSnapshot(json: JSONObject): WalletSnapshot {
 
 internal class WalletFailure(val code: Int) : Exception()
 
+internal fun prepareBody(product: TimeProduct) = JSONObject().put("productId", product.id)
+
 internal class WalletApi(context: Context) {
     private val proof = BillingIntegrityProof(context)
     suspend fun wallet(token: String) = walletSnapshot(request(token, "/v1/wallet"))
-    suspend fun prepare(token: String) = walletSnapshot(request(token, "/v1/prepare", JSONObject()))
+    suspend fun prepare(token: String, product: TimeProduct) =
+        walletSnapshot(request(token, "/v1/prepare", prepareBody(product)))
     suspend fun deleteAccount(token: String) = walletSnapshot(request(token, "/v1/delete-account", JSONObject()))
 
     suspend fun credit(token: String, receipt: TimeReceipt) = walletSnapshot(request(token, "/v1/credit",
@@ -48,7 +52,7 @@ internal class WalletApi(context: Context) {
 
     private suspend fun request(token: String, path: String, payload: JSONObject? = null): JSONObject =
         withContext(Dispatchers.IO) {
-            check(!BuildConfig.DEBUG && BuildConfig.LIVE_SERVICE_URL.isNotBlank())
+            check(!BuildConfig.DEBUG && configuredAccess() == AccountAccess.WALLET)
             val body = payload?.toString()?.toByteArray(Charsets.UTF_8)
             val integrity = if (body != null && path != "/v1/delete-account")
                 proof.walletToken(path, body) ?: throw WalletFailure(403) else null

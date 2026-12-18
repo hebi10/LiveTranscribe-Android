@@ -22,6 +22,7 @@ internal fun MainUiState.homeAction(
     runtime.running -> HomeActionState(HomeActionKind.STOP,
         if (runtime.captionTask == CaptionTask.TRANSCRIBE) "자막 중지" else "번역 중지", true)
     accountBusy -> HomeActionState(HomeActionKind.BLOCKED, "계정 확인 중", false)
+    onlinePending -> HomeActionState(HomeActionKind.BLOCKED, "온라인 번역 준비 중", false)
     canStart -> HomeActionState(HomeActionKind.START, when {
         runtime.restartLanguageCode != null -> "번역 다시 시작"
         settings.captionPlacement == CaptionPlacement.SPLIT_SCREEN -> "분할 자막 시작"

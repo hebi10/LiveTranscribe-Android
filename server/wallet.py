@@ -21,16 +21,19 @@ STATUS = {"auth": 401, "bad_request": 400, "forbidden": 403, "balance": 402,
 
 
 def authenticate(header: str) -> str:
-    if not header.startswith("Bearer ") or len(header) > 8192:
+    if (not header.startswith("Bearer ") or not 7 < len(header) <= 8192
+            or any(ch.isspace() for ch in header[7:])):
         raise WalletError("auth")
     app, _, _ = store.backend()
     try:
         claims = auth.verify_id_token(header[7:], app=app, check_revoked=True)
-        if claims["firebase"]["sign_in_provider"] != "google.com":
-            raise WalletError("auth")
-        return claims["uid"]
-    except (KeyError, ValueError, auth.InvalidIdTokenError, auth.UserDisabledError):
+    except (ValueError, auth.InvalidIdTokenError, auth.UserDisabledError, auth.UserNotFoundError):
         raise WalletError("auth") from None
+    uid, identity = claims.get("uid"), claims.get("firebase")
+    if (not isinstance(uid, str) or not uid or not isinstance(identity, dict)
+            or identity.get("sign_in_provider") != "google.com"):
+        raise WalletError("auth")
+    return uid
 
 
 def verify_integrity(path: str, raw: bytes, token: str):
@@ -66,7 +69,13 @@ def dispatch(path: str, raw: bytes, authorization: str, proof: str):
         data = json.loads(raw.decode(), object_pairs_hook=unique_fields)
     except ValueError:
         raise WalletError("bad_request") from None
-    if not isinstance(data, dict) or (path != "/v1/credit" and data):
+    if not isinstance(data, dict):
+        raise WalletError("bad_request")
+    product = data.get("productId")
+    if path == "/v1/prepare":
+        if set(data) != {"productId"} or not isinstance(product, str) or product not in CATALOG:
+            raise WalletError("bad_request")
+    elif path != "/v1/credit" and data:
         raise WalletError("bad_request")
     if path == "/v1/delete-account":
         return store.deletion(owner, uid)
@@ -77,8 +86,8 @@ def dispatch(path: str, raw: bytes, authorization: str, proof: str):
         return store.issue(owner)
     if path == "/v1/prepare":
         publisher.ready()
-        return store.prepare(owner)
-    product, token = data.get("productId"), data.get("purchaseToken")
+        return store.prepare(owner, product)
+    token = data.get("purchaseToken")
     if (path != "/v1/credit" or set(data) != {"productId", "purchaseToken"}
             or not isinstance(product, str) or product not in CATALOG
             or not isinstance(token, str) or not TOKEN_PATTERN.fullmatch(token)):

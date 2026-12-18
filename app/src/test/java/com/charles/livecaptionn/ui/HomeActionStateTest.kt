@@ -72,6 +72,17 @@ class HomeActionStateTest {
         assertEquals(original, ready.settings)
     }
 
+    @Test fun unavailableServiceNeverPromisesLoginOrTopUpWillStartTranslation() {
+        for (signedIn in listOf(false, true)) {
+            val state = ready.copy(onlinePending = true, signedIn = signedIn, balanceSeconds = 0)
+            val action = state.homeAction(false)
+            assertEquals("온라인 번역 준비 중", action.label)
+            assertFalse(state.canStart)
+            assertFalse(action.enabled)
+            assertFalse(state.setupState().accountReady)
+        }
+    }
+
     @Test fun loginAndVerifiedBalanceAreRequired() {
         val signedOut = MainUiState().homeAction(false)
         assertFalse(signedOut.enabled)

@@ -9,6 +9,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.charles.livecaptionn.BuildConfig
 import com.charles.livecaptionn.monetization.SubscriptionController
 import com.charles.livecaptionn.monetization.TimeBilling
+import com.charles.livecaptionn.monetization.TimeProduct
 import com.charles.livecaptionn.monetization.TimeReceipt
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -29,6 +30,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
+internal enum class AccountAccess { DISABLED, LOGIN_ONLY, WALLET }
+
+internal fun accountAccess(debug: Boolean, appId: String, projectId: String, apiKey: String,
+    webClientId: String, origin: String, integrityProject: Long): AccountAccess = when {
+    debug || appId.isBlank() || projectId.isBlank() || apiKey.isBlank() || webClientId.isBlank() ->
+        AccountAccess.DISABLED
+    !origin.startsWith("https://") || integrityProject <= 0L -> AccountAccess.LOGIN_ONLY
+    else -> AccountAccess.WALLET
+}
+
+internal fun configuredAccess() = accountAccess(
+    BuildConfig.DEBUG, BuildConfig.LIVE_FIREBASE_APP_ID, BuildConfig.LIVE_FIREBASE_PROJECT_ID,
+    BuildConfig.LIVE_FIREBASE_API_KEY, BuildConfig.LIVE_GOOGLE_WEB_CLIENT_ID,
+    BuildConfig.LIVE_SERVICE_URL, BuildConfig.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER
+)
+
 internal enum class ReceiptAction { OTHER_ACCOUNT, WAIT, VERIFY }
 
 internal fun TimeReceipt.action(accountId: String) = when {
@@ -39,6 +56,7 @@ internal fun TimeReceipt.action(accountId: String) = when {
 
 data class AccountState(
     val configured: Boolean = false,
+    val walletConfigured: Boolean = false,
     val signedIn: Boolean = false,
     val email: String? = null,
     val remainingSeconds: Long? = null,
@@ -49,8 +67,10 @@ data class AccountState(
     val history: List<TimeEntry> = emptyList(),
     val message: String? = null
 ) {
-    val canStart get() = configured && signedIn && !busy && !checkoutOpen && !deletionRequested &&
-        (remainingSeconds ?: 0L) > 0
+    private val walletAvailable get() = configured && walletConfigured && signedIn &&
+        !busy && !checkoutOpen && !deletionRequested
+    val canStart get() = walletAvailable && (remainingSeconds ?: 0L) > 0
+    val canCheckout get() = walletAvailable && remainingSeconds != null && prices.isNotEmpty()
 }
 
 /** Called only after this refresh has obtained a wallet from the server for the same user. */
@@ -67,19 +87,20 @@ internal fun AccountState.pendingCredit(failure: Exception): AccountState {
 class AccountController(context: Context) {
     private val app = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val access = configuredAccess()
     private val auth = configuredAuth()
-    private val api = WalletApi(app)
+    private val walletConfigured = auth != null && access == AccountAccess.WALLET
+    private val api by lazy { WalletApi(app) }
     private val credentials by lazy { CredentialManager.create(app) }
     private val mutable = MutableStateFlow(identity())
     val state = mutable.asStateFlow()
     private var billing: TimeBilling? = null
     private var refreshQueued = false
     private var accountId: String? = null
+    @Volatile private var walletUid: String? = null
 
     private fun configuredAuth(): FirebaseAuth? {
-        if (BuildConfig.DEBUG || BuildConfig.LIVE_SERVICE_URL.isBlank() ||
-            BuildConfig.LIVE_GOOGLE_WEB_CLIENT_ID.isBlank() ||
-            BuildConfig.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER <= 0L) return null
+        if (access == AccountAccess.DISABLED) return null
         return try {
             val options = FirebaseOptions.Builder()
                 .setApplicationId(BuildConfig.LIVE_FIREBASE_APP_ID)
@@ -94,18 +115,27 @@ class AccountController(context: Context) {
         }
     }
 
-    private fun identity(message: String? = null) = AccountState(
-        configured = auth != null, signedIn = auth?.currentUser != null,
-        email = auth?.currentUser?.email, message = message
-    )
+    private fun identity(message: String? = null): AccountState {
+        val user = auth?.currentUser
+        return AccountState(configured = auth != null, walletConfigured = walletConfigured,
+            signedIn = user != null, email = user?.email, message = message)
+    }
+
+    private fun resetIdentity(message: String? = null) {
+        walletUid = null
+        accountId = null
+        mutable.value = identity(message).copy(busy = mutable.value.busy)
+    }
 
     internal fun bindBilling(subscription: SubscriptionController) {
+        if (!walletConfigured) return
         billing?.onChanged = null
         billing = subscription.timeBilling.also { it.onChanged = ::refresh }
     }
 
     // Never cache Firebase tokens in settings, saved state, logs or intent extras.
     private suspend fun token(): String {
+        if (!walletConfigured) throw WalletFailure(403)
         val user = auth?.currentUser ?: throw WalletFailure(401)
         val value = user.getIdToken(false).await().token
         if (value.isNullOrBlank() || auth.currentUser?.uid != user.uid) throw WalletFailure(401)
@@ -113,8 +143,10 @@ class AccountController(context: Context) {
     }
 
     suspend fun ticket(): String? {
+        if (!walletConfigured || !state.value.canStart) return null
         val user = auth?.currentUser ?: return null
-        return api.ticket(token()).takeIf { auth.currentUser?.uid == user.uid }
+        if (user.uid != walletUid) return null
+        return api.ticket(token()).takeIf { auth.currentUser?.uid == user.uid && walletUid == user.uid }
     }
 
     private fun runExclusive(action: suspend () -> Unit) {
@@ -126,7 +158,7 @@ class AccountController(context: Context) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: GetCredentialCancellationException) {
-                mutable.value = identity("로그인을 취소했습니다.")
+                resetIdentity("로그인을 취소했습니다.")
             } catch (failure: Exception) {
                 val message = when ((failure as? WalletFailure)?.code) {
                     401 -> "다시 로그인해 주세요."
@@ -135,8 +167,7 @@ class AccountController(context: Context) {
                     else -> if (auth.currentUser == null) "Google 로그인에 실패했습니다. 다시 시도해 주세요."
                         else "계정 정보를 확인하지 못했습니다. 연결 후 다시 조회해 주세요."
                 }
-                accountId = null
-                mutable.value = identity(message)
+                resetIdentity(message)
             } finally {
                 mutable.value = mutable.value.copy(busy = false)
                 if (refreshQueued) {
@@ -156,27 +187,28 @@ class AccountController(context: Context) {
             require(result.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
             val google = GoogleIdTokenCredential.createFrom(result.data)
             auth.signInWithCredential(GoogleAuthProvider.getCredential(google.idToken, null)).await()
-            mutable.value = identity().copy(busy = true)
-            syncWallet()
+            resetIdentity()
+            if (walletConfigured) syncWallet()
         }
     }
 
     internal fun signOut() {
         if (mutable.value.checkoutOpen || auth == null) return
         runExclusive {
-            accountId = null
             auth.signOut()
-            mutable.value = identity().copy(busy = true)
+            resetIdentity()
             credentials.clearCredentialState(ClearCredentialStateRequest())
         }
     }
 
     internal fun requestDeletion() {
-        if (!mutable.value.signedIn || mutable.value.checkoutOpen) return
+        if (!walletConfigured || !mutable.value.signedIn || mutable.value.checkoutOpen) return
         runExclusive {
+            val uid = auth?.currentUser?.uid ?: throw WalletFailure(401)
+            if (walletUid != null && uid != walletUid) throw WalletFailure(401)
             val receipt = api.deleteAccount(token())
             check(receipt.deleting)
-            applyWallet(receipt)
+            applyWallet(receipt, uid)
         }
     }
 
@@ -191,16 +223,18 @@ class AccountController(context: Context) {
             refreshQueued = true
             return
         }
-        if (auth.currentUser == null) {
-            accountId = null
-            mutable.value = identity(mutable.value.message)
+        val uid = auth.currentUser?.uid
+        if (!walletConfigured || uid == null) {
+            resetIdentity(mutable.value.message)
             return
         }
+        if (walletUid != uid) resetIdentity()
         runExclusive { syncWallet() }
     }
 
-    private fun applyWallet(snapshot: WalletSnapshot) {
-        check(auth?.currentUser != null)
+    private fun applyWallet(snapshot: WalletSnapshot, uid: String) {
+        if (auth?.currentUser?.uid != uid) throw WalletFailure(401)
+        walletUid = uid
         accountId = snapshot.accountId
         mutable.value = identity().copy(
             busy = true, remainingSeconds = snapshot.seconds, deletionRequested = snapshot.deleting,
@@ -210,14 +244,15 @@ class AccountController(context: Context) {
     }
 
     private suspend fun syncWallet() {
+        if (!walletConfigured) return
         val uid = auth?.currentUser?.uid ?: throw WalletFailure(401)
         val bearer = token()
         val wallet = api.wallet(bearer)
-        if (auth.currentUser?.uid != uid) throw WalletFailure(401)
-        applyWallet(wallet)
+        applyWallet(wallet, uid)
         if (wallet.deleting) return
         val play = billing
         val outstanding = play?.outstanding()
+        if (auth.currentUser?.uid != uid) throw WalletFailure(401)
         if (play == null || outstanding == null) {
             mutable.value = mutable.value.copy(message = "Play 연결 후 충전할 수 있습니다.")
             return
@@ -239,12 +274,12 @@ class AccountController(context: Context) {
                 mutable.value = mutable.value.pendingCredit(failure)
                 return
             }
-            if (auth.currentUser?.uid != uid) throw WalletFailure(401)
             check(wallet.accountId == confirmed.accountId)
-            applyWallet(confirmed)
+            applyWallet(confirmed, uid)
             if (confirmed.deleting) return
         }
         val prices = if (pending || foreign) emptyMap() else play.prices()
+        if (auth.currentUser?.uid != uid) throw WalletFailure(401)
         mutable.value = mutable.value.copy(prices = prices, message = when {
             foreign -> "미처리 결제가 있습니다. 구매할 때 사용한 계정으로 로그인해 주세요."
             pending -> "결제 대기 중입니다. 승인되면 다시 조회해 주세요."
@@ -255,18 +290,22 @@ class AccountController(context: Context) {
 
     internal fun checkout(activity: Activity, minutes: Int) {
         val current = mutable.value
+        if (!current.canCheckout) return
+        val product = TimeProduct.catalog.singleOrNull { it.minutes == minutes } ?: return
         val price = current.prices[minutes] ?: return
         val play = billing ?: return
-        if (current.deletionRequested || current.checkoutOpen || !current.signedIn) return
         runExclusive {
-            val prepared = api.prepare(token())
+            val uid = auth?.currentUser?.uid ?: throw WalletFailure(401)
+            if (uid != walletUid) throw WalletFailure(401)
+            val prepared = api.prepare(token(), product)
             check(prepared.accountId == accountId && !prepared.deleting)
             val receipts = play.outstanding()
+            if (auth.currentUser?.uid != uid) throw WalletFailure(401)
             if (receipts == null || receipts.isNotEmpty() || prepared.seconds != current.remainingSeconds) {
                 syncWallet()
                 return@runExclusive
             }
-            if (play.launch(activity, minutes, price, prepared.accountId)) {
+            if (play.launch(activity, product.minutes, price, prepared.accountId)) {
                 mutable.value = mutable.value.copy(checkoutOpen = true, prices = emptyMap(),
                     message = "결제 확인 중입니다.")
             } else {

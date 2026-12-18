@@ -31,7 +31,7 @@ internal fun MainUiState.setupState(
     if (runtime.running || runtime.stopping || startPending) return MainSetupState()
     return MainSetupState(
         isVisible = true,
-        accountReady = signedIn && accountReady && !accountBusy,
+        accountReady = !onlinePending && signedIn && accountReady && !accountBusy,
         audioPermissionAction = when {
             micPermissionGranted -> AudioPermissionAction.GRANTED
             audioPermissionSettingsRequired -> AudioPermissionAction.OPEN_SETTINGS

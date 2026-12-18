@@ -59,20 +59,27 @@ fun AccountPanel(controller: AccountController, sessionBusy: Boolean, modifier: 
     val state by controller.state.collectAsStateWithLifecycle()
     val activity = LocalContext.current.activity()
     val enabled = !sessionBusy && !state.busy && !state.checkoutOpen
-    var dialog by remember(state.signedIn, sessionBusy) { mutableStateOf<PanelDialog?>(null) }
+    var dialog by remember(state.signedIn, state.email, sessionBusy) { mutableStateOf<PanelDialog?>(null) }
     if (sessionBusy) return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         when {
             !state.configured -> Text("온라인 번역을 준비 중입니다. 지금은 자막 미리 보기를 이용해 주세요.",
                 style = MaterialTheme.typography.bodyMedium)
             !state.signedIn -> {
-                Text("로그인하면 충전한 시간을 다른 기기에서도 쓸 수 있습니다.",
+                Text(if (state.walletConfigured) "로그인하면 충전한 시간을 다른 기기에서도 쓸 수 있습니다."
+                    else "Google 로그인을 이용할 수 있습니다. 시간 충전과 온라인 번역은 준비 중입니다.",
                     style = MaterialTheme.typography.bodyMedium)
                 OutlinedButton(onClick = { activity?.let(controller::signIn) },
                     enabled = enabled && activity != null,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text(if (state.busy) "로그인 중" else "Google로 계속하기")
                 }
+            }
+            !state.walletConfigured -> {
+                Text(state.email ?: "Google 로그인 완료", style = MaterialTheme.typography.titleMedium)
+                Text("시간 충전과 온라인 번역은 준비 중입니다.", style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = controller::signOut, enabled = enabled,
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("로그아웃") }
             }
             else -> {
                 val balance = state.remainingSeconds?.let { "남은 시간  ${durationLabel(it)}" }
@@ -88,7 +95,7 @@ fun AccountPanel(controller: AccountController, sessionBusy: Boolean, modifier: 
                             }
                         } else {
                             OutlinedButton(onClick = { dialog = PanelDialog.CHECKOUT },
-                                enabled = enabled && activity != null,
+                                enabled = state.canCheckout && activity != null,
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                 Text("시간 충전")
                             }
@@ -103,11 +110,12 @@ fun AccountPanel(controller: AccountController, sessionBusy: Boolean, modifier: 
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     }
 
+    if (!state.walletConfigured || !state.signedIn) return
     val close = { dialog = null }
     when (dialog) {
         PanelDialog.CHECKOUT -> CheckoutDialog(state, close) { minutes ->
             close()
-            if (enabled && activity != null) controller.checkout(activity, minutes)
+            if (state.canCheckout && activity != null) controller.checkout(activity, minutes)
         }
         PanelDialog.ACCOUNT -> AlertDialog(
             onDismissRequest = close, title = { Text("내 계정") },
@@ -187,8 +195,7 @@ private fun CheckoutDialog(state: AccountState, close: () -> Unit, submit: (Int)
             }
         },
         confirmButton = {
-            Button(onClick = { submit(minutes) }, enabled = price != null && !state.busy &&
-                !state.checkoutOpen && !state.deletionRequested && state.remainingSeconds != null) {
+            Button(onClick = { submit(minutes) }, enabled = price != null && state.canCheckout) {
                 Text(price?.let { "$it 결제" } ?: "가격 확인 필요")
             }
         },

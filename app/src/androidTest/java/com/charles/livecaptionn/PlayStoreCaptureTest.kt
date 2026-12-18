@@ -62,7 +62,7 @@ class PlayStoreCaptureTest {
         assertTrue(directory.isDirectory || directory.mkdirs())
 
         compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed()
-        compose.onNodeWithText("로그인 후 시작할 수 있어요").assertIsDisplayed()
+        compose.onNodeWithText("온라인 번역 준비 중").assertIsDisplayed()
         compose.onNodeWithText("1. 로그인과 이용 시간").performScrollTo().assertIsDisplayed()
         capture(directory, "01-home-preparation.png")
 
@@ -75,7 +75,7 @@ class PlayStoreCaptureTest {
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
         compose.activityRule.scenario.recreate()
         compose.onNodeWithText("분할 화면").performScrollTo().performClick()
-        compose.onNodeWithText("로그인 후 시작할 수 있어요").assertIsDisplayed()
+        compose.onNodeWithText("온라인 번역 준비 중").assertIsDisplayed()
         compose.onNodeWithText("1. 로그인과 이용 시간").performScrollTo().assertIsDisplayed()
         capture(directory, "02-model-preparation.png")
 
@@ -112,7 +112,7 @@ class PlayStoreCaptureTest {
         compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
         capture(directory, "06-split-caption-preview.png")
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.onNodeWithText("로그인 후 시작할 수 있어요").assertIsDisplayed()
+        compose.onNodeWithText("온라인 번역 준비 중").assertIsDisplayed()
         compose.onNodeWithText("API 키 등록").assertDoesNotExist()
         compose.onNodeWithText("오프라인").assertDoesNotExist()
         compose.activityRule.scenario.onActivity { activity ->

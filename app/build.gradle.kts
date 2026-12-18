@@ -55,7 +55,7 @@ val liveClientSettings = mapOf(
 ).mapValues { (name, pattern) ->
     providers.environmentVariable(name).orNull?.trim()?.takeIf(pattern::matches).orEmpty()
 }
-val liveClientReady = integrityProjectNumber > 0L && liveClientSettings.values.none { it.isEmpty() }
+val loginClientReady = liveClientSettings.filterKeys { it != "LIVE_SERVICE_URL" }.values.all { it.isNotEmpty() }
 
 android {
     namespace = "com.charles.livecaptionn"
@@ -98,7 +98,8 @@ android {
         }
         release {
             liveClientSettings.forEach { (name, value) ->
-                buildConfigField("String", name, "\"" + (if (liveClientReady) value else "") + "\"")
+                val enabled = loginClientReady && (name != "LIVE_SERVICE_URL" || integrityProjectNumber > 0L)
+                buildConfigField("String", name, "\"" + (if (enabled) value else "") + "\"")
             }
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("existingRelease")
             buildConfigField("boolean", "GMA_ADS_ENABLED", liveGmaReady.toString())

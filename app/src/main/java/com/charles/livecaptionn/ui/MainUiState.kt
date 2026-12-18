@@ -12,13 +12,14 @@ data class MainUiState(
     val signedIn: Boolean = false,
     val accountReady: Boolean = false,
     val accountBusy: Boolean = false,
-    val balanceSeconds: Long? = null
+    val balanceSeconds: Long? = null,
+    val onlinePending: Boolean = false
 ) {
     val hasLastCaptions: Boolean get() = !runtime.running && !runtime.stopping && runtime.transcriptLines.isNotEmpty()
     val overlayPermissionRequired: Boolean get() = settings.captionPlacement != CaptionPlacement.SPLIT_SCREEN
     val placementSelectionEnabled: Boolean get() = !runtime.running && !runtime.stopping
     val canStart: Boolean get() = com.charles.livecaptionn.settings.RecognitionLanguages.isValidMode(settings.sourceLanguageCode) &&
-        signedIn && accountReady && !accountBusy &&
+        !onlinePending && signedIn && accountReady && !accountBusy &&
         (!overlayPermissionRequired || overlayPermissionGranted) && micPermissionGranted
 }
 

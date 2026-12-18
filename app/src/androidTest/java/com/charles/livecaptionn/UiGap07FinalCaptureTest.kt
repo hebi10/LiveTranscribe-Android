@@ -83,7 +83,7 @@ class UiGap07FinalCaptureTest {
         compose.waitUntil(timeoutMillis = 15_000) {
             runCatching { compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed() }.isSuccess
         }
-        compose.onNodeWithText("로그인 후 시작할 수 있어요").assertIsDisplayed()
+        compose.onNodeWithText("온라인 번역 준비 중").assertIsDisplayed()
 
         // App theme defaults to DARK; toggling Android night mode alone is not a UI theme test.
         compose.onNodeWithContentDescription("설정").performClick()
@@ -180,7 +180,7 @@ class UiGap07FinalCaptureTest {
             compose.waitUntil(timeoutMillis = 10_000) {
                 runCatching { compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed() }.isSuccess
             }
-            compose.onNodeWithText("로그인 후 시작할 수 있어요").assertIsDisplayed()
+            compose.onNodeWithText("온라인 번역 준비 중").assertIsDisplayed()
         }
 
         val manifest = JSONObject().apply {

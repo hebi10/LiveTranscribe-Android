@@ -57,7 +57,8 @@ class MainViewModel(
         viewModelScope.launch {
             account.state.collect { value ->
                 mutable.value = mutable.value.copy(signedIn = value.signedIn, accountReady = value.canStart,
-                    accountBusy = value.busy || value.checkoutOpen, balanceSeconds = value.remainingSeconds)
+                    accountBusy = value.busy || value.checkoutOpen, balanceSeconds = value.remainingSeconds,
+                    onlinePending = !value.walletConfigured)
             }
         }
         refreshPermissionState()
