@@ -62,30 +62,21 @@ class PlayStoreCaptureTest {
         assertTrue(directory.isDirectory || directory.mkdirs())
 
         compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed()
-        compose.onNodeWithText("시작 준비").assertIsDisplayed()
-        compose.onNodeWithText("음성 캡처 권한 허용").assertIsDisplayed()
-        compose.onNodeWithText("동영상 음성·마이크 번역에는 Android 마이크 권한이 필요합니다.")
-            .performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("2. 다른 앱 위에 자막 표시").assertDoesNotExist()
+        compose.onNodeWithText("로그인 후 시작할 수 있어요").assertIsDisplayed()
+        compose.onNodeWithText("1. 로그인과 이용 시간").performScrollTo().assertIsDisplayed()
         capture(directory, "01-home-preparation.png")
 
         compose.onNodeWithText("전체 준비 항목 보기").performScrollTo().performClick()
-        compose.onNodeWithText("2. 다른 앱 위에 자막 표시").assertExists()
-        compose.onNodeWithText("3. 음성·번역 모델").assertExists()
+        compose.onNodeWithText("3. 다른 앱 위에 자막 표시").assertExists()
+        compose.onNodeWithText("2. 음성 캡처 권한").assertExists()
         compose.onNodeWithText("전체 준비 항목 접기").performScrollTo().performClick()
-        compose.onNodeWithText("2. 다른 앱 위에 자막 표시").assertDoesNotExist()
+        compose.onNodeWithText("3. 다른 앱 위에 자막 표시").assertDoesNotExist()
 
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
         compose.activityRule.scenario.recreate()
         compose.onNodeWithText("분할 화면").performScrollTo().performClick()
-        compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodesWithText("모델 다운로드 (약 2.1GB)")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("모델 다운로드 (약 2.1GB)").assertIsDisplayed()
-        compose.onNodeWithText("2. 다른 앱 위에 자막 표시").assertDoesNotExist()
-        compose.onNodeWithText("처음 사용할 때 약 2.1GB를 다운로드합니다. Wi-Fi와 충분한 저장 공간을 확인해 주세요. 모바일 데이터 사용 시 요금이 발생할 수 있습니다.")
-            .assertExists()
+        compose.onNodeWithText("로그인 후 시작할 수 있어요").assertIsDisplayed()
+        compose.onNodeWithText("1. 로그인과 이용 시간").performScrollTo().assertIsDisplayed()
         capture(directory, "02-model-preparation.png")
 
         compose.onNodeWithText("번역 결과: 한국어")
@@ -97,7 +88,7 @@ class PlayStoreCaptureTest {
 
         compose.onNodeWithContentDescription("설정").performClick()
         compose.onNodeWithText("개인정보처리방침 (외부 브라우저)").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("오프라인 번역 기록 저장").assertIsOff()
+        compose.onNodeWithText("번역 기록을 이 기기에 저장").performScrollTo().assertIsOff()
         capture(directory, "04-privacy-settings.png")
 
         compose.onNodeWithContentDescription("뒤로 가기").performClick()
@@ -121,17 +112,9 @@ class PlayStoreCaptureTest {
         compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
         capture(directory, "06-split-caption-preview.png")
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.onNodeWithText("OpenAI").performScrollTo().performClick()
-        compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodesWithText("API 키 등록").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("API 키 등록").assertIsDisplayed().performClick()
-        compose.onNode(hasSetTextAction()).performTextInput("wrong-format")
-        compose.onNodeWithText("저장").performClick()
-        compose.onNodeWithText("OpenAI API 키 등록").assertIsDisplayed()
-        compose.onNodeWithText("OpenAI API 프로젝트에서 발급한 키 형식을 확인해 주세요.").assertIsDisplayed()
-        compose.onNodeWithText("취소").performClick()
-        compose.onNodeWithText("오프라인").performScrollTo().performClick()
+        compose.onNodeWithText("로그인 후 시작할 수 있어요").assertIsDisplayed()
+        compose.onNodeWithText("API 키 등록").assertDoesNotExist()
+        compose.onNodeWithText("오프라인").assertDoesNotExist()
         compose.activityRule.scenario.onActivity { activity ->
             val store = (activity.application as LiveCaptionApp).container.runtimeStore
             val cloud = CaptionRuntimeState(processingEngine = CaptionProcessingEngine.OPENAI)

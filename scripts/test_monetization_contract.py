@@ -17,11 +17,28 @@ class MonetizationContractTests(unittest.TestCase):
         self.assertIn("status == AdFreeStatus.INACTIVE", policy)
         home = (APP / "ui/MainScreen.kt").read_text()
         self.assertIn("HomeAdBanner(visible = true)", home)
-        self.assertIn("ModelSetupStage.CHECKING", home)
-        self.assertIn("ModelSetupStage.DOWNLOADING", home)
+        self.assertIn("!ui.canShowHomeOffer(startPending)", home)
+        state = (APP / "ui/MainUiState.kt").read_text()
+        self.assertIn("!startPending && !runtime.running && !runtime.stopping && !accountBusy", state)
+        self.assertNotIn("ModelSetupStage.", home)
         for f in list((APP / "overlay").glob("*.kt")) + list((APP / "speech").glob("*.kt")):
             self.assertNotIn("com.google.android.libraries.ads.mobile.sdk.", f.read_text())
             self.assertNotIn("com.android.billingclient.api.", f.read_text())
+
+    def test_time_checkout_is_isolated_from_subscriptions(self):
+        checkout = (M / "TimeBilling.kt").read_text()
+        self.assertIn("BillingClient.ProductType.INAPP", checkout)
+        self.assertIn("setObfuscatedAccountId(accountId)", checkout)
+        self.assertIn("purchase.quantity == 1", checkout)
+        self.assertIn("Purchase.PurchaseState.PURCHASED", checkout)
+        self.assertNotIn("consumeAsync(", checkout)
+        self.assertNotIn("acknowledgePurchase(", checkout)
+        self.assertNotIn("AdFreeStatus.ACTIVE", checkout)
+        api = (APP / "account/WalletApi.kt").read_text()
+        self.assertIn("proof.walletToken(path, body)", api)
+        self.assertIn('"/v1/credit"', api)
+        self.assertIn('"/v1/ticket"', api)
+        self.assertIn("!BuildConfig.DEBUG", api)
 
     def test_purchase_validation_blocks_unverified_entitlement(self):
         purchase = (M / "SubscriptionController.kt").read_text()

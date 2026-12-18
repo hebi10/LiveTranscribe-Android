@@ -45,10 +45,21 @@ val integrityProjectNumber = providers.gradleProperty("playIntegrityCloudProject
     .orElse(providers.environmentVariable("PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER")).orElse("0")
     .get().trim().toLongOrNull()?.takeIf { it > 0L } ?: 0L
 
+// Public Android Firebase/OAuth configuration only. The service's credentials stay on the server.
+val liveClientSettings = mapOf(
+    "LIVE_SERVICE_URL" to Regex("""https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}"""),
+    "LIVE_FIREBASE_APP_ID" to Regex("""1:[0-9]+:android:[0-9a-f]+"""),
+    "LIVE_FIREBASE_PROJECT_ID" to Regex("""[a-z][a-z0-9-]{4,28}[a-z0-9]"""),
+    "LIVE_FIREBASE_API_KEY" to Regex("""[A-Za-z0-9_-]{30,100}"""),
+    "LIVE_GOOGLE_WEB_CLIENT_ID" to Regex("""[0-9]+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com""")
+).mapValues { (name, pattern) ->
+    providers.environmentVariable(name).orNull?.trim()?.takeIf(pattern::matches).orEmpty()
+}
+val liveClientReady = integrityProjectNumber > 0L && liveClientSettings.values.none { it.isEmpty() }
+
 android {
     namespace = "com.charles.livecaptionn"
     compileSdk = 36
-    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.hebi.livetranslate"
@@ -57,7 +68,6 @@ android {
         versionCode = releaseVersionCode
         versionName = "1.3.1"
         ndk { abiFilters += playCaptureAbi ?: "arm64-v8a" }
-        externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
         manifestPlaceholders["gmaApplicationId"] = if (liveGmaReady) providedGmaAppId else testGmaAppId
@@ -80,12 +90,16 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            liveClientSettings.keys.forEach { buildConfigField("String", it, "\"\"") }
             versionNameSuffix = "-test-only"
             buildConfigField("boolean", "GMA_ADS_ENABLED", testAdsEnabled.toString())
             buildConfigField("String", "GMA_APP_ID", "\"" + testGmaAppId + "\"")
             buildConfigField("String", "GMA_BANNER_UNIT_ID", "\"" + testBannerUnitId + "\"")
         }
         release {
+            liveClientSettings.forEach { (name, value) ->
+                buildConfigField("String", name, "\"" + (if (liveClientReady) value else "") + "\"")
+            }
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("existingRelease")
             buildConfigField("boolean", "GMA_ADS_ENABLED", liveGmaReady.toString())
             buildConfigField("String", "GMA_APP_ID",
@@ -119,12 +133,6 @@ android {
             "!CVS", "!thumbs.db", "!picasa.ini", "!*~", "<dir>models"
         )
     }
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
 }
 
 val verifyReleaseSigning by tasks.registering(Exec::class) {
@@ -145,6 +153,12 @@ tasks.configureEach {
 }
 
 dependencies {
+    implementation(platform("com.google.firebase:firebase-bom:34.4.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
     implementation("com.google.android.play:app-update:2.1.0")
     val composeBom = platform("androidx.compose:compose-bom:2025.04.01")
     implementation("androidx.core:core-ktx:1.13.1")
@@ -166,7 +180,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    implementation(files("libs/sherpa-onnx-1.13.8.aar"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")

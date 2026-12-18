@@ -1,0 +1,79 @@
+package com.charles.livecaptionn.account
+
+import com.charles.livecaptionn.monetization.TimeProduct
+import com.charles.livecaptionn.monetization.TimeReceipt
+import com.charles.livecaptionn.monetization.walletRequestHash
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.security.MessageDigest
+
+class WalletPolicyTest {
+    @Test fun exactKrwPricesForSixteenProductsOnly() {
+        assertEquals(16, TimeProduct.catalog.size)
+        for (minutes in 0..190) {
+            val product = TimeProduct.catalog.singleOrNull { it.id == "lt_minutes_$minutes" }
+            if (minutes < 30 || minutes > 180 || minutes % 10 != 0) {
+                assertNull(product)
+                continue
+            }
+            val micros = minutes / 10 * 500_000_000L
+            assertTrue(product!!.accepts("KRW", micros))
+            assertFalse(product.accepts("USD", micros))
+            assertFalse(product.accepts("KRW", micros + 1))
+        }
+    }
+
+    @Test fun emptyUnknownAndSuspendedBalancesCannotStart() {
+        val ready = AccountState(configured = true, signedIn = true, remainingSeconds = 1)
+        assertTrue(ready.canStart)
+        assertFalse(ready.copy(configured = false).canStart)
+        assertFalse(ready.copy(remainingSeconds = 0).canStart)
+        assertFalse(ready.copy(remainingSeconds = null).canStart)
+        assertFalse(ready.copy(signedIn = false).canStart)
+        assertFalse(ready.copy(deletionRequested = true).canStart)
+        assertFalse(ready.copy(busy = true).canStart)
+        assertFalse(ready.copy(checkoutOpen = true).canStart)
+        assertEquals("17분 30초", durationLabel(1800L - 750))
+        assertEquals("57분 30초", durationLabel(1800L - 750 + 2400))
+    }
+
+    @Test fun onlyValidatedServerStateIsAccepted() {
+        val valid = JSONObject().put("accountId", "a".repeat(64))
+            .put("balanceSeconds", 1800).put("deletionRequested", false)
+        assertEquals(1800L, walletSnapshot(valid).seconds)
+        assertThrows(IllegalArgumentException::class.java) {
+            walletSnapshot(valid.put("balanceSeconds", -1))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            walletSnapshot(valid.put("balanceSeconds", 1.2))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            walletSnapshot(valid.put("balanceSeconds", 10).put("accountId", "abc"))
+        }
+    }
+
+    @Test fun proofBindsTheExactBodyAndWalletRoute() {
+        val expected = MessageDigest.getInstance("SHA-256")
+            .digest("livetranscribe-wallet-v1\nPOST\n/v1/credit\n{}".toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        assertEquals(expected, walletRequestHash("/v1/credit", "{}".toByteArray()))
+        assertNotEquals(expected, walletRequestHash("/v1/credit", "{ }".toByteArray()))
+        assertNotEquals(expected, walletRequestHash("/v1/ticket", "{}".toByteArray()))
+        assertThrows(IllegalArgumentException::class.java) {
+            walletRequestHash("/verify", byteArrayOf())
+        }
+    }
+
+    @Test fun doNotSubmitPendingOrDifferentAccountsPurchases() {
+        val own = TimeReceipt("lt_minutes_30", "receipt", "mine", true)
+        val pending = TimeReceipt("lt_minutes_30", "pending", "mine", false)
+        val foreign = TimeReceipt("lt_minutes_40", "other", "another", true)
+        val unidentified = TimeReceipt("lt_minutes_40", "stray", null, true)
+        assertEquals(ReceiptAction.VERIFY, own.action("mine"))
+        assertEquals(ReceiptAction.WAIT, pending.action("mine"))
+        assertEquals(ReceiptAction.OTHER_ACCOUNT, foreign.action("mine"))
+        assertEquals(ReceiptAction.OTHER_ACCOUNT, unidentified.action("mine"))
+        assertEquals(ReceiptAction.OTHER_ACCOUNT, own.action("another"))
+    }
+}

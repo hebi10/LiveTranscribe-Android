@@ -120,7 +120,7 @@ fun CaptionScreen(
     val currentEngine = if (running || stopping || messages.isNotEmpty()) ui.runtime.processingEngine
         else ui.settings.processingEngine
     val captionAction = if (currentTask == CaptionTask.TRANSCRIBE) "자막" else "번역"
-    val pairedOriginal = currentTask == CaptionTask.TRANSLATE && currentEngine == CaptionProcessingEngine.OFFLINE
+    val pairedOriginal = currentTask == CaptionTask.TRANSLATE
     val focusCaption = displaySettings.readingFocusMode && displaySettings.captionDisplayMode == CaptionDisplayMode.CAPTIONS
     val startAction = if (ui.settings.task == CaptionTask.TRANSCRIBE) "자막 시작" else "번역 시작"
     val notice = listOfNotNull(ui.runtime.actionableNotice, ui.runtime.restartNotice,
@@ -286,9 +286,6 @@ fun CaptionScreen(
                 }
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 Text("자막 표시", style = MaterialTheme.typography.labelLarge)
-                if (ui.settings.readingFocusMode) Text("집중 모드에서는 2차 AI 교정을 잠시 생략해 읽던 번역문을 유지합니다.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .toggleable(value = ui.settings.readingFocusMode, role = Role.Switch,
                             onValueChange = onReadingFocusChange),
@@ -330,9 +327,7 @@ fun CaptionScreen(
         text = {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                 Text(notice.ifBlank {
-                    val processing = if (currentEngine == CaptionProcessingEngine.OPENAI)
-                        "OpenAI 엔진은 동의한 음성을 OpenAI에 직접 전송합니다."
-                    else "음성 인식과 번역은 기기에서 처리됩니다."
+                    val processing = "동의한 음성을 자막 서버를 거쳐 OpenAI에 전송합니다."
                     "$processing 함께 볼 앱을 선택해도 캡처 대상이 그 앱으로 제한되지는 않습니다."
                 })
                 if (suggestion != null) {

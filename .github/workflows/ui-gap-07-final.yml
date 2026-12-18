@@ -68,24 +68,6 @@ jobs:
         run: |
           python3 scripts/qa/ui_gap_07.py selftest
           python3 scripts/audit_privacy.py
-      - name: Cache pinned build-time support assets
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/src/main/assets/speech
-            app/src/main/assets/language-id
-            app/libs
-          key: ${{ runner.os }}-local-ai-support-${{ hashFiles('scripts/prepare_speech_support.py', 'scripts/prepare_language_id.py') }}
-      - name: Prepare verified support assets and native translation source
-        run: |
-          python3 scripts/prepare_speech_support.py
-          python3 scripts/prepare_language_id.py
-          python3 scripts/prepare_speech_support.py --verify-only
-          python3 scripts/prepare_language_id.py --verify-only
-          python3 scripts/prepare_native_translation.py
-      - name: Install pinned native build tools
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358' 'cmake;3.22.1'
       - name: Build screenshot-only debug and instrumented APKs
         run: |
           chmod +x ./gradlew

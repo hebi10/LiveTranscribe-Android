@@ -13,9 +13,14 @@ internal class CloudSpeechPipeline(
     private val nextId: () -> Long,
     private val publish: (Long, String, Boolean) -> Unit,
     private val discardDrafts: () -> Unit,
-    private val onFailure: (String) -> Unit
+    private val onFailure: (String) -> Unit,
+    private val onCaption: ((Long, CloudCaptionEvent.Caption) -> Unit)? = null,
+    private val onBalance: (Long) -> Unit = {},
+    private val onSilence: (() -> Unit)? = null
 ) {
     private class Connection(val buffer: CloudCaptionBuffer) {
+        val lineIds = LinkedHashMap<String, Long>()
+        val finals = LinkedHashSet<String>()
         val readiness = CompletableDeferred<Boolean>()
         lateinit var session: CloudCaptionSession
         var ready = false
@@ -110,6 +115,18 @@ internal class CloudSpeechPipeline(
                 connection.ready = true
                 connection.readiness.complete(true)
             }
+            is CloudCaptionEvent.Balance -> if (connection.ready) onBalance(event.remainingMs)
+            is CloudCaptionEvent.Caption -> if (connection.ready && event.id !in connection.finals) {
+                val id = connection.lineIds.getOrPut(event.id, nextId)
+                if (event.final) {
+                    connection.lineIds.remove(event.id)
+                    connection.finals.add(event.id)
+                    if (connection.finals.size > 128) connection.finals.remove(connection.finals.first())
+                }
+                if (connection.lineIds.size > 32) fail(connection, "upstream")
+                else if (onCaption != null) onCaption.invoke(id, event)
+                else publish(id, event.text.ifBlank { event.original }, event.final)
+            }
             is CloudCaptionEvent.Delta -> if (connection.ready) connection.buffer.delta(event)
             is CloudCaptionEvent.Final -> if (connection.ready) connection.buffer.final(event)
             CloudCaptionEvent.Closed -> {
@@ -121,7 +138,10 @@ internal class CloudSpeechPipeline(
                     connection.readiness.complete(false)
                 }
             }
-            is CloudCaptionEvent.Error -> fail(connection, event.code)
+            is CloudCaptionEvent.Error -> if (event.code == "silence" && inputEnabled && onSilence != null) {
+                pause()
+                onSilence.invoke()
+            } else fail(connection, event.code)
         }
         Unit
     }
@@ -146,14 +166,16 @@ internal class CloudSpeechPipeline(
     }
 
     private companion object {
-        const val READY_TIMEOUT_MS = 12_000L
+        const val READY_TIMEOUT_MS = 35_000L
     }
 }
 
 internal fun cloudErrorMessage(code: String): String = when (code) {
-    "auth" -> "설정에서 OpenAI API 키를 확인한 뒤 다시 시작해 주세요. (OA-01)"
-    "quota" -> "세션 시간 또는 API 한도에 도달했습니다. 사용량과 한도를 확인해 주세요. (OA-02)"
-    "config" -> "OpenAI 모델을 사용할 수 없습니다. API 프로젝트 설정을 확인해 주세요. (OA-03)"
-    "upstream" -> "OpenAI에서 음성을 처리하지 못했습니다. 잠시 뒤 다시 시작해 주세요. (OA-04)"
-    else -> "OpenAI 연결이 끊겼습니다. 네트워크를 확인하고 다시 시작해 주세요. (OA-05)"
+    "auth" -> "로그인과 이용 시간을 확인한 뒤 다시 시작해 주세요. (OA-01)"
+    "quota" -> "서버 요청이 많습니다. 잠시 뒤 다시 시도해 주세요. (OA-02)"
+    "config" -> "온라인 자막을 준비하고 있습니다. 잠시 뒤 다시 시도해 주세요. (OA-03)"
+    "upstream" -> "음성 처리에 실패했습니다. 잠시 뒤 다시 시도해 주세요. (OA-04)"
+    "balance" -> "이용 시간을 모두 사용했습니다. 홈에서 충전해 주세요."
+    "busy" -> "다른 기기에서 사용 중입니다. 기존 자막을 종료해 주세요."
+    else -> "연결이 끊겼습니다. 네트워크를 확인하고 다시 시작해 주세요. (OA-05)"
 }

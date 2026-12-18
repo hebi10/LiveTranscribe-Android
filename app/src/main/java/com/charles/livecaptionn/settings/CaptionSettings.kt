@@ -34,7 +34,7 @@ data class CaptionSettings(
     val correctionHighlightEnabled: Boolean = true,
     val correctionHighlightColor: String = CorrectionHighlightPalette.DEFAULT_COLOR,
     val correctionHighlightDurationMs: Int = CorrectionHighlightPalette.DEFAULT_DURATION_MS,
-    val processingEngine: CaptionProcessingEngine = CaptionProcessingEngine.OFFLINE,
+    val processingEngine: CaptionProcessingEngine = CaptionProcessingEngine.OPENAI,
     val task: CaptionTask = CaptionTask.TRANSLATE
 ) {
     companion object {

@@ -9,6 +9,8 @@ sealed interface CloudCaptionEvent {
     data object Ready : CloudCaptionEvent
     data class Delta(val text: String, val id: String?) : CloudCaptionEvent
     data class Final(val text: String, val id: String) : CloudCaptionEvent
+    data class Caption(val id: String, val original: String, val text: String, val final: Boolean) : CloudCaptionEvent
+    data class Balance(val remainingMs: Long) : CloudCaptionEvent
     data object Closed : CloudCaptionEvent
     data class Error(val code: String) : CloudCaptionEvent
 }

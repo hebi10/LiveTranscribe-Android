@@ -174,21 +174,19 @@ jobs:
           fi
       - name: Install pinned native build and verification tools
         run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
           python3 scripts/play/prepare_bundletool.py "$RUNNER_TEMP/bundletool.jar"
-      - name: Prepare and verify pinned support assets and native source
-        run: |
-          python3 scripts/prepare_speech_support.py
-          python3 scripts/prepare_language_id.py
-          python3 scripts/prepare_native_translation.py
-          python3 scripts/prepare_speech_support.py --verify-only
-          python3 scripts/prepare_language_id.py --verify-only
           python3 scripts/audit_privacy.py
       - name: Build release AAB and APK with the existing release signer
         env:
           ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code || inputs.version_code || '14' }}
           BILLING_VERIFIER_URL: ${{ vars.BILLING_VERIFIER_URL }}
           PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER: ${{ vars.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER }}
+          LIVE_SERVICE_URL: ${{ vars.LIVE_SERVICE_URL }}
+          LIVE_FIREBASE_APP_ID: ${{ vars.LIVE_FIREBASE_APP_ID }}
+          LIVE_FIREBASE_PROJECT_ID: ${{ vars.LIVE_FIREBASE_PROJECT_ID }}
+          LIVE_GOOGLE_WEB_CLIENT_ID: ${{ vars.LIVE_GOOGLE_WEB_CLIENT_ID }}
+          LIVE_FIREBASE_API_KEY: ${{ secrets.LIVE_FIREBASE_API_KEY }}
           ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
           ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
           ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}

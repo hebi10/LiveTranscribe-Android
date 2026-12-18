@@ -83,17 +83,27 @@ class CloudSpeechPipelineTest {
         assertTrue(draftsCleared > 0)
     }
 
+    @Test fun finalSnapshotCannotBeReplayedOrReplaced() = runTest {
+        val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        links.single().send(CloudCaptionEvent.Ready)
+        assertTrue(ready.await())
+        val event = CloudCaptionEvent.Caption("1", "hello", "안녕하세요", true)
+        links.single().send(event)
+        links.single().send(event.copy(text = "중복"))
+        assertEquals(listOf("안녕하세요"), messages)
+    }
+
     @Test fun errorsGiveDistinctRecoveryActionsWithoutRawProviderDetailsOrAutoRetry() = runTest {
         val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
         links.single().send(CloudCaptionEvent.Error("quota"))
         assertFalse(ready.await())
-        assertTrue(errors.single().contains("사용량"))
+        assertTrue(errors.single().contains("서버"))
         pipeline.resume()
         assertFalse(pipeline.awaitReady())
         assertEquals(1, links.size)
         assertTrue(cloudErrorMessage("upstream").contains("잠시"))
         assertTrue(cloudErrorMessage("connection").contains("네트워크"))
-        assertTrue(cloudErrorMessage("auth").contains("키"))
+        assertTrue(cloudErrorMessage("auth").contains("로그인"))
         assertFalse(cloudErrorMessage("unknown-provider-detail").contains("unknown-provider-detail"))
     }
 }

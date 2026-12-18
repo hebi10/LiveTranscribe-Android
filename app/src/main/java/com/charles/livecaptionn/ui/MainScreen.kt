@@ -81,11 +81,11 @@ import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.speech.RecognitionStatus
-import com.charles.livecaptionn.translation.ModelSetupStage
+import com.charles.livecaptionn.account.AccountPanel
 
 private enum class HomePage(val title: String) {
     HOME("실시간 영상 번역"), SETTINGS("설정"), APPEARANCE("자막과 화면 테마"),
-    PREVIEW("자막 미리 보기"), ENGINE("모델과 API 키"), SUBSCRIPTION("광고 제거 구독")
+    PREVIEW("자막 미리 보기"), SUBSCRIPTION("광고 제거 구독")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,9 +100,6 @@ fun MainScreen(
     onOpenCaptions: () -> Unit,
     onReviewCaptions: () -> Unit,
     onOpenCaptionTools: () -> Unit,
-    onCancelModelPreparation: () -> Unit,
-    onSaveOpenAiApiKey: (String) -> Unit,
-    onRemoveOpenAiApiKey: () -> Unit,
     startPending: Boolean = false,
     audioPermissionSettingsRequired: Boolean = false,
     onEnableCaptionNotifications: (() -> Unit)? = null,
@@ -120,8 +117,7 @@ fun MainScreen(
     val ui by viewModel.state.collectAsStateWithLifecycle()
     val sessionBusy = ui.runtime.running || ui.runtime.stopping || startPending
     val setup = ui.setupState(startPending, audioPermissionSettingsRequired)
-    val automaticOnlineTranslation = ui.usesOpenAi && ui.settings.task == CaptionTask.TRANSLATE
-    val languageLabel = if (automaticOnlineTranslation || ui.settings.sourceLanguageCode == RecognitionLanguages.AUTO)
+    val languageLabel = if (ui.settings.sourceLanguageCode == RecognitionLanguages.AUTO)
         "언어 자동 감지" else "${RecognitionLanguages.koreanLabel(ui.settings.sourceLanguageCode)} 고정"
     val inputLabel = if (ui.settings.audioSource == AudioSource.SYSTEM) "동영상 음성" else "마이크"
     val placementLabel = when (ui.settings.captionPlacement) {
@@ -135,7 +131,6 @@ fun MainScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPermissionState()
-                viewModel.refreshModelPreparationState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -148,20 +143,15 @@ fun MainScreen(
     val home = page == HomePage.HOME
     val back: () -> Unit = {
         page = when (page) {
-            HomePage.ENGINE, HomePage.APPEARANCE, HomePage.SUBSCRIPTION -> HomePage.SETTINGS
+            HomePage.APPEARANCE, HomePage.SUBSCRIPTION -> HomePage.SETTINGS
             else -> HomePage.HOME
         }
     }
     BackHandler(enabled = !home, onBack = back)
     val action = ui.homeAction(startPending, setup)
-    var showOpenAiKeyEntry by remember { mutableStateOf(false) }
-    var showOpenAiKeyRemoval by remember { mutableStateOf(false) }
-    val previewUpdate = LocalPlayUpdates.current?.isPreview == true
     fun canShowUpdate(current: MainUiState): Boolean =
-        !startPending && allowUpdate() && (current.canStart || previewUpdate) &&
-            !current.runtime.running && !current.runtime.stopping && !current.openAiKeyBusy &&
-            current.activeModelDownload == null && page == HomePage.HOME &&
-            !showOpenAiKeyEntry && !showOpenAiKeyRemoval
+        !startPending && allowUpdate() && !current.runtime.running && !current.runtime.stopping &&
+            !current.accountBusy && page == HomePage.HOME
     val canPresentUpdate = canShowUpdate(ui)
     val canInterruptUpdate = { canShowUpdate(viewModel.state.value) }
     PlayUpdateNotice(canPresentUpdate, canInterruptUpdate, installNotice = false)
@@ -170,14 +160,8 @@ fun MainScreen(
         HomeActionKind.STOP -> onStop
         HomeActionKind.AUDIO_PERMISSION -> onRequestAudioPermission
         HomeActionKind.OVERLAY_PERMISSION -> onOpenOverlaySettings
-        HomeActionKind.OPEN_AI_KEY -> { { showOpenAiKeyEntry = true } }
-        HomeActionKind.PREPARE_MODELS -> viewModel::prepareSelectedTranslationModel
-        HomeActionKind.PAUSE_DOWNLOAD -> onCancelModelPreparation
         HomeActionKind.BLOCKED -> { {} }
     }
-    val canRemoveOpenAiKey = !ui.openAiKeyBusy && (!sessionBusy ||
-        (ui.runtime.running || ui.runtime.stopping) &&
-        ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI)
     val statusLabel = when {
         ui.runtime.stopping -> ui.runtime.phaseLabel
         startPending -> "권한 확인 및 시작 준비 중"
@@ -188,26 +172,6 @@ fun MainScreen(
     val titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
     val titleWidth = rememberTextMeasurer().measure(page.title, style = titleStyle, softWrap = false).size.width
     val labelWidth = with(LocalDensity.current) { titleWidth.toDp() }
-
-    if (showOpenAiKeyEntry && !sessionBusy && !ui.openAiKeyBusy) {
-        OpenAiApiKeyDialog(
-            hasRegisteredKey = ui.hasOpenAiApiKey,
-            onSave = { key ->
-                showOpenAiKeyEntry = false
-                onSaveOpenAiApiKey(key)
-            },
-            onDismiss = { showOpenAiKeyEntry = false }
-        )
-    }
-    if (showOpenAiKeyRemoval && ui.hasOpenAiApiKey && canRemoveOpenAiKey) {
-        RemoveOpenAiApiKeyDialog(
-            onRemove = {
-                showOpenAiKeyRemoval = false
-                onRemoveOpenAiApiKey()
-            },
-            onDismiss = { showOpenAiKeyRemoval = false }
-        )
-    }
 
     Scaffold(
         modifier = modifier,
@@ -256,7 +220,7 @@ fun MainScreen(
                 PlayUpdateNotice(canPresentUpdate, canInterruptUpdate, installNotice = true)
                 if (AdPlacementPolicy.canShowHomeBanner(
                     BuildConfig.GMA_ADS_ENABLED, consent.adsAllowed, subscription.status,
-                    !ui.canShowHomeOffer(startPending) || showOpenAiKeyEntry || showOpenAiKeyRemoval,
+                    !ui.canShowHomeOffer(startPending),
                     mainScreen = true
                 )) {
                     HomeAdBanner(visible = true)
@@ -277,7 +241,7 @@ fun MainScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (action.kind == HomeActionKind.STOP || action.kind == HomeActionKind.PAUSE_DOWNLOAD) {
+                        if (action.kind == HomeActionKind.STOP) {
                             OutlinedButton(
                                 shape = RoundedCornerShape(8.dp),
                                 onClick = primaryAction,
@@ -355,45 +319,18 @@ fun MainScreen(
                             }
                         }
                     }
-                    HomePage.ENGINE -> {
-                        Text("오프라인 모델", style = MaterialTheme.typography.titleMedium)
-                        for (task in listOf(CaptionTask.TRANSCRIBE, CaptionTask.TRANSLATE)) {
-                            val state = ui.modelDetails(task)
-                            val status = state?.modelStatusLabel() ?: "선택 후 확인"
-                            Text("${task.optionLabel} · $status")
-                            state?.modelRemainingLabel()?.let { Text(it) }
-                        }
-                        Text("홈에서 오프라인과 원하는 작업을 선택하면 필요한 파일을 확인합니다.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        HorizontalDivider()
-                        Text("OpenAI API 키", style = MaterialTheme.typography.titleMedium)
-                        Text(if (ui.hasOpenAiApiKey) "키 등록됨 · 연결은 시작할 때 확인합니다."
-                            else "키가 없습니다. 등록하면 내 API 프로젝트에 사용 요금이 청구될 수 있습니다.")
-                        OutlinedButton(onClick = { showOpenAiKeyEntry = true },
-                            enabled = !sessionBusy && !ui.openAiKeyBusy,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            Text(if (ui.hasOpenAiApiKey) "API 키 변경" else "API 키 등록")
-                        }
-                        if (ui.hasOpenAiApiKey) TextButton(
-                            onClick = { showOpenAiKeyRemoval = true }, enabled = canRemoveOpenAiKey
-                        ) { Text("API 키 삭제") }
-                        ui.openAiKeyError?.let { AppStatusMessage(message = it, isError = true) }
-                    }
                     HomePage.SETTINGS -> {
                         Text("자막 설정", style = MaterialTheme.typography.titleMedium)
                         SettingsEntry("자막과 화면 테마", "${ui.settings.textSizeSp.toInt()}sp · $placementLabel") {
                             page = HomePage.APPEARANCE
                         }
                         SettingsEntry("사용자 용어집 · 자막 프리셋", "번역 용어와 자주 쓰는 설정", onOpenCaptionTools)
-                        SettingsEntry("모델과 API 키", if (ui.usesOpenAi) "OpenAI" else "오프라인") {
-                            page = HomePage.ENGINE
-                        }
                         HorizontalDivider()
                         Text("기록 및 개인정보", style = MaterialTheme.typography.titleMedium)
                         Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
                             Column(Modifier.fillMaxWidth().padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    SettingToggle("오프라인 번역 기록 저장", ui.settings.saveHistory,
+                                    SettingToggle("번역 기록을 이 기기에 저장", ui.settings.saveHistory,
                                         viewModel::updateSaveHistory)
                                     Text("기록 저장 기본값은 꺼짐입니다. 저장을 꺼도 기존 기록은 남으며 기록 화면에서 삭제할 수 있습니다.",
                                         style = MaterialTheme.typography.bodySmall,
@@ -405,7 +342,7 @@ fun MainScreen(
                                     ) { Text("저장된 번역 기록 관리") }
                             }
                         }
-                        Text("오프라인 엔진은 기기에서 처리합니다. OpenAI 엔진은 동의한 세션의 음성을 OpenAI에 직접 전송합니다. 앱은 온라인 자막을 기록에 저장하지 않습니다. 음성·자막은 광고·결제 요청에 포함하지 않습니다.",
+                        Text("동의한 음성을 자막 서버와 OpenAI에 전송합니다. 음성과 자막은 광고·결제 요청에 포함하지 않습니다.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(onClick = {
@@ -443,21 +380,15 @@ fun MainScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                if (ui.usesOpenAi) "OpenAI 실시간 자막" else "기기 내 실시간 자막",
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            CaptionProcessingSettings(
-                ui = ui,
-                canChange = !sessionBusy && !ui.openAiKeyBusy,
-                canRemoveKey = canRemoveOpenAiKey,
-                onTask = viewModel::selectCaptionTask,
-                onEngine = viewModel::selectProcessingEngine,
-                onEditKey = { showOpenAiKeyEntry = true },
-                onRemoveKey = { showOpenAiKeyRemoval = true }
-            )
+            if (!sessionBusy) {
+                AccountPanel(controller = viewModel.account, sessionBusy = false)
+            } else {
+                (ui.runtime.remainingSeconds ?: ui.balanceSeconds)?.let { seconds ->
+                    Text("남은 시간 ${seconds / 60}분 ${seconds % 60}초",
+                        style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            CaptionProcessingSettings(ui, !sessionBusy && !ui.accountBusy, viewModel::selectCaptionTask)
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -500,10 +431,6 @@ fun MainScreen(
                             else -> "CAP-01"
                         }
                         Text("자막 오류 · $errorCode", style = MaterialTheme.typography.labelMedium)
-                        if (!sessionBusy && ui.usesOpenAi && ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI) {
-                            TextButton(onClick = { viewModel.selectProcessingEngine(CaptionProcessingEngine.OFFLINE) },
-                                modifier = Modifier.heightIn(min = 48.dp)) { Text("오프라인으로 전환") }
-                        }
                     }
                     ui.runtime.captureHint?.takeIf {
                         ui.runtime.lastError.isNullOrBlank() && !ui.runtime.stopping &&
@@ -528,19 +455,6 @@ fun MainScreen(
                                 modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text("알림에서 자막 제어 켜기")
                             }
-                        }
-                    }
-                    if (action.kind != HomeActionKind.PAUSE_DOWNLOAD) {
-                        ui.activeModelDownload?.let { (task, download) ->
-                            Text("${task.optionLabel} 모델 다운로드 중", style = MaterialTheme.typography.titleSmall)
-                            ModelDownloadProgress(MainSetupState(
-                                modelStage = ModelSetupStage.DOWNLOADING,
-                                downloadedBytes = download.downloadedBytes,
-                                totalBytes = download.totalBytes,
-                                modelTask = task
-                            ))
-                            OutlinedButton(onClick = onCancelModelPreparation, shape = RectangleShape,
-                                modifier = Modifier.heightIn(min = 48.dp)) { Text("다운로드 일시 중지") }
                         }
                     }
                 }
@@ -576,16 +490,14 @@ fun MainScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("음성 언어", style = MaterialTheme.typography.titleMedium)
-                if (!automaticOnlineTranslation) HomeChoices(
+                HomeChoices(
                     listOf(RecognitionLanguages.AUTO to "자동 감지", "ja" to "일본어", "en" to "영어"),
                     ui.settings.sourceLanguageCode, !sessionBusy, viewModel::selectSourceLanguage
                 )
                 Text(if (ui.settings.task == CaptionTask.TRANSLATE) "번역 결과: 한국어" else "인식한 언어로 자막 표시",
                     fontWeight = FontWeight.Medium)
                 Text(
-                    if (automaticOnlineTranslation)
-                        "OpenAI가 입력 언어를 자동으로 감지하고 한국어 자막만 표시합니다."
-                    else if (ui.settings.sourceLanguageCode == RecognitionLanguages.AUTO)
+                    if (ui.settings.sourceLanguageCode == RecognitionLanguages.AUTO)
                         "음성을 구간별로 감지합니다. 짧거나 여러 언어가 섞인 발화는 정확하지 않을 수 있습니다."
                     else "선택한 언어로 인식합니다. 여러 언어가 섞이면 자동 감지를 선택하세요.",
                     style = MaterialTheme.typography.bodySmall,
@@ -624,7 +536,6 @@ private fun SettingsEntry(title: String, detail: String, onClick: () -> Unit) {
 @Composable
 private fun StartSetupGuidance(setup: MainSetupState) {
     var showAllDetails by rememberSaveable(setup.isComplete) { mutableStateOf(false) }
-    val deviceContext = LocalContext.current
     val visibleSteps = setup.visibleChecklistSteps(showAllDetails)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!setup.isComplete) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -639,10 +550,6 @@ private fun StartSetupGuidance(setup: MainSetupState) {
             modifier = Modifier.fillMaxWidth()
         )
         if (setup.isComplete) {
-            if (setup.openAiKeyRegistered == true) {
-                Text("키 등록됨 · OpenAI 연결은 시작할 때 확인합니다.",
-                    style = MaterialTheme.typography.bodySmall)
-            }
             TextButton(
                 onClick = { showAllDetails = !showAllDetails },
                 modifier = Modifier.heightIn(min = 48.dp)
@@ -654,19 +561,16 @@ private fun StartSetupGuidance(setup: MainSetupState) {
         }
 
         if (visibleSteps.isNotEmpty()) {
-            val keyRegistered = setup.openAiKeyRegistered
-            if (SetupStep.OPEN_AI_KEY in visibleSteps && keyRegistered != null) SetupChecklistItem(
-                title = "OpenAI API 키",
-                status = if (keyRegistered) "키 등록됨" else "개인 키 필요",
-                completed = keyRegistered,
-                next = setup.nextStep == SetupStep.OPEN_AI_KEY
-            ) {
-                if (!keyRegistered) SetupGuidanceText("본인의 OpenAI API 프로젝트에서 발급한 키를 등록하세요.")
-            }
+            if (SetupStep.ACCOUNT in visibleSteps) SetupChecklistItem(
+                title = "1. 로그인과 이용 시간",
+                status = if (setup.accountReady) "확인 완료" else "확인 필요",
+                completed = setup.accountReady,
+                next = setup.nextStep == SetupStep.ACCOUNT
+            )
             val audioReady = setup.audioPermissionAction == AudioPermissionAction.GRANTED
             val audioNext = setup.nextStep == SetupStep.AUDIO_PERMISSION
             if (SetupStep.AUDIO_PERMISSION in visibleSteps) SetupChecklistItem(
-                title = "1. 음성 캡처 권한",
+                title = "2. 음성 캡처 권한",
                 status = when {
                     audioReady -> "허용 완료"
                     setup.audioPermissionAction == AudioPermissionAction.OPEN_SETTINGS -> "앱 설정에서 재허용 필요"
@@ -680,56 +584,12 @@ private fun StartSetupGuidance(setup: MainSetupState) {
             if (SetupStep.OVERLAY_PERMISSION in visibleSteps) {
                 val overlayNext = setup.nextStep == SetupStep.OVERLAY_PERMISSION
                 SetupChecklistItem(
-                    title = "2. 다른 앱 위에 자막 표시",
+                    title = "3. 다른 앱 위에 자막 표시",
                     status = if (setup.overlayPermissionNeeded) "허용 필요" else "허용 완료",
                     completed = !setup.overlayPermissionNeeded,
                     next = overlayNext
                 ) {
                     if (overlayNext) SetupGuidanceText(setup.overlayPermissionGuidance())
-                }
-            }
-            val modelNext = setup.nextStep == SetupStep.MODELS
-            if (SetupStep.MODELS in visibleSteps) SetupChecklistItem(
-                title = "${setup.totalSteps}. " +
-                    if (setup.modelTask == CaptionTask.TRANSCRIBE) "음성 인식 모델" else "음성·번역 모델",
-                status = setup.modelStatusLabel(),
-                completed = setup.modelStage == ModelSetupStage.READY,
-                next = modelNext,
-                warning = setup.modelStage == ModelSetupStage.ERROR
-            ) {
-                if (setup.modelStage == ModelSetupStage.ERROR) {
-                    Text("모델 준비 오류 · MOD-01", style = MaterialTheme.typography.labelMedium)
-                    Text(setup.modelMessage?.takeIf { it.isNotBlank() }
-                        ?: "모델 준비에 실패했습니다. 연결과 저장 공간을 확인해 주세요.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error)
-                }
-                if (setup.modelStage == ModelSetupStage.CHECKING) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(requireNotNull(setup.modelStageGuidance()),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else if (setup.modelStage != ModelSetupStage.READY &&
-                    (setup.downloadedBytes > 0 || setup.canCancelModelPreparation) &&
-                    (!setup.canCancelModelPreparation || modelNext)) {
-                    ModelDownloadProgress(setup)
-                }
-                setup.activeModelFileLabel()?.let { name ->
-                    Text("현재 파일: $name",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (setup.modelStage != ModelSetupStage.READY) {
-                    setup.modelStorageNotice(deviceContext.noBackupFilesDir.usableSpace)?.let { notice ->
-                        Text(notice.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (notice.insufficient) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (modelNext && setup.canPrepareModels) SetupGuidanceText(setup.modelPreparationGuidance())
-                if (setup.modelStage != ModelSetupStage.CHECKING) {
-                    setup.modelStageGuidance()?.let { SetupGuidanceText(it) }
                 }
             }
         }
@@ -789,31 +649,6 @@ private fun SetupChecklistItem(
                 content()
             }
         }
-    }
-}
-
-@Composable
-private fun ModelDownloadProgress(setup: MainSetupState) {
-    Text(setup.modelProgressSummary(),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
-    setup.modelRemainingLabel()?.let {
-        Text(it, style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    val progress = setup.downloadProgress
-    if (progress != null) {
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier.fillMaxWidth()
-        )
-        if (progress >= 1f && setup.modelStage != ModelSetupStage.READY) {
-            Text("전송량이 100%여도 파일 검증이 끝나야 준비가 완료됩니다.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    } else if (setup.modelStage == ModelSetupStage.DOWNLOADING) {
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
     }
 }
 

@@ -572,7 +572,7 @@ private fun ProfilePreviewDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("‘" + profile.name + "’ · 오프라인 한국어 번역 예시",
+                Text("‘" + profile.name + "’ · 한국어 번역 예시",
                     style = MaterialTheme.typography.bodyMedium)
                 ProfileSample("현재 설정", current.sourceLanguageCode, current.textSizeSp, current.showOriginal)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

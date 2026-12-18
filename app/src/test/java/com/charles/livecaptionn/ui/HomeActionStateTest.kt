@@ -3,8 +3,6 @@ package com.charles.livecaptionn.ui
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
-import com.charles.livecaptionn.translation.ModelSetupStage
-import com.charles.livecaptionn.translation.TranslationModelState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -14,11 +12,11 @@ class HomeActionStateTest {
     private val ready = MainUiState(
         micPermissionGranted = true,
         overlayPermissionGranted = true,
-        translationModel = TranslationModelState("auto", ModelSetupStage.READY)
+        signedIn = true, accountReady = true
     )
 
     @Test fun firstLaunchOffersTheNextPermissionInThePrimaryAction() {
-        val action = MainUiState().homeAction(startPending = false)
+        val action = MainUiState(signedIn = true, accountReady = true).homeAction(startPending = false)
         assertEquals("음성 캡처 권한 허용", action.label)
         assertTrue(action.enabled)
     }
@@ -38,7 +36,7 @@ class HomeActionStateTest {
         assertEquals("버블 자막 시작", bubble.label)
     }
 
-    @Test fun pendingStartUsesCancelEvenIfTheModelIsReady() {
+    @Test fun pendingStartUsesCancelEvenIfAccountReady() {
         val action = ready.homeAction(startPending = true)
         assertEquals(HomeActionKind.STOP, action.kind)
         assertEquals("요청 취소", action.label)
@@ -74,18 +72,12 @@ class HomeActionStateTest {
         assertEquals(original, ready.settings)
     }
 
-    @Test fun missingOpenAiKeyOffersRegistrationBeforeCapturePermissions() {
-        val ui = MainUiState(settings = ready.settings.copy(processingEngine = CaptionProcessingEngine.OPENAI))
-        val action = ui.homeAction(false)
-        assertEquals("API 키 등록", action.label)
-        assertTrue(action.enabled)
-    }
-
-    @Test fun verifiedDownloadInProgressCanBePausedFromThePrimaryAction() {
-        val action = ready.copy(translationModel = TranslationModelState(
-            stage = ModelSetupStage.DOWNLOADING, totalBytes = 100, downloadedBytes = 25
-        )).homeAction(false)
-        assertEquals("다운로드 일시 중지", action.label)
-        assertTrue(action.enabled)
+    @Test fun loginAndVerifiedBalanceAreRequired() {
+        val signedOut = MainUiState().homeAction(false)
+        assertFalse(signedOut.enabled)
+        assertTrue(signedOut.label.contains("로그인"))
+        val empty = ready.copy(accountReady = false, balanceSeconds = 0L).homeAction(false)
+        assertFalse(empty.enabled)
+        assertTrue(empty.label.contains("충전"))
     }
 }

@@ -57,6 +57,7 @@ data class CaptionRuntimeState(
     val transcriptLines: List<CaptionRuntimeLine> = emptyList(),
     val status: RecognitionStatus = RecognitionStatus.IDLE,
     val running: Boolean = false,
+    val remainingSeconds: Long? = null,
     val paused: Boolean = false,
     /** Remains running while the owning native worker and final translations finish. */
     val stopping: Boolean = false,

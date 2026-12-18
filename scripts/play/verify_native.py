@@ -44,13 +44,45 @@ def elf_load_alignments(raw):
     return values
 
 
+def verify_payload(archive, *, apk):
+    """A managed-only archive must still contain the actual Android application."""
+    names = archive.namelist()
+    if len(names) != len(set(names)):
+        raise AlignmentError('Duplicate ZIP entries are forbidden')
+    for original in names:
+        name = original.lower().replace('\\', '/')
+        filename = name.rsplit('/', 1)[-1]
+        if (name.endswith(('.onnx', '.gguf', '.tflite', '.ort'))
+                or any(f'/assets/{part}/' in '/' + name
+                       for part in ('models', 'speech', 'language-id', 'ai-models', 'qwen3-asr'))
+                or (name.endswith('.so') and filename.startswith(
+                    ('liblivecaption_translation', 'libsherpa', 'libonnxruntime', 'libllama', 'libggml')))):
+            raise AlignmentError(f'Local AI asset/runtime cannot be bundled: {original}')
+    manifest = 'AndroidManifest.xml' if apk else 'base/manifest/AndroidManifest.xml'
+    dex = 'classes.dex' if apk else 'base/dex/classes.dex'
+    if manifest not in names:
+        raise AlignmentError('Missing Android manifest')
+    if not apk and ('BundleConfig.pb' not in names or not archive.getinfo('BundleConfig.pb').file_size):
+        raise AlignmentError('Missing Android bundle config')
+    # AAB manifests are protobuf; APK manifests use a UTF-8 or UTF-16 string pool.
+    package = 'com.hebi.livetranslate'
+    data = archive.read(manifest)
+    if not any(package.encode(codec) in data for codec in ('utf-8', 'utf-16le')):
+        raise AlignmentError('Wrong application manifest')
+    if dex not in names or archive.getinfo(dex).file_size < 112:
+        raise AlignmentError('Missing or truncated DEX payload')
+    with archive.open(dex) as code:
+        magic = code.read(8)
+    if not (magic.startswith(b'dex\n') and magic[4:7].isdigit() and magic[7:] == b'\x00'):
+        raise AlignmentError('Invalid DEX payload')
+
+
 def inspect_archive(path, apk=False):
     libraries = []
     with zipfile.ZipFile(path) as archive, open(path, 'rb') as raw_file:
-        if len(archive.namelist()) != len(set(archive.namelist())):
-            raise AlignmentError('Duplicate ZIP entries are forbidden')
+        verify_payload(archive, apk=apk)
         for info in archive.infolist():
-            if not info.filename.endswith('.so'):
+            if not info.filename.lower().endswith('.so'):
                 continue
             try:
                 values = elf_load_alignments(archive.read(info))
@@ -66,8 +98,6 @@ def inspect_archive(path, apk=False):
                     raise AlignmentError(f'{info.filename}: APK uncompressed library is not 16 KB ZIP aligned')
             libraries.append({'path': info.filename, 'loadAlignments': values,
                               'sha256': hashlib.sha256(archive.read(info)).hexdigest()})
-    if not libraries:
-        raise AlignmentError('Expected native libraries are absent; artifact could be wrong')
     return libraries
 
 
@@ -80,7 +110,9 @@ def verify(bundle, apk, bundletool, zipalign, run=subprocess.run):
         raise AlignmentError('AAB and APK native libraries differ')
     # Artifact content, rather than dependency version claims, is the source of truth.
     config = run(['java', '-jar', str(bundletool), 'dump', 'config', '--bundle=' + str(bundle)], capture_output=True, check=False, text=True)
-    if config.returncode or 'PAGE_ALIGNMENT_16K' not in config.stdout or 'PAGE_ALIGNMENT_4K' in config.stdout:
+    if config.returncode or not config.stdout.strip():
+        raise AlignmentError('Bundle configuration could not be verified')
+    if aab_libraries and ('PAGE_ALIGNMENT_16K' not in config.stdout or 'PAGE_ALIGNMENT_4K' in config.stdout):
         raise AlignmentError('AAB does not explicitly request PAGE_ALIGNMENT_16K')
     aligned = run([str(zipalign), '-c', '-P', '16', '-v', '4', str(apk)], capture_output=True, check=False)
     if aligned.returncode:

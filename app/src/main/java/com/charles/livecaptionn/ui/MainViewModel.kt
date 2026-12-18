@@ -17,13 +17,11 @@ import com.charles.livecaptionn.service.manuallySelectedCaptionLanguage
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.AppThemeMode
 import com.charles.livecaptionn.settings.CaptionPlacement
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.BubbleSide
 import com.charles.livecaptionn.settings.BubbleCaptionOptions
 import com.charles.livecaptionn.settings.RecognitionLanguages
-import com.charles.livecaptionn.cloud.OpenAiKeyResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +29,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class MainViewModel(
@@ -39,9 +36,7 @@ class MainViewModel(
     application: Application
 ) : AndroidViewModel(application) {
     private val mutable = MutableStateFlow(MainUiState())
-    private var modelPreparationJob: Job? = null
-    private var modelRefreshJob: Job? = null
-    private var modelRefreshTask: CaptionTask? = null
+    val account = container.account
     val state: StateFlow<MainUiState> = mutable.asStateFlow()
     val historySavingEnabled: Flow<Boolean> = container.settingsRepository.settingsFlow
         .map { it.saveHistory }
@@ -56,31 +51,16 @@ class MainViewModel(
         }
         viewModelScope.launch {
             container.runtimeStore.state.collect { runtime ->
-                val statusChanged = mutable.value.runtime.status != runtime.status
                 mutable.value = mutable.value.copy(runtime = runtime)
-                if (statusChanged) refreshOpenAiKeyState()
             }
         }
         viewModelScope.launch {
-            container.translationModels.state.collect { modelState ->
-                mutable.value = mutable.value.copy(translationModel = modelState)
+            account.state.collect { value ->
+                mutable.value = mutable.value.copy(signedIn = value.signedIn, accountReady = value.canStart,
+                    accountBusy = value.busy || value.checkoutOpen, balanceSeconds = value.remainingSeconds)
             }
-        }
-        viewModelScope.launch {
-            container.translationModels.stateFor(CaptionTask.TRANSCRIBE).collect { modelState ->
-                mutable.value = mutable.value.copy(recognitionModel = modelState)
-            }
-        }
-        viewModelScope.launch {
-            container.settingsRepository.settingsFlow
-                .map { Triple(it.processingEngine, it.sourceLanguageCode, it.task) }
-                .distinctUntilChanged()
-                .collect { (engine, code, task) ->
-                    if (engine == CaptionProcessingEngine.OFFLINE) refreshModelPreparationState(code, task)
-                }
         }
         refreshPermissionState()
-        refreshOpenAiKeyState()
     }
 
     fun refreshPermissionState() {
@@ -131,37 +111,6 @@ class MainViewModel(
         return applied
     }
 
-    fun prepareSelectedTranslationModel() {
-        val ui = mutable.value
-        if (container.runtimeStore.state.value.running || container.runtimeStore.state.value.stopping ||
-            modelPreparationJob?.isActive == true || ui.activeModelDownload != null ||
-            !ui.setupState().canPrepareModels) return
-        modelPreparationJob = viewModelScope.launch {
-            container.translationModels.prepare(ui.settings.sourceLanguageCode, ui.settings.task)
-        }
-    }
-
-    fun cancelModelPreparation() {
-        container.translationModels.cancel()
-    }
-
-    fun refreshModelPreparationState() {
-        val settings = mutable.value.settings
-        if (settings.processingEngine == CaptionProcessingEngine.OFFLINE) {
-            refreshModelPreparationState(settings.sourceLanguageCode, settings.task)
-        }
-    }
-
-    private fun refreshModelPreparationState(sourceCode: String, task: CaptionTask) {
-        if (container.translationModels.isReady(sourceCode, task) ||
-            (modelRefreshTask == task && modelRefreshJob?.isActive == true)) return
-        modelRefreshJob?.cancel()
-        modelRefreshTask = task
-        modelRefreshJob = viewModelScope.launch {
-            container.translationModels.refresh(sourceCode, task)
-        }
-    }
-
     fun selectAudioSource(source: AudioSource) {
         if (container.runtimeStore.state.value.running) return
         viewModelScope.launch {
@@ -171,54 +120,11 @@ class MainViewModel(
         }
     }
 
-    fun selectProcessingEngine(engine: CaptionProcessingEngine) {
-        viewModelScope.launch {
-            container.settingsRepository.update {
-                val runtime = container.runtimeStore.state.value
-                if (runtime.running || runtime.stopping) it else it.copy(processingEngine = engine)
-            }
-        }
-    }
-
     fun selectCaptionTask(task: CaptionTask) {
         viewModelScope.launch {
             container.settingsRepository.update {
                 val runtime = container.runtimeStore.state.value
                 if (runtime.running || runtime.stopping) it else it.copy(task = task)
-            }
-        }
-    }
-
-    fun refreshOpenAiKeyState() {
-        mutable.value = mutable.value.copy(hasOpenAiApiKey = container.cloudCaptionClient.hasApiKey)
-    }
-
-    fun saveOpenAiApiKey(key: String) {
-        val runtime = container.runtimeStore.state.value
-        if (runtime.running || runtime.stopping) return
-        updateOpenAiKey(removing = false) { container.cloudCaptionClient.saveApiKey(key) }
-    }
-
-    fun removeOpenAiApiKey() {
-        updateOpenAiKey(removing = true) { container.cloudCaptionClient.removeApiKey() }
-    }
-
-    private fun updateOpenAiKey(removing: Boolean, operation: suspend () -> OpenAiKeyResult) {
-        if (mutable.value.openAiKeyBusy) return
-        mutable.value = mutable.value.copy(openAiKeyBusy = true, openAiKeyError = null)
-        viewModelScope.launch {
-            try {
-                val error = when (operation()) {
-                    OpenAiKeyResult.SUCCESS -> null
-                    OpenAiKeyResult.INVALID_KEY -> "OpenAI API 키 형식을 확인한 뒤 다시 입력하세요."
-                    OpenAiKeyResult.STORAGE_FAILURE -> if (removing)
-                        "기기에서 API 키를 삭제하지 못했습니다. 다시 시도하세요."
-                    else "기기에 API 키를 저장하지 못했습니다. 다시 시도하세요."
-                }
-                mutable.value = mutable.value.copy(openAiKeyError = error)
-            } finally {
-                refreshOpenAiKeyState()
-                mutable.value = mutable.value.copy(openAiKeyBusy = false)
             }
         }
     }

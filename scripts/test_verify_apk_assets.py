@@ -1,65 +1,51 @@
-from hashlib import sha256
-from pathlib import Path
-import tempfile
+from io import BytesIO
 import unittest
-from unittest.mock import patch
 from zipfile import ZipFile
 
-import prepare_speech_support as speech
 import verify_apk_assets as audit
 
 
 class ApkAssetsTest(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.apk = Path(directory.name) / "fixture.apk"
         self.files = {
-            "assets/speech/silero_vad.onnx": b"vad",
-            "assets/language-id/tiny/encoder.onnx": b"encoder",
-            "assets/language-id/tiny/decoder.onnx": b"decoder",
-            "lib/arm64-v8a/liblivecaption_translation.so": b"runtime",
+            "AndroidManifest.xml": "com.hebi.livetranslate.debug".encode("utf-16le"),
+            "classes.dex": b"dex\n039\x00" + bytes(104),
         }
-        model = speech.ModelFile("silero_vad.onnx", 3, sha256(b"vad").hexdigest(), "fixture")
-        self.addCleanup(patch.stopall)
-        patch.object(audit.speech, "MODEL", model).start()
-        patch.object(audit.language_id, "MODEL_NAME", "tiny").start()
-        patch.object(audit.language_id, "MODEL_MANIFEST", {
-            "encoder.onnx": (7, sha256(b"encoder").hexdigest()),
-            "decoder.onnx": (7, sha256(b"decoder").hexdigest()),
-        }).start()
 
     def verify(self):
-        with ZipFile(self.apk, "w") as output:
+        apk = BytesIO()
+        with ZipFile(apk, "w") as output:
             for name, contents in self.files.items():
                 output.writestr(name, contents)
-        audit.verify_apk(self.apk)
+        apk.seek(0)
+        audit.verify_apk(apk)
 
-    def test_expected_support_models_and_native_runtime_are_allowed(self):
+    def test_model_free_application_with_optional_non_ai_libraries(self):
+        self.verify()
+        self.files["lib/arm64-v8a/libunrelated.so"] = b"checked by verify_native"
         self.verify()
 
-    def test_large_and_legacy_models_are_rejected(self):
-        for name in ("assets/models/legacy.bin", "assets/translation/model.gguf", "assets/asr/encoder.onnx"):
+    def test_local_models_and_runtimes_are_rejected(self):
+        for name in ("assets/models/legacy.bin", "assets/translation/model.GGUF",
+                     "assets/asr/encoder.onnx", "assets/speech/silero_vad.onnx",
+                     "assets/language-id/tiny/vocab.txt", "res/raw/old.tflite",
+                     "lib/arm64-v8a/liblivecaption_translation.so", "lib/x86_64/libsherpa-onnx-jni.so",
+                     "lib/arm64-v8a/libllama.so", "lib/arm64-v8a/libonnxruntime.so"):
             with self.subTest(name=name):
                 self.files[name] = b"unexpected"
                 with self.assertRaisesRegex(RuntimeError, "bundled"):
                     self.verify()
                 del self.files[name]
 
-    def test_all_bundled_support_hashes_are_checked(self):
+    def test_unrelated_or_empty_archive_is_rejected(self):
         for name in tuple(self.files):
-            if not name.endswith(".onnx"):
-                continue
             with self.subTest(name=name):
-                original = self.files[name]
-                self.files[name] = b"corrupt"
-                with self.assertRaisesRegex(RuntimeError, "integrity"):
+                content = self.files.pop(name)
+                with self.assertRaises(RuntimeError):
                     self.verify()
-                self.files[name] = original
-
-    def test_missing_translation_runtime_is_rejected(self):
-        del self.files["lib/arm64-v8a/liblivecaption_translation.so"]
-        with self.assertRaisesRegex(RuntimeError, "runtime"):
+                self.files[name] = content
+        self.files["AndroidManifest.xml"] = b"com.example.other"
+        with self.assertRaises(RuntimeError):
             self.verify()
 
 

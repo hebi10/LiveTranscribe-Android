@@ -60,32 +60,16 @@ jobs:
         run: python scripts/play/listing.py check
       - name: Verify refreshed eight-screen Play assets against pinned screenshot hashes
         run: python scripts/play/refresh_20261111.py --check
-      - name: Cache pinned speech support and language-ID assets
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/src/main/assets/speech
-            app/src/main/assets/language-id
-            app/libs
-          key: ${{ runner.os }}-local-ai-support-${{ hashFiles('scripts/prepare_speech_support.py', 'scripts/prepare_language_id.py') }}
-      - name: Bundle pinned Silero speech detector (build-time only)
-        run: python scripts/prepare_speech_support.py
-      - name: Bundle offline acoustic language ID (build-time only)
-        run: python scripts/prepare_language_id.py
-      - name: Verify packaged support assets
+      - name: Test wallet and relay with simulated providers
+        working-directory: server
         run: |
-          python scripts/prepare_speech_support.py --verify-only
-          python scripts/prepare_language_id.py --verify-only
-      - name: Install pinned native build tools
-        run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358' 'cmake;3.22.1'
-      - name: Prepare pinned local translation runtime source
-        run: python scripts/prepare_native_translation.py
+          python -m pip install -r requirements-relay.txt
+          python -m unittest discover -p 'test_*.py' -v
       - name: Unit tests and debug APK
         run: |
           chmod +x ./gradlew
           ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
-      - name: Assert debug APK has model download network permissions
+      - name: Assert debug APK has online caption network permissions
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk
           test -f "$APK"
@@ -97,11 +81,11 @@ jobs:
           cat /tmp/apk-permissions.txt
           for permission in INTERNET ACCESS_NETWORK_STATE; do
             if ! grep -Fq "android.permission.$permission'" /tmp/apk-permissions.txt; then
-              echo "$permission permission required for model downloads is missing"
+              echo "$permission permission required for online captions is missing"
               exit 1
             fi
           done
-      - name: Verify APK support assets and model download boundary
+      - name: Verify APK excludes local AI runtimes and models
         run: python scripts/verify_apk_assets.py app/build/outputs/apk/debug/app-debug.apk
       - name: Verify actual debug native and ZIP 16 KB alignment
         run: |
@@ -154,17 +138,9 @@ jobs:
           cache-disabled: true
       - name: Verify source privacy contract
         run: python scripts/audit_privacy.py
-      - name: Bundle and verify pinned support assets (build-time only)
-        run: |
-          python scripts/prepare_speech_support.py
-          python scripts/prepare_language_id.py
-          python scripts/prepare_speech_support.py --verify-only
-          python scripts/prepare_language_id.py --verify-only
       - name: Install pinned native and APK verification tools
         run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
-      - name: Prepare pinned local translation runtime source
-        run: python scripts/prepare_native_translation.py
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
       - name: Provision and verify the existing release signer
         env:
           ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}

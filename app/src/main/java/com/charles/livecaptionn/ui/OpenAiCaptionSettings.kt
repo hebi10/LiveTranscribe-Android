@@ -28,7 +28,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
-import com.charles.livecaptionn.cloud.OPENAI_KEY_FORMAT
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
@@ -42,7 +41,7 @@ internal val CaptionTask.optionLabel: String
 internal val CaptionProcessingEngine.optionLabel: String
     get() = when (this) {
         CaptionProcessingEngine.OFFLINE -> "오프라인"
-        CaptionProcessingEngine.OPENAI -> "OpenAI"
+        CaptionProcessingEngine.OPENAI -> "온라인"
     }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -50,11 +49,7 @@ internal val CaptionProcessingEngine.optionLabel: String
 internal fun CaptionProcessingSettings(
     ui: MainUiState,
     canChange: Boolean,
-    canRemoveKey: Boolean,
     onTask: (CaptionTask) -> Unit,
-    onEngine: (CaptionProcessingEngine) -> Unit,
-    onEditKey: () -> Unit,
-    onRemoveKey: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("자막 작업", style = MaterialTheme.typography.titleMedium)
@@ -62,95 +57,7 @@ internal fun CaptionProcessingSettings(
             listOf(CaptionTask.TRANSCRIBE, CaptionTask.TRANSLATE).map { it to it.optionLabel },
             ui.settings.task, canChange, onTask
         )
-        Text("처리 엔진", style = MaterialTheme.typography.titleMedium)
-        HomeChoices(
-            CaptionProcessingEngine.entries.map { it to it.optionLabel },
-            ui.settings.processingEngine, canChange, onEngine
-        )
-        if (ui.usesOpenAi) Text(
-            "동의한 음성을 OpenAI에 직접 보내 자막을 생성합니다. 등록한 키의 프로젝트에 API 사용료가 청구됩니다.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (ui.hasOpenAiApiKey && (ui.usesOpenAi ||
-            (ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI && ui.runtime.running))) {
-            Text("키 등록됨", style = MaterialTheme.typography.bodyMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedButton(onClick = onEditKey, enabled = canChange,
-                    shape = RectangleShape, modifier = Modifier.heightIn(min = 48.dp)) { Text("API 키 변경") }
-                OutlinedButton(onClick = onRemoveKey, enabled = canRemoveKey,
-                    shape = RectangleShape, modifier = Modifier.heightIn(min = 48.dp)) { Text("API 키 삭제") }
-            }
-        }
-        if (ui.openAiKeyBusy || ui.openAiKeyError != null) {
-            if (ui.openAiKeyBusy) Text("기기의 API 키 설정을 변경하고 있습니다.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            ui.openAiKeyError?.let { AppStatusMessage(message = it, isError = true) }
-        }
     }
-}
-
-@Composable
-internal fun OpenAiApiKeyDialog(hasRegisteredKey: Boolean, onSave: (String) -> Unit, onDismiss: () -> Unit) {
-    var enteredKey by remember { mutableStateOf("") }
-    var invalidFormat by remember { mutableStateOf(false) }
-    val dismiss = {
-        enteredKey = ""
-        onDismiss()
-    }
-    AlertDialog(
-        onDismissRequest = dismiss,
-        shape = RectangleShape,
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text(if (hasRegisteredKey) "OpenAI API 키 변경" else "OpenAI API 키 등록") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("본인의 OpenAI API 프로젝트에서 발급한 키를 입력하세요. 키는 이 기기에 암호화해 저장합니다. 유효 여부는 자막을 시작할 때 확인합니다.")
-                OutlinedTextField(value = enteredKey, onValueChange = {
-                    enteredKey = it
-                    invalidFormat = false
-                },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text("OpenAI API 키") },
-                    isError = invalidFormat,
-                    supportingText = if (invalidFormat) {
-                        { Text("OpenAI API 프로젝트에서 발급한 키 형식을 확인해 주세요.") }
-                    } else null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    visualTransformation = PasswordVisualTransformation())
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val key = enteredKey.trim()
-                if (OPENAI_KEY_FORMAT.matches(key)) {
-                    enteredKey = ""
-                    onSave(key)
-                } else {
-                    invalidFormat = true
-                }
-            }, shape = RectangleShape,
-                enabled = enteredKey.isNotBlank(), modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("저장")
-            }
-        },
-        dismissButton = { TextButton(onClick = dismiss) { Text("취소") } }
-    )
-}
-
-@Composable
-internal fun RemoveOpenAiApiKeyDialog(onRemove: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RectangleShape,
-        title = { Text("API 키를 기기에서 삭제할까요?") },
-        text = { Text("진행 중인 OpenAI 자막을 종료합니다. OpenAI 계정의 키 폐기는 OpenAI 계정에서 할 수 있습니다.") },
-        confirmButton = { TextButton(onClick = onRemove) { Text("키 삭제") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } }
-    )
 }
 
 @Composable
@@ -165,16 +72,16 @@ internal fun OpenAiStartConsent(
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RectangleShape,
-        title = { Text("OpenAI에 $audio 보내기") },
+        title = { Text("$audio 전송에 동의하시겠어요?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("$result 위해 $audio 데이터를 OpenAI에 직접 실시간으로 전송합니다.")
+                Text("$result 위해 선택한 음성을 자막 서버를 거쳐 OpenAI로 보냅니다. 영상 화면은 전송하지 않습니다.")
                 if (source == AudioSource.SYSTEM) {
                     Text("같은 기기에서 동시에 재생되는 다른 앱의 소리도 캡처가 허용된 경우 함께 전송될 수 있습니다.")
                 }
-                Text("API 사용료는 등록한 키가 속한 OpenAI 프로젝트에 청구됩니다.")
-                Text("앱은 온라인 음성과 자막을 기록으로 저장하지 않습니다. 일시정지하거나 중지하면 새 음성 전송을 멈춥니다.")
+                Text("원문과 번역 모두 10분에 500원입니다. 처리한 음성 길이만큼 차감하며 짧은 침묵도 포함됩니다. 일시정지와 종료 시 전송을 멈춥니다.")
+                Text("음성은 앱에 저장하지 않습니다. 기록 저장을 켠 경우에만 확정된 번역을 이 기기에 저장합니다.")
             }
         },
         confirmButton = {

@@ -25,7 +25,7 @@ internal fun popupOpacity(requested: Float, focusCaption: Boolean): Float =
     requested.coerceIn(if (focusCaption) 0.94f else 0.2f, 1f)
 
 internal fun CaptionSettings.supportsPairedOriginal() =
-    task == CaptionTask.TRANSLATE && processingEngine == CaptionProcessingEngine.OFFLINE
+    task == CaptionTask.TRANSLATE
 
 internal data class OverlayChromeState(
     val normalHeader: Boolean,

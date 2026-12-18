@@ -4,8 +4,8 @@ internal fun MainSetupState.visibleChecklistSteps(showAll: Boolean): List<SetupS
     if (!isVisible) return emptyList()
     if (!showAll) return listOfNotNull(nextStep)
     return buildList {
+        add(SetupStep.ACCOUNT)
         add(SetupStep.AUDIO_PERMISSION)
         if (overlayPermissionRequired) add(SetupStep.OVERLAY_PERMISSION)
-        add(if (openAiKeyRegistered == null) SetupStep.MODELS else SetupStep.OPEN_AI_KEY)
     }
 }

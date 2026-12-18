@@ -8,18 +8,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SettingsDataStoreCaptionModeTest {
-    @Test fun legacyAndUnknownValuesUseOfflineTranslation() {
+    @Test fun legacyAndUnknownValuesUseOnlineWithNoInheritedConsent() {
         val engine = stringPreferencesKey("caption_processing_engine")
         val task = stringPreferencesKey("caption_task")
-        val preferences = mutablePreferencesOf(stringPreferencesKey("source") to "ja")
+        val preferences = mutablePreferencesOf(stringPreferencesKey("source") to "ja",
+            androidx.datastore.preferences.core.booleanPreferencesKey("save_history") to true)
 
-        for (value in listOf(null, "unknown")) {
+        for (value in listOf(null, "unknown", "OFFLINE")) {
             if (value != null) {
                 preferences[engine] = value
                 preferences[task] = value
             }
             val settings = SettingsDataStore.readSettings(preferences)
-            assertEquals(CaptionProcessingEngine.OFFLINE, settings.processingEngine)
+            assertEquals(false, settings.saveHistory)
+            assertEquals(CaptionProcessingEngine.OPENAI, settings.processingEngine)
             assertEquals(CaptionTask.TRANSLATE, settings.task)
             assertEquals("ja", settings.sourceLanguageCode)
         }
@@ -34,7 +36,7 @@ class SettingsDataStoreCaptionModeTest {
                 SettingsDataStore.updatePreferences(preferences) { it.copy(saveHistory = true) }
 
                 val settings = SettingsDataStore.readSettings(preferences)
-                assertEquals(engine, settings.processingEngine)
+                assertEquals(CaptionProcessingEngine.OPENAI, settings.processingEngine)
                 assertEquals(task, settings.task)
                 assertEquals(true, settings.saveHistory)
             }

@@ -4,7 +4,7 @@ import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionTask
 
 internal enum class HomeActionKind {
-    START, STOP, AUDIO_PERMISSION, OVERLAY_PERMISSION, OPEN_AI_KEY, PREPARE_MODELS, PAUSE_DOWNLOAD, BLOCKED
+    START, STOP, AUDIO_PERMISSION, OVERLAY_PERMISSION, BLOCKED
 }
 
 internal data class HomeActionState(
@@ -21,7 +21,7 @@ internal fun MainUiState.homeAction(
     startPending -> HomeActionState(HomeActionKind.STOP, "요청 취소", true)
     runtime.running -> HomeActionState(HomeActionKind.STOP,
         if (runtime.captionTask == CaptionTask.TRANSCRIBE) "자막 중지" else "번역 중지", true)
-    openAiKeyBusy -> HomeActionState(HomeActionKind.BLOCKED, "API 키 처리 중", false)
+    accountBusy -> HomeActionState(HomeActionKind.BLOCKED, "계정 확인 중", false)
     canStart -> HomeActionState(HomeActionKind.START, when {
         runtime.restartLanguageCode != null -> "번역 다시 시작"
         settings.captionPlacement == CaptionPlacement.SPLIT_SCREEN -> "분할 자막 시작"
@@ -33,13 +33,11 @@ internal fun MainUiState.homeAction(
             if (setup.audioPermissionAction == AudioPermissionAction.OPEN_SETTINGS)
                 "앱 설정에서 마이크 허용" else "음성 캡처 권한 허용", true)
         SetupStep.OVERLAY_PERMISSION -> HomeActionState(HomeActionKind.OVERLAY_PERMISSION, "자막 표시 권한 허용", true)
-        SetupStep.OPEN_AI_KEY -> HomeActionState(HomeActionKind.OPEN_AI_KEY, "API 키 등록", true)
-        SetupStep.MODELS -> when {
-            setup.canCancelModelPreparation -> HomeActionState(HomeActionKind.PAUSE_DOWNLOAD, "다운로드 일시 중지", true)
-            activeModelDownload != null -> HomeActionState(HomeActionKind.BLOCKED, "다른 모델 다운로드 중", false)
-            setup.canPrepareModels -> HomeActionState(HomeActionKind.PREPARE_MODELS, requireNotNull(setup.modelActionLabel()), true)
-            else -> HomeActionState(HomeActionKind.BLOCKED, "모델 확인 중", false)
-        }
+        SetupStep.ACCOUNT -> HomeActionState(HomeActionKind.BLOCKED, when {
+            !signedIn -> "로그인 후 시작할 수 있어요"
+            balanceSeconds == 0L -> "이용 시간을 충전해 주세요"
+            else -> "계정과 잔액 확인 필요"
+        }, false)
         null -> HomeActionState(HomeActionKind.BLOCKED, "시작 준비 확인 중", false)
     }
 }

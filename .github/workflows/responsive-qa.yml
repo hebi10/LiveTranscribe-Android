@@ -46,24 +46,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Verify source privacy contract
         run: python scripts/audit_privacy.py
-      - name: Cache pinned build-time support assets
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/src/main/assets/speech
-            app/src/main/assets/language-id
-            app/libs
-          key: ${{ runner.os }}-local-ai-support-${{ hashFiles('scripts/prepare_speech_support.py', 'scripts/prepare_language_id.py') }}
-      - name: Prepare verified support assets and native source
-        run: |
-          python scripts/prepare_speech_support.py
-          python scripts/prepare_language_id.py
-          python scripts/prepare_speech_support.py --verify-only
-          python scripts/prepare_language_id.py --verify-only
-          python scripts/prepare_native_translation.py
-      - name: Install pinned native build tools
-        run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358' 'cmake;3.22.1'
       - name: Build debug and responsive instrumentation APKs
         run: |
           chmod +x ./gradlew
