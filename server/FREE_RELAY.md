@@ -38,6 +38,8 @@ python -m venv ..\live-relay-venv
 
 ## 앱과 서버의 통신
 
+- 음성 연결권 발급 거절은 403과 기존 `relay_auth` 응답을 유지합니다. `X-Relay-Recovery`에는 `app`(설치), `account`(라이선스), `device`(기기), `refresh`(시간·판정 누락 등), `request`(요청 불일치·재사용 등) 중 한 값만 담습니다. 진단 출력은 `ticket_denied`와 이 분류만 허용합니다. 원문·인증 응답·해시·식별자를 기록하지 않습니다.
+- 앱은 일시적 판정 실패 또는 기존 서버의 분류 없는 403에 한해 새 발급기·nonce·증명으로 한 번만 다시 요청합니다. 대기 지시가 있거나 명시적인 설치·계정·기기·요청 거절이면 자동 재요청하지 않습니다. 거절 후 Google Play 자체 복구용 응답은 앱 메모리에만 최대 90초 동안 한 번 사용할 수 있습니다. 복구 후 사용자가 자막을 다시 시작하고 검증에 성공해야 음성을 전송합니다.
 - `POST /v1/free/ticket`은 1,024바이트 이내 UTF-8 JSON과 단일 `X-Play-Integrity` 헤더를 받습니다. `task`는 `transcribe` 또는 `translate`, `language`는 `auto`, `en`, `ja`입니다. `installation`과 매 요청마다 바꾸는 `nonce`는 소문자 UUID v4입니다. 현재 앱의 설치 식별자는 프로세스를 다시 시작하면 바뀝니다.
 - Play Integrity의 `requestHash`는 UTF-8 접두사 `livetranscribe-free-v1\nPOST\n/v1/free/ticket\n`과 전송한 본문 바이트를 그대로 이어 SHA-256으로 계산한 소문자 hex입니다. 검증에는 요청 시각, 패키지, 해시, 앱·기기 판정을 모두 사용합니다. 증명 지문과 승인한 nonce의 재사용은 150초간 차단합니다.
 - 성공 응답에는 `ticket` 하나만 담습니다. 32바이트 난수에서 만든 43자 URL-safe 값이며 유효시간은 발급 후 30초입니다. `/v1/free/stream`의 WSS 업그레이드에 `Authorization: Bearer <ticket>`과 같은 `X-Installation-Id`를 보냅니다. 한 번 사용한 연결권은 복원하지 않습니다. 재접속 시 새 증명과 연결권을 발급받습니다.

@@ -84,7 +84,8 @@ class OpenAiCaptionSessionTest {
 
     @Test
     fun firstClassifiedFailureSurvivesLateSocketShutdown() {
-        for (code in listOf("server", "connection", "backpressure", "auth", "quota", "config", "upstream")) {
+        for (code in listOf("server", "connection", "backpressure", "auth", "app_check",
+            "play_account", "play_device", "play_app", "play_refresh", "quota", "config", "upstream")) {
             val provider = FakeProvider()
             provider.ready()
             provider.disconnect(code)

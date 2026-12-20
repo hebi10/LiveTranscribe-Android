@@ -22,12 +22,26 @@ class OpenAiCaptionTransportTest {
     @Test fun handshakeFailuresSeparateTransientFromPermanentErrors() {
         assertEquals("auth", captionHandshakeError(401))
         assertEquals("auth", captionHandshakeError(403))
+        assertEquals("app_check", ticketFailure(403, null).code)
+        assertEquals("quota", ticketFailure(503, null, retryAfter = true).code)
+        assertEquals("server", ticketFailure(503, null).code)
         assertEquals("quota", captionHandshakeError(429))
         assertEquals("config", captionHandshakeError(424))
         assertEquals("config", captionHandshakeError(302))
         assertEquals("server", captionHandshakeError(503))
         assertEquals("quota", captionHandshakeError(503, retryAfter = true))
         assertEquals("connection", captionHandshakeError(null))
+    }
+
+    @Test fun translationTicketCoversTheExactRequestPostedToTheRelay() {
+        val body = ticketPayload(CloudCaptionTask.TRANSLATE, "auto", installation, nonce)
+        val request = OpenAiCaptionTransport(origin) { null }.ticketRequest(body, "P".repeat(120))
+        val raw = okio.Buffer().also { request.body!!.writeTo(it) }.readByteArray()
+        val prefix = "livetranscribe-free-v1\n" + request.method + "\n" + request.url.encodedPath + "\n"
+        val expected = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(prefix.encodeToByteArray() + raw).joinToString("") { "%02x".format(it.toInt() and 255) }
+        assertEquals(expected, relayRequestHash(body))
+        assertEquals("translate", JSONObject(raw.decodeToString()).getString("task"))
     }
 
     @Test fun proofCoversExactBytesAndFreshNonce() {

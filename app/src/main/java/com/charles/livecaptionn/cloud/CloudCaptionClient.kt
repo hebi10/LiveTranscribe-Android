@@ -22,6 +22,10 @@ class CloudCaptionClient(context: Context) {
         OpenAiCaptionTransport(BuildConfig.CAPTION_RELAY_ORIGIN) { hash -> relayProof.relayTokenFor(hash) }
     }
 
+    internal val canRepairPlay get() = relayProof.canRepair
+    internal fun repairPlay(activity: android.app.Activity, done: (Boolean) -> Unit) =
+        relayProof.repairWithPlay(activity, done)
+
     val isAvailable: Boolean = BuildConfig.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER > 0L &&
         isRelayOrigin(BuildConfig.CAPTION_RELAY_ORIGIN)
 

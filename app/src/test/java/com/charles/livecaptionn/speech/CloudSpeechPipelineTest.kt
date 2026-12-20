@@ -47,6 +47,26 @@ class CloudSpeechPipelineTest {
         nowMs = { scope.testScheduler.currentTime }
     )
 
+    @Test fun translationCaptureUsesShortFramesAndPublishesEachPartialWithoutWaiting() = scope.runTest {
+        val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        val link = links.single()
+        link.send(CloudCaptionEvent.Ready)
+        assertTrue(ready.await())
+        val frame = ByteArray(pipeline.captureBytes)
+        assertEquals(40 * 32, frame.size) // 16 kHz mono PCM16.
+        repeat(25) { index ->
+            assertTrue(pipeline.offerPcm(frame, frame.size))
+            testScheduler.advanceTimeBy(40)
+            if (index % 5 == 0) {
+                link.send(CloudCaptionEvent.Delta("새", null))
+                assertEquals("새".repeat(index / 5 + 1), messages.last())
+            }
+        }
+        assertEquals(1000L, testScheduler.currentTime)
+        assertEquals(25, link.frames)
+        pipeline.abort()
+    }
+
     @Test fun coldPlayCheckWaitsWithoutResendingOrStartingAudio() = scope.runTest {
         val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
         val first = links.single()
@@ -159,6 +179,27 @@ class CloudSpeechPipelineTest {
         assertFalse(pipeline.offerPcm(ByteArray(2), 2))
         link.send(CloudCaptionEvent.Error("connection"))
         assertEquals(listOf(cloudErrorMessage("quota")), errors)
+        assertFalse(pipeline.awaitReady())
+        assertEquals(1, links.size)
+    }
+
+    @Test fun distinguishesAppAccountDeviceAndTemporaryVerificationProblems() {
+        assertTrue(cloudErrorMessage("play_account").contains("계정"))
+        assertTrue(cloudErrorMessage("play_device").contains("기기"))
+        assertTrue(cloudErrorMessage("play_app").contains("설치"))
+        assertTrue(cloudErrorMessage("play_refresh").contains("다시"))
+        assertEquals(4, listOf("play_account", "play_device", "play_app", "play_refresh")
+            .map(::cloudErrorMessage).distinct().size)
+    }
+
+    @Test fun rejectedTicketStopsBeforeAudioAndExplainsTheGooglePlayCheck() = scope.runTest {
+        val start = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        links.single().send(CloudCaptionEvent.Error("app_check"))
+        assertFalse(start.await())
+        assertFalse(pipeline.isReady)
+        assertFalse(pipeline.offerPcm(ByteArray(1280), 1280))
+        assertTrue(errors.single().contains("Google Play"))
+        assertTrue(errors.single().contains("OA-08"))
         assertFalse(pipeline.awaitReady())
         assertEquals(1, links.size)
     }

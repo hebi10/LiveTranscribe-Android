@@ -69,6 +69,44 @@ class RelayCase(unittest.IsolatedAsyncioTestCase):
 
 
 class TicketTest(RelayCase):
+    async def test_ticket_denial_only_returns_fixed_recovery_codes_and_no_raw_proof(self):
+        for section, field, value, action in [
+            ("requestDetails", "requestHash", "a" * 64, "request"),
+            ("requestDetails", "timestampMillis", "1", "refresh"),
+            ("appIntegrity", "appRecognitionVerdict", "UNRECOGNIZED_VERSION", "app"),
+            ("appIntegrity", "appRecognitionVerdict", "UNEVALUATED", "refresh"),
+            ("accountDetails", "appLicensingVerdict", "UNLICENSED", "account"),
+            ("accountDetails", "appLicensingVerdict", "UNEVALUATED", "refresh"),
+            ("deviceIntegrity", "deviceRecognitionVerdict", [], "device"),
+            ("deviceIntegrity", "deviceRecognitionVerdict", ["MEETS_BASIC_INTEGRITY"], "device"),
+        ]:
+            with self.subTest(section=section, action=action):
+                payload = verdict()
+                payload[section][field] = value
+                self.decode.return_value = payload
+                with patch("builtins.print") as record:
+                    response = await self.post(proof=str(uuid4()))
+                    self.assertEqual(403, response.status)
+                    self.assertEqual(error("auth"), await response.json())
+                    self.assertEqual("no-store", response.headers["Cache-Control"])
+                    self.assertEqual(action, response.headers.get("X-Relay-Recovery"))
+                    record.assert_called_once_with("ticket_denied " + action, flush=True)
+
+    async def test_unevaluated_then_new_proof_and_nonce_can_recover_but_no_replays(self):
+        denied = verdict()
+        denied["appIntegrity"]["appRecognitionVerdict"] = "UNEVALUATED"
+        self.decode.return_value = denied
+        first = await self.post()
+        self.assertEqual(403, first.status)
+        self.assertEqual("refresh", first.headers.get("X-Relay-Recovery"))
+        self.decode.return_value = verdict()
+        repeated = await self.post()
+        self.assertEqual(403, repeated.status)
+        self.assertEqual("request", repeated.headers.get("X-Relay-Recovery"))
+        headers = await self.issue(task="translate", language="auto", nonce=str(uuid4()))
+        self.assertIn("Authorization", headers)
+        self.assertEqual(2, self.decode.call_count)
+
     async def test_ticket_binds_original_bytes_and_discloses_only_one_opaque_handle(self):
         response = await self.post()
         self.assertEqual(200, response.status)

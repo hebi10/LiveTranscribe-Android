@@ -1,5 +1,6 @@
 package com.charles.livecaptionn.cloud
 
+import com.charles.livecaptionn.comic.ComicRateLimited
 import com.charles.livecaptionn.comic.comicHash
 import com.charles.livecaptionn.comic.comicRequest
 import com.charles.livecaptionn.comic.readComicReply
@@ -37,10 +38,10 @@ internal fun captionHandshakeError(httpCode: Int?, retryAfter: Boolean = false):
     else -> "config"
 }
 
-/** One proof, ticket and WebSocket per attempt. Only the build-configured TLS origin is used. */
+/** Each ticket attempt uses a new proof. Only an accepted ticket opens a WebSocket. Only the build-configured TLS origin is used. */
 internal class OpenAiCaptionTransport(
     private val origin: String,
-    private val proof: suspend (String) -> String?,
+    private val proof: suspend (String) -> RelayProof?,
 ) {
     init { require(isRelayOrigin(origin)) }
 
@@ -70,7 +71,7 @@ internal class OpenAiCaptionTransport(
 
     suspend fun translateComic(source: String, texts: List<String>, installation: String): List<String> {
         val body = comicRequest(source, texts, installation)
-        val token = proof(comicHash(body)) ?: throw IOException("auth")
+        val token = proof(comicHash(body))?.token ?: throw IOException("auth")
         currentCoroutineContext().ensureActive()
         val request = Request.Builder().url("$origin/v1/free/comic")
             .header("Cache-Control", "no-store")
@@ -87,6 +88,7 @@ internal class OpenAiCaptionTransport(
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val lines = response.use {
+                            if (it.code == 429) throw ComicRateLimited(it.header("Retry-After") == null)
                             if (!it.isSuccessful) throw IOException(captionHandshakeError(it.code))
                             val stream = it.body.source()
                             if (stream.request(32769)) throw IOException("oversize")
@@ -104,7 +106,7 @@ internal class OpenAiCaptionTransport(
     fun connect(
         task: CloudCaptionTask, language: String, installation: String, listener: OpenAiSocketListener,
     ): OpenAiSocket = PendingSocket(listener).apply {
-        start(ticketPayload(task, language, installation), installation)
+        start(task, language, installation)
     }
 
     internal fun ticketRequest(body: ByteArray, proofToken: String): Request =
@@ -138,25 +140,34 @@ internal class OpenAiCaptionTransport(
         override fun close() = stop(graceful = true)
         override fun cancel() = stop(graceful = false)
 
-        fun start(body: ByteArray, installation: String) {
+        private fun postTicket(body: ByteArray, token: String): TicketResult {
+            val call = ticketHttp.newCall(ticketRequest(body, token))
+            synchronized(lock) {
+                if (stopped) throw CancellationException()
+                issuing = call
+            }
+            return try {
+                call.execute().use { response ->
+                    if (response.code != 200) return ticketFailure(
+                        response.code, response.header("X-Relay-Recovery"), response.header("Retry-After") != null
+                    )
+                    val source = response.body.source()
+                    if (source.request(2049L)) return TicketResult.Failed("config")
+                    val ticket = readRelayTicket(source.readUtf8()) ?: return TicketResult.Failed("config")
+                    TicketResult.Granted(ticket)
+                }
+            } finally {
+                synchronized(lock) { issuing = null }
+            }
+        }
+
+        fun start(task: CloudCaptionTask, language: String, installation: String) {
             scope.launch {
                 try {
-                    val token = proof(relayRequestHash(body)) ?: return@launch fail("auth")
-                    val call = ticketHttp.newCall(ticketRequest(body, token))
+                    val result = issueTicket(task, language, installation, proof, ::postTicket)
+                    if (result is TicketResult.Failed) return@launch fail(result.code)
+                    val ticket = (result as TicketResult.Granted).ticket
                     synchronized(lock) {
-                        if (stopped) return@launch
-                        issuing = call
-                    }
-                    val ticket = call.execute().use { response ->
-                        if (response.code != 200) return@launch fail(
-                            captionHandshakeError(response.code, response.header("Retry-After") != null)
-                        )
-                        val source = response.body.source()
-                        if (source.request(2049L)) return@launch fail("config")
-                        readRelayTicket(source.readUtf8()) ?: return@launch fail("config")
-                    }
-                    synchronized(lock) {
-                        issuing = null
                         if (!stopped) socket = http.newWebSocket(streamRequest(ticket, installation), this@PendingSocket)
                     }
                 } catch (_: CancellationException) {

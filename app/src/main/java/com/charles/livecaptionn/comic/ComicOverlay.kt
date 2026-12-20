@@ -49,6 +49,13 @@ internal class ComicOverlay(context: Context) {
     /** Includes padding and any displacement, in the capture's coordinate space. */
     val covered: List<Rect> get() = mask
 
+    fun showHint(message: String, width: Int, height: Int) {
+        val inset = width / 8
+        val top = height / 8
+        val notice = ComicBlock(message, inset, top, width - inset, top + minOf(width, height) / 16, dark = true)
+        show(listOf(notice), width, height)
+    }
+
     fun show(blocks: List<ComicBlock>, frameWidth: Int, frameHeight: Int) {
         if (closed) return
         val padding = (4 * layer.resources.displayMetrics.density).roundToInt()

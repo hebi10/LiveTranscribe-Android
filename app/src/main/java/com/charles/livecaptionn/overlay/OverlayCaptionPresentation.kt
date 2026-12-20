@@ -28,7 +28,9 @@ fun overlayCaptionMessages(
         translatedText = displayText,
         isFinal = committed,
         correctionRanges = line.correctionRanges,
-        correctionHighlightUntilMs = line.correctionHighlightUntilMs
+        correctionHighlightUntilMs = line.correctionHighlightUntilMs,
+        liveTranslation = runtime.running && !runtime.paused && !runtime.stopping &&
+            runtime.processingEngine == CaptionProcessingEngine.OPENAI && !recognitionOnly
     )
 }.takeLast(MAX_OVERLAY_MESSAGES)
 

@@ -125,7 +125,11 @@ internal class ComicService : Service() {
             end("화면을 읽지 못했습니다. 만화 앱을 다시 선택해 주세요.")
             return
         }
-        status(if (visible) "스크롤을 멈추면 말풍선을 번역합니다." else "만화 앱으로 돌아가면 번역을 계속합니다.")
+        if (visible) {
+            status("스크롤을 멈추면 말풍선을 번역합니다.")
+        } else if (frames?.isReadingHint(ComicSession.status.value.message) != true) {
+            status("만화 앱으로 돌아가면 번역을 계속합니다.")
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

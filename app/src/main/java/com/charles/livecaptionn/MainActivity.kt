@@ -69,7 +69,6 @@ import com.charles.livecaptionn.ui.theme.CaptionFrameTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import com.charles.livecaptionn.update.LocalPlayUpdates
 import com.charles.livecaptionn.update.PlayUpdates
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -132,7 +131,7 @@ class MainActivity : ComponentActivity() {
             if (start) {
                 lifecycleScope.launch {
                     val settings = pendingCaptionSettings
-                        ?: (application as LiveCaptionApp).container.settingsRepository.settingsFlow.first()
+                        ?: mainViewModel.settingsForCaptionStart()
                     if (!startGate.servicePending) return@launch
                     MediaProjectionHolder.set(result.resultCode, result.data!!.clone() as Intent)
                     startCaptionService(settings.copy(audioSource = AudioSource.SYSTEM))
@@ -262,6 +261,15 @@ class MainActivity : ComponentActivity() {
                                     onStart = { startCaptioning() },
                                     onStop = { stopCaptionService() },
                                     onPauseResume = { sendCaptionAction(CaptionForegroundService.ACTION_PAUSE_RESUME) },
+                                    onRepairPlay = {
+                                        vm.repairPlay(this@MainActivity) { completed ->
+                                            if (completed) vm.dismissSessionError()
+                                            val notice = if (completed) "인증 절차가 끝났습니다. 자막을 다시 시작해 주세요."
+                                                else "인증을 완료하지 못했습니다. Google Play 계정과 기기 상태를 확인해 주세요."
+                                            android.widget.Toast.makeText(this@MainActivity, notice,
+                                                android.widget.Toast.LENGTH_LONG).show()
+                                        }
+                                    },
                                     onHistory = { showHistory = true },
                                     onOpenCaptions = { openCaptions(reviewOnly = false) },
                                     onReviewCaptions = { openCaptions(reviewOnly = true) },
@@ -493,7 +501,7 @@ class MainActivity : ComponentActivity() {
         val app = application as LiveCaptionApp
         lifecycleScope.launch {
             if (!startGate.checking) return@launch
-            val settings = pendingCaptionSettings ?: app.container.settingsRepository.settingsFlow.first()
+            val settings = pendingCaptionSettings ?: mainViewModel.settingsForCaptionStart()
             if (!startGate.checking) return@launch
             if (settings.processingEngine == CaptionProcessingEngine.OPENAI) {
                 if (!app.container.cloudCaptionClient.isAvailable) {

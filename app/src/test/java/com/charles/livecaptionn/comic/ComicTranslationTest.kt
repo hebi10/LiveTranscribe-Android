@@ -3,6 +3,7 @@ package com.charles.livecaptionn.comic
 import org.junit.Assert.*
 import org.junit.Test
 
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 
 class ComicTranslationTest {
@@ -22,6 +23,48 @@ class ComicTranslationTest {
         translator.run(listOf(first.copy(top = 200))) { screens += it }
         assertEquals(200, screens.last().single().top)
         assertEquals(1, calls.size)
+    }
+
+    @Test fun nextPageRecoversWhenThePreviousRequestIsStillFinishing() = runTest {
+        var attempts = 0
+        val translator = ComicTranslation(true) {
+            if (++attempts == 1) throw ComicRateLimited()
+            listOf("기다려!")
+        }
+        val results = mutableListOf<String>()
+        translator.run(listOf(second)) { results += it.single().text }
+        assertEquals(listOf("기다려!"), results)
+        assertEquals(2, attempts)
+    }
+
+    @Test fun busyPageHasOnlyOneRetryAndNeverRetriesAServerBackoffOrOffline() = runTest {
+        for ((online, retry, expected) in listOf(
+            Triple(true, true, 2), Triple(true, false, 1), Triple(false, true, 1)
+        )) {
+            var attempts = 0
+            val translator = ComicTranslation(online) {
+                attempts++
+                throw ComicRateLimited(retry)
+            }
+            val failure = runCatching { translator.run(listOf(first)) { fail() } }
+            assertTrue(failure.exceptionOrNull() is ComicRateLimited)
+            assertEquals(expected, attempts)
+        }
+    }
+
+    @Test fun movingDuringBackoffDoesNotResendStaleDialogue() = runTest {
+        var attempts = 0
+        val translator = ComicTranslation(true) {
+            attempts++
+            throw ComicRateLimited()
+        }
+        val work = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            translator.run(listOf(first)) { fail() }
+        }
+        assertTrue(work.isActive)
+        work.cancel()
+        work.join()
+        assertEquals(1, attempts)
     }
 
     @Test fun offlineDisplaysCompletedBubblesWithoutWaitingForLast() = runTest {

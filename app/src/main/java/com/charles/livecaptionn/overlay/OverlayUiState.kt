@@ -14,7 +14,8 @@ data class OverlayCaptionMessage(
     val translatedText: String,
     val isFinal: Boolean,
     val correctionRanges: List<CaptionCorrectionRange> = emptyList(),
-    val correctionHighlightUntilMs: Long = 0L
+    val correctionHighlightUntilMs: Long = 0L,
+    val liveTranslation: Boolean = false
 )
 
 data class OverlayUiState(

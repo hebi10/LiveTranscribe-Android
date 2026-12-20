@@ -10,6 +10,7 @@ import java.io.Closeable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
@@ -40,6 +41,9 @@ internal class ComicFrames(
         guard { sample() }
     }
     private val settle = Runnable { guard { accept() } }
+    private var lastHint: String? = null
+    fun isReadingHint(message: String): Boolean = lastHint == message
+    private val dismissHint = Runnable { if (!closed) overlay.hide() }
 
     init {
         reader.setOnImageAvailableListener({
@@ -114,18 +118,33 @@ internal class ComicFrames(
         val width = bitmap.width
         val height = bitmap.height
         translating = scope.launch {
+            var progress: Job? = null
+            var showingProgress = false
             try {
                 val blocks = try { ocr.read(bitmap) } finally { bitmap.recycle() }
                 ensureActive()
                 if (!motion.current(page)) return@launch
                 if (blocks.isEmpty()) {
-                    onStatus("대사를 찾고 있습니다. 글씨가 작으면 확대해 보세요.")
+                    hint("대사를 찾지 못했어요. 글씨를 확대해 보세요.", width, height)
                     return@launch
                 }
                 onStatus("말풍선을 번역하고 있습니다.")
+                // The foreground notification may be hidden. Only show progress for a slow page
+                // with no cached lettering, and keep it in the same touch-through window.
+                progress = launch {
+                    delay(800L)
+                    if (active && motion.current(page) && overlay.covered.isEmpty()) {
+                        guard {
+                            overlay.showHint("말풍선 번역 중…", width, height)
+                            showingProgress = true
+                        }
+                    }
+                }
                 translator.run(blocks) { translated ->
                     if (active && motion.current(page)) {
                         try {
+                            lastHint = null
+                            showingProgress = false
                             overlay.show(translated, width, height)
                             onStatus("스크롤을 멈추면 다음 대사를 번역합니다.")
                         } catch (_: RuntimeException) {
@@ -133,17 +152,39 @@ internal class ComicFrames(
                         }
                     }
                 }
+            } catch (_: ComicRateLimited) {
+                if (active && motion.current(page)) {
+                    if (showingProgress) overlay.hide()
+                    hint("잠시 후 화면을 움직여 다시 시도해 주세요.", width, height)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 if (motion.current(page)) onFailure("만화 번역을 중지했습니다. 번역 방식을 확인하고 다시 시작해 주세요.")
             } catch (_: LinkageError) {
                 if (motion.current(page)) onFailure("이 기기에서 문자 인식 모델을 열지 못했습니다.")
+            } finally {
+                progress?.cancel()
             }
         }
     }
 
+    // Show a short, touch-through hint even if the user has disabled Android notifications.
+    // Do not obscure any successful translations or repeat it on every blank panel.
+    private fun hint(message: String, width: Int, height: Int) {
+        if (!active || closed) return
+        if (lastHint != message && overlay.covered.isEmpty()) {
+            lastHint = message
+            guard {
+                overlay.showHint(message, width, height)
+                handler.postDelayed(dismissHint, 2_600L)
+            }
+        }
+        onStatus(message)
+    }
+
     private fun invalidate() {
+        handler.removeCallbacks(dismissHint)
         handler.removeCallbacks(settle)
         pending?.close()
         pending = null
@@ -164,8 +205,8 @@ internal class ComicFrames(
     }
 
     companion object {
-        private const val COLS = 64
-        private const val ROWS = 96
+        private const val COLS = ComicMotion.COLS
+        private const val ROWS = ComicMotion.ROWS
     }
 }
 

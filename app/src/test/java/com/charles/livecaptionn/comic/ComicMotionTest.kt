@@ -43,6 +43,23 @@ class ComicMotionTest {
         assertTrue(motion.update(IntArray(1024) { 210 }, 540, covered))
     }
 
+    @Test fun smallAnimatedBadgeCannotStarveRecognitionOrCancelTheResult() {
+        val motion = ComicMotion()
+        val page = IntArray(64 * 96) { 220 }
+        val blink = page.copyOf().apply {
+            for (row in 3..7) for (col in 58..60) this[row * 64 + col] = 0
+        }
+        assertTrue(motion.update(page, 0))
+        assertFalse(motion.update(blink, 200))
+        val revision = requireNotNull(motion.claim(280))
+        for (i in 2..25) assertFalse(motion.update(if (i % 2 == 0) page else blink, i * 200L))
+        assertTrue(motion.current(revision))
+        // A drag can move sparse ink across distant parts of a mostly white page.
+        val scroll = page.copyOf().apply { repeat(15) { this[(it + 8) * 64 + 32] = 0 } }
+        assertTrue(motion.update(scroll, 5100))
+        assertFalse(motion.current(revision))
+    }
+
     @Test fun slowDriftAccumulatesRelativeToLastAcceptedImage() {
         val motion = ComicMotion()
         motion.update(frame, 1)

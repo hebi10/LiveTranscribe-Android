@@ -5,7 +5,8 @@ data class OverlayRowBounds(
     val id: Long,
     val top: Int,
     val bottom: Int,
-    val lines: List<OverlayLineBounds> = emptyList()
+    val lines: List<OverlayLineBounds> = emptyList(),
+    val liveTranslation: Boolean = false
 )
 
 /** Offsets are local to one message's source or translation, even in joined caption text. */
@@ -35,9 +36,12 @@ fun isOverlayAtBottom(
     tolerancePx: Int
 ): Boolean = contentHeight - viewportHeight - scrollY <= tolerancePx.coerceAtLeast(0)
 
-/** A long newest message starts at its first line; a short one still fits at the bottom. */
-fun latestOverlayScrollY(rows: List<OverlayRowBounds>, maximumScrollY: Int): Int =
-    (rows.lastOrNull()?.top ?: 0).coerceIn(0, maximumScrollY.coerceAtLeast(0))
+/** While following a live translation, keep streaming text visible even if one sentence fills the window. */
+fun latestOverlayScrollY(rows: List<OverlayRowBounds>, maximumScrollY: Int): Int {
+    val last = rows.lastOrNull() ?: return 0
+    val bottom = maximumScrollY.coerceAtLeast(0)
+    return if (last.liveTranslation) bottom else last.top.coerceIn(0, bottom)
+}
 
 fun captureOverlayScrollPosition(
     scrollY: Int,

@@ -4,12 +4,17 @@ import android.graphics.Color
 import android.os.SystemClock
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.compose.ui.graphics.toArgb
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.overlay.OverlayCaptionMessage
+import com.charles.livecaptionn.overlay.overlayCaptionMessages
+import com.charles.livecaptionn.service.CaptionRuntimeState
+import com.charles.livecaptionn.service.applyDirectCaption
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.service.CaptionCorrectionRange
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
 import com.charles.livecaptionn.ui.CaptionReadingState
@@ -26,6 +31,36 @@ import org.junit.runner.RunWith
 /** Uses test-only caption strings; no fake audio, translations or Play store evidence. */
 @RunWith(AndroidJUnit4::class)
 class CaptionCorrectionReadingViewTest {
+    @Test fun streamedKoreanFollowsNewContentAndRespectsManualScroll() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val reader = CaptionReadingState()
+            val view = CaptionReadingView(instrumentation.targetContext, reader)
+            val state = CaptionRuntimeState(running = true, processingEngine = CaptionProcessingEngine.OPENAI)
+            fun render(lines: Int) {
+                val draft = applyDirectCaption(state, 1, "연속해서 이어지는 대사입니다. ".repeat(lines), false)
+                view.render(overlayCaptionMessages(draft), false, 19f, Color.WHITE, Color.LTGRAY, Color.GREEN)
+                view.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(210, View.MeasureSpec.EXACTLY))
+                view.layout(0, 0, 600, 210)
+            }
+            render(4)
+            assertTrue(view.scrollY > 0)
+            val first = view.scrollY
+            render(6)
+            assertTrue(view.scrollY > first)
+            assertTrue(reader.followingLatest)
+            view.scrollTo(0, 30)
+            render(8)
+            assertEquals(30, view.scrollY)
+            assertFalse(reader.followingLatest)
+            view.showLatest()
+            render(9)
+            assertTrue(reader.followingLatest)
+            assertEquals(view.getChildAt(0).height - view.height, view.scrollY)
+        }
+    }
+
     @Test fun changedTokenUsesSpanAndExpiryRestoresThemeColorWithoutReplacingRow() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.runOnMainSync {
