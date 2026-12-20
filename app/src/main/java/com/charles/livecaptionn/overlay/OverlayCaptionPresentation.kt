@@ -29,7 +29,9 @@ fun overlayCaptionMessages(
         isFinal = committed,
         correctionRanges = line.correctionRanges,
         correctionHighlightUntilMs = line.correctionHighlightUntilMs,
-        liveTranslation = runtime.running && !runtime.paused && !runtime.stopping &&
+        // Pausing freezes the same session. Changing this flag would look like a new row
+        // and would scroll a tall final caption back to its first line.
+        liveTranslation = runtime.running && !runtime.stopping &&
             runtime.processingEngine == CaptionProcessingEngine.OPENAI && !recognitionOnly
     )
 }.takeLast(MAX_OVERLAY_MESSAGES)

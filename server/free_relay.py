@@ -231,6 +231,7 @@ class Relay:
         self.nonces: dict[str, float] = {}
         self.tickets: dict[bytes, tuple[float, Capture]] = {}
         self.pending: set[str] = set()
+        self.pending_pages: set[str] = set()
         self.active: dict[str, asyncio.Task] = {}
 
     def prune(self, now):
@@ -301,10 +302,15 @@ class Relay:
 
     async def comic(self, page, key):
         owner = page.safety_id
+        if owner in self.pending_pages:
+            response = reply(429, "quota")
+            response.headers["X-Relay-Recovery"] = "page_busy"
+            return response
         if (owner in self.pending or owner in self.active
                 or len(self.pending | self.active.keys()) >= MAX_STREAMS):
             return reply(429, "quota")
         self.pending.add(owner)
+        self.pending_pages.add(owner)
         try:
             translations = await translate_page(page, key)
             return web.json_response({"translations": translations}, headers={"Cache-Control": "no-store"})
@@ -317,6 +323,7 @@ class Relay:
             # Never expose provider payloads, credentials or untrusted OCR text.
             return reply(502, "upstream")
         finally:
+            self.pending_pages.discard(owner)
             self.pending.discard(owner)
 
     async def stream(self, request):

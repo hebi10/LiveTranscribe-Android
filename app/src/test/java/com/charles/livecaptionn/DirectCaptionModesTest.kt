@@ -29,7 +29,11 @@ class DirectCaptionModesTest {
         val final = applyDirectCaption(draft, 3, "안녕하세요!", true)
         assertTrue(overlayCaptionMessages(draft).single().liveTranslation)
         assertTrue(overlayCaptionMessages(final).single().liveTranslation)
-        for (state in listOf(final.copy(paused = true), final.copy(stopping = true),
+        // Pausing with a tall final message must not look like a new message at its first line.
+        val paused = final.copy(paused = true)
+        assertEquals(overlayCaptionMessages(final), overlayCaptionMessages(paused))
+        assertEquals(overlayCaptionMessages(paused), overlayCaptionMessages(paused.copy(paused = false)))
+        for (state in listOf(final.copy(stopping = true),
             final.copy(running = false), final.copy(processingEngine = CaptionProcessingEngine.OFFLINE))) {
             assertTrue(!overlayCaptionMessages(state).single().liveTranslation)
         }

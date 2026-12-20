@@ -38,6 +38,9 @@ internal fun captionHandshakeError(httpCode: Int?, retryAfter: Boolean = false):
     else -> "config"
 }
 
+internal fun canRetryComic(action: String?, retryAfter: String?): Boolean =
+    action == "page_busy" && retryAfter == null
+
 /** Each ticket attempt uses a new proof. Only an accepted ticket opens a WebSocket. Only the build-configured TLS origin is used. */
 internal class OpenAiCaptionTransport(
     private val origin: String,
@@ -88,7 +91,9 @@ internal class OpenAiCaptionTransport(
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val lines = response.use {
-                            if (it.code == 429) throw ComicRateLimited(it.header("Retry-After") == null)
+                            if (it.code == 429) throw ComicRateLimited(
+                                canRetryComic(it.header("X-Relay-Recovery"), it.header("Retry-After"))
+                            )
                             if (!it.isSuccessful) throw IOException(captionHandshakeError(it.code))
                             val stream = it.body.source()
                             if (stream.request(32769)) throw IOException("oversize")

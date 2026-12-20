@@ -66,10 +66,18 @@ internal suspend fun issueTicket(
     proof: suspend (String) -> RelayProof?,
     post: (ByteArray, String) -> TicketResult,
 ): TicketResult {
+    var previous: Pair<RelayProof, TicketResult.Failed>? = null
     for (attempt in 0..1) {
         currentCoroutineContext().ensureActive()
         val body = ticketPayload(task, language, installation)
-        val attestation = proof(relayRequestHash(body)) ?: return TicketResult.Failed("auth")
+        val attestation = proof(relayRequestHash(body)) ?: run {
+            currentCoroutineContext().ensureActive()
+            // A fresh preparation can be throttled. Do not lose the SDK response that
+            // still allows the user to repair the original rejection through Play.
+            val (rejected, failure) = previous ?: return TicketResult.Failed("auth")
+            rejected.rejected(true)
+            return failure
+        }
         currentCoroutineContext().ensureActive()
         val result = post(body, attestation.token)
         currentCoroutineContext().ensureActive()
@@ -77,6 +85,7 @@ internal suspend fun issueTicket(
         val retry = attempt == 0 && result.renew
         attestation.rejected(!retry)
         if (!retry) return result
+        previous = attestation to result
     }
     return TicketResult.Failed("app_check")
 }

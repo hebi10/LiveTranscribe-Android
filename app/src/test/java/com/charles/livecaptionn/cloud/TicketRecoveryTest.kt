@@ -75,6 +75,23 @@ class TicketRecoveryTest {
         assertFalse(ticketFailure(403, "refresh", retryAfter = true).renew)
     }
 
+    @Test fun unavailableSecondProviderKeepsTheOriginalRecoveryOptionAndNeverReposts() = runTest {
+        for (hint in listOf("refresh", null)) {
+            hashes.clear()
+            denied.clear()
+            var requests = 0
+            val result = issueTicket(CloudCaptionTask.TRANSLATE, "auto", installation, {
+                if (hashes.isEmpty()) proof(it) else null
+            }) { _, _ ->
+                requests++
+                ticketFailure(403, hint)
+            }
+            assertEquals(if (hint == null) "app_check" else "play_refresh", (result as TicketResult.Failed).code)
+            assertTrue(denied.last())
+            assertEquals(1, requests)
+        }
+    }
+
     @Test fun pauseWhileRenewingDoesNotPostTwice() = runTest {
         val second = CompletableDeferred<Unit>()
         val job = async(start = CoroutineStart.UNDISPATCHED) {

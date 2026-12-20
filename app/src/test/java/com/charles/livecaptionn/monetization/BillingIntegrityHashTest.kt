@@ -64,7 +64,8 @@ class BillingIntegrityHashTest {
     }
 
     @Test fun repairIsOneUseAndAnOldTimeoutCannotRemoveANewerOffer() {
-        val repair = PlayRepair<Any>()
+        var now = 500L
+        val repair = PlayRepair<Any> { now }
         val old = repair.offer(Any())
         val new = Any()
         repair.offer(new)
@@ -76,6 +77,12 @@ class BillingIntegrityHashTest {
         val last = repair.offer(Any())
         repair.expire(last)
         assertEquals(null, repair.take())
+        val issuedAt = now
+        now += 55_000L // A second preparation timed out after the original denial.
+        repair.offer(Any(), issuedAt)
+        now += 35_000L
+        assertEquals(null, repair.take()) // Expired even if the main looper has not run.
+        assertEquals(false, repair.available.value)
     }
 
     @Test fun billingStillThrottlesAfterCancelledPreparation() = runTest {

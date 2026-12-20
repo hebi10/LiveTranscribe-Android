@@ -19,6 +19,13 @@ class OpenAiCaptionTransportTest {
     private val nonce = "87654321-4321-4321-bcde-9876543210ab"
     private val ticket = "A".repeat(43)
 
+    @Test fun onlyAnOverlappingComicPageCanBeResent() {
+        assertTrue(canRetryComic("page_busy", null))
+        assertFalse(canRetryComic("page_busy", "30"))
+        assertFalse(canRetryComic(null, null))
+        assertFalse(canRetryComic("quota", null))
+    }
+
     @Test fun handshakeFailuresSeparateTransientFromPermanentErrors() {
         assertEquals("auth", captionHandshakeError(401))
         assertEquals("auth", captionHandshakeError(403))

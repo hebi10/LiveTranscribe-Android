@@ -51,15 +51,17 @@ internal class BillingIntegrityProof(context: Context) {
     suspend fun relayTokenFor(requestHash: String): RelayProof? {
         repair.take()
         val result = tokenForHash(requestHash, relay = true) ?: return null
+        val issuedAt = SystemClock.elapsedRealtime()
         return RelayProof(result.token()) { offerRepair ->
             mutex.withLock {
                 // Play can cache part of a verdict in its provider. A rejected ticket must
                 // never leave this provider installed for all future caption attempts.
                 provider = null
                 preparation.afterRejection()
-                if (offerRepair) {
-                    val generation = repair.offer(result)
-                    Handler(Looper.getMainLooper()).postDelayed({ repair.expire(generation) }, 90_000L)
+                val remaining = issuedAt + REPAIR_LIFETIME_MS - SystemClock.elapsedRealtime()
+                if (offerRepair && remaining > 0L) {
+                    val generation = repair.offer(result, issuedAt)
+                    Handler(Looper.getMainLooper()).postDelayed({ repair.expire(generation) }, remaining)
                 }
             }
         }
@@ -144,23 +146,26 @@ internal class BillingIntegrityProof(context: Context) {
 }
 
 internal const val INTEGRITY_TIMEOUT_MS = 55_000L
+private const val REPAIR_LIFETIME_MS = 90_000L
 
 /** The Play SDK needs the rejected response to show its own repair UI. One use, RAM only.
  * Expiry tasks hold only a generation number, never the response or an Activity. */
-internal class PlayRepair<T : Any> {
+internal class PlayRepair<T : Any>(private val nowMs: () -> Long = SystemClock::elapsedRealtime) {
+    private var expiresAt = 0L
     private var response: T? = null
     private var generation = 0L
     private val ready = MutableStateFlow(false)
     val available = ready.asStateFlow()
 
-    @Synchronized fun offer(value: T): Long {
+    @Synchronized fun offer(value: T, issuedAt: Long = nowMs()): Long {
         response = value
+        expiresAt = issuedAt + REPAIR_LIFETIME_MS
         generation++
         ready.value = true
         return generation
     }
 
-    @Synchronized fun take(): T? = response.also {
+    @Synchronized fun take(): T? = response?.takeIf { nowMs() < expiresAt }.also {
         response = null
         ready.value = false
     }
