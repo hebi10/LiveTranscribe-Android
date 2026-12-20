@@ -38,6 +38,53 @@ class BillingIntegrityHashTest {
         assertEquals("fresh", fresh)
     }
 
+    @Test fun serverRejectionPermitsOneImmediateProviderRefreshButNotALoop() = runTest {
+        var now = 700L
+        val p = IntegrityPreparation<String> { now }
+        assertEquals("first", p.await(true) { CompletableDeferred("first") })
+        p.afterRejection()
+        assertEquals("fresh", p.await(true) { CompletableDeferred("fresh") })
+        p.afterRejection()
+        assertEquals(null, p.await(true) { error("warm-up loop") })
+        now += 15_000L
+        assertEquals("later", p.await(true) { CompletableDeferred("later") })
+    }
+
+    @Test fun userCanRestartAfterRepairWithoutExceedingFiveWarmupsPerMinute() = runTest {
+        var now = 700L
+        val p = IntegrityPreparation<String> { now }
+        repeat(5) {
+            assertEquals("fresh", p.await(true) { CompletableDeferred("fresh") })
+            p.afterRejection()
+            p.reset() // Simulate completion of a user-driven Play dialog.
+        }
+        assertEquals(null, p.await(true) { error("Play preparation budget exceeded") })
+        now += 60_001L
+        assertEquals("ok", p.await(true) { CompletableDeferred("ok") })
+    }
+
+    @Test fun repairIsOneUseAndAnOldTimeoutCannotRemoveANewerOffer() {
+        var now = 500L
+        val repair = PlayRepair<Any> { now }
+        val old = repair.offer(Any())
+        val new = Any()
+        repair.offer(new)
+        repair.expire(old)
+        assertEquals(true, repair.available.value)
+        assertEquals(new, repair.take())
+        assertEquals(false, repair.available.value)
+        assertEquals(null, repair.take())
+        val last = repair.offer(Any())
+        repair.expire(last)
+        assertEquals(null, repair.take())
+        val issuedAt = now
+        now += 55_000L // A second preparation timed out after the original denial.
+        repair.offer(Any(), issuedAt)
+        now += 35_000L
+        assertEquals(null, repair.take()) // Expired even if the main looper has not run.
+        assertEquals(false, repair.available.value)
+    }
+
     @Test fun billingStillThrottlesAfterCancelledPreparation() = runTest {
         val preparation = IntegrityPreparation<String> { 500L }
         val old = async(start = CoroutineStart.UNDISPATCHED) {

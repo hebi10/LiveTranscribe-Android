@@ -43,6 +43,51 @@ def reply(status, code):
     return web.json_response(error(code), status=status, headers={"Cache-Control": "no-store"})
 
 
+def recovery_action(verdict, digest):
+    """Choose a safe hint only AFTER valid_verdict has rejected a request. Never grants access."""
+    if not isinstance(verdict, dict):
+        return "refresh"
+    details = verdict.get("requestDetails")
+    if not isinstance(details, dict):
+        return "refresh"
+    if details.get("requestPackageName") != integrity.PACKAGE or details.get("requestHash") != digest:
+        return "request"
+    app = verdict.get("appIntegrity")
+    if not isinstance(app, dict):
+        return "refresh"
+    if app.get("appRecognitionVerdict") == "UNRECOGNIZED_VERSION":
+        return "app"
+    if app.get("appRecognitionVerdict") != "PLAY_RECOGNIZED":
+        return "refresh"
+    if app.get("packageName") != integrity.PACKAGE:
+        return "app"
+    account = verdict.get("accountDetails")
+    if not isinstance(account, dict):
+        return "refresh"
+    if account.get("appLicensingVerdict") == "UNLICENSED":
+        return "account"
+    if account.get("appLicensingVerdict") != "LICENSED":
+        return "refresh"
+    device = verdict.get("deviceIntegrity")
+    if isinstance(device, dict):
+        labels = device.get("deviceRecognitionVerdict", [])
+        if isinstance(labels, list) and "MEETS_DEVICE_INTEGRITY" not in labels:
+            return "device"
+    # A stale or incomplete result can be checked once using an entirely fresh proof.
+    return "refresh"
+
+
+def reject_proof(path, action="request"):
+    response = reply(403, "auth")
+    if path == TICKET:
+        # Fixed categories only. No requests, IDs, SDK payloads, timestamps or provider errors.
+        action = action if action in ("account", "app", "device", "refresh") else "request"
+        response.headers["X-Relay-Recovery"] = action
+        with suppress(OSError):
+            print("ticket_denied " + action, flush=True)
+    return response
+
+
 def single(request, name):
     values = request.headers.getall(name, [])
     return values[0] if len(values) == 1 else ""
@@ -186,6 +231,7 @@ class Relay:
         self.nonces: dict[str, float] = {}
         self.tickets: dict[bytes, tuple[float, Capture]] = {}
         self.pending: set[str] = set()
+        self.pending_pages: set[str] = set()
         self.active: dict[str, asyncio.Task] = {}
 
     def prune(self, now):
@@ -211,7 +257,7 @@ class Relay:
             return reply(400, "config")
         proof = single(request, "X-Play-Integrity")
         if not integrity.ATTESTATION.fullmatch(proof):
-            return reply(403, "auth")
+            return reject_proof(path)
         try:
             async with asyncio.timeout(4):
                 body = await request.read()
@@ -225,7 +271,7 @@ class Relay:
         self.prune(now)
         fingerprint = sha256(proof.encode("ascii")).digest()
         if nonce in self.nonces or fingerprint in self.proofs:
-            return reply(403, "auth")
+            return reject_proof(path)
         if len(self.attempts) >= integrity.REQUESTS_PER_MINUTE:
             return reply(429, "quota")
         self.attempts.append(now)
@@ -235,9 +281,9 @@ class Relay:
             async with asyncio.timeout(12):
                 verdict = await asyncio.to_thread(decode, proof)
             if not integrity.valid_verdict(verdict, digest, int(time() * 1000)):
-                return reply(403, "auth")
+                return reject_proof(path, recovery_action(verdict, digest))
         except integrity.Denied:
-            return reply(403, "auth")
+            return reject_proof(path, "refresh")
         except integrity.RateLimited:
             return reply(429, "quota")
         except Exception:
@@ -245,7 +291,7 @@ class Relay:
             return reply(503, "server")
         # Two valid proofs for the same nonce may have raced during decoding.
         if nonce in self.nonces:
-            return reply(403, "auth")
+            return reject_proof(path)
         now = monotonic()
         self.nonces[nonce] = now + integrity.REPLAY_SECONDS
         if isinstance(capture, ComicPage):
@@ -256,10 +302,15 @@ class Relay:
 
     async def comic(self, page, key):
         owner = page.safety_id
+        if owner in self.pending_pages:
+            response = reply(429, "quota")
+            response.headers["X-Relay-Recovery"] = "page_busy"
+            return response
         if (owner in self.pending or owner in self.active
                 or len(self.pending | self.active.keys()) >= MAX_STREAMS):
             return reply(429, "quota")
         self.pending.add(owner)
+        self.pending_pages.add(owner)
         try:
             translations = await translate_page(page, key)
             return web.json_response({"translations": translations}, headers={"Cache-Control": "no-store"})
@@ -272,6 +323,7 @@ class Relay:
             # Never expose provider payloads, credentials or untrusted OCR text.
             return reply(502, "upstream")
         finally:
+            self.pending_pages.discard(owner)
             self.pending.discard(owner)
 
     async def stream(self, request):

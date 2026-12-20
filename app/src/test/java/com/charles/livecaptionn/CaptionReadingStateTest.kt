@@ -9,6 +9,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CaptionReadingStateTest {
+    @Test fun growingLiveTranslationFollowsTheTailUntilTheReaderScrollsUp() {
+        val reader = CaptionReadingState()
+        val rows = listOf(OverlayRowBounds(1, 0, 70), OverlayRowBounds(2, 70, 470, liveTranslation = true))
+        reader.contentChanged(newestChanged = true)
+        assertEquals(378, reader.restore(rows, 378, 92))
+        assertTrue(reader.followingLatest)
+        reader.userScrolled(120, rows, 378)
+        reader.contentChanged(newestChanged = true)
+        val grown = listOf(rows.first(), rows.last().copy(bottom = 630))
+        assertEquals(120, reader.restore(grown, 538, 92))
+        assertFalse(reader.followingLatest)
+        reader.requestLatest()
+        assertEquals(538, reader.restore(grown, 538, 92))
+        assertTrue(reader.followingLatest)
+    }
+
     @Test fun returningFromSettingsAfterANewSessionClearsSavedReadingOwnership() {
         val reader = CaptionReadingState(OverlayScrollPosition(8, 20, 90), followingLatest = false, sessionId = 4L)
         assertTrue(reader.bindSession(5L))

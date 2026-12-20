@@ -202,6 +202,7 @@ class ComicRelayTest(RelayCase):
             self.status = status
             response = await self.translate()
             self.assertEqual(expected, response.status)
+            self.assertNotIn("X-Relay-Recovery", response.headers)
             self.assertEqual(error(code), await response.json())
             self.assertEqual("no-store", response.headers["Cache-Control"])
         self.assertEqual(["/responses"] * 4, [path for path, _, _ in self.requests])
@@ -218,9 +219,13 @@ class ComicRelayTest(RelayCase):
         task = asyncio.create_task(self.translate())
         try:
             await asyncio.wait_for(self.arrived.wait(), timeout=2)
-            self.assertEqual(429, (await self.translate()).status)
+            busy = await self.translate()
+            self.assertEqual(429, busy.status)
+            self.assertEqual("page_busy", busy.headers.get("X-Relay-Recovery"))
             with patch.object(relay, "MAX_STREAMS", 1):
-                self.assertEqual(429, (await self.translate(installation=str(uuid4()))).status)
+                full = await self.translate(installation=str(uuid4()))
+                self.assertEqual(429, full.status)
+                self.assertNotIn("X-Relay-Recovery", full.headers)
             self.assertEqual(1, len(self.requests))
         finally:
             self.resume.set()

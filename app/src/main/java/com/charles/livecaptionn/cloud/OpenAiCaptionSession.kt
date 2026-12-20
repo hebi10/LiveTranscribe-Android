@@ -207,6 +207,7 @@ internal class OpenAiCaptionSession(
     private fun failLocked(code: String) = terminateLocked(listOf(stableError(code)), finished = false)
 
     private fun stableError(code: String) = CloudCaptionEvent.Error(when (code) {
+        in PLAY_TICKET_ERRORS -> code
         "auth", "config", "connection", "quota", "upstream", "backpressure", "server", "renew" -> code
         else -> "upstream"
     })

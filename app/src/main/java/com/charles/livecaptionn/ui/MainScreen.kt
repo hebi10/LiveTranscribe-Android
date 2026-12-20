@@ -122,6 +122,7 @@ fun MainScreen(
     onRestoreSubscription: () -> Unit = {},
     allowUpdate: () -> Boolean = { false },
     onPauseResume: () -> Unit = {},
+    onRepairPlay: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val ui by viewModel.state.collectAsStateWithLifecycle()
@@ -509,6 +510,12 @@ fun MainScreen(
                     }
                     Text("자막 오류 · $errorCode", style = MaterialTheme.typography.labelMedium)
                     if (!sessionBusy && ui.usesOpenAi && ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI) {
+                        val canRepair by viewModel.canRepairPlay.collectAsStateWithLifecycle()
+                        if (canRepair && !comic.active) {
+                            TextButton(onClick = onRepairPlay, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("Google Play에서 인증 복구")
+                            }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { viewModel.selectProcessingEngine(CaptionProcessingEngine.OFFLINE) },
                                 modifier = Modifier.heightIn(min = 48.dp)) { Text("오프라인으로 전환") }

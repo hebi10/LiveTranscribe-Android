@@ -2,6 +2,8 @@ package com.charles.livecaptionn.cloud
 
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -34,3 +36,58 @@ internal fun readRelayTicket(body: String): String? = try {
 } catch (_: JSONException) {
     null
 }
+
+/** A single attestation. The SDK response stays inside the callback and is never logged. */
+internal class RelayProof(val token: String, val rejected: suspend (offerRepair: Boolean) -> Unit)
+
+internal sealed interface TicketResult {
+    class Granted(val ticket: String) : TicketResult
+    class Failed(val code: String, val renew: Boolean = false) : TicketResult
+}
+
+/** Never retry a definitive app, license, device or request rejection. */
+internal fun ticketFailure(status: Int, action: String?, retryAfter: Boolean = false): TicketResult.Failed {
+    if (status != 403) return TicketResult.Failed(captionHandshakeError(status, retryAfter))
+    return when (action) {
+        "account" -> TicketResult.Failed("play_account")
+        "device" -> TicketResult.Failed("play_device")
+        "app" -> TicketResult.Failed("play_app")
+        "refresh" -> TicketResult.Failed("play_refresh", !retryAfter)
+        // Older relays provide no classification. One fresh proof still needs full verification.
+        null -> TicketResult.Failed("app_check", !retryAfter)
+        else -> TicketResult.Failed("app_check")
+    }
+}
+
+internal suspend fun issueTicket(
+    task: CloudCaptionTask,
+    language: String,
+    installation: String,
+    proof: suspend (String) -> RelayProof?,
+    post: (ByteArray, String) -> TicketResult,
+): TicketResult {
+    var previous: Pair<RelayProof, TicketResult.Failed>? = null
+    for (attempt in 0..1) {
+        currentCoroutineContext().ensureActive()
+        val body = ticketPayload(task, language, installation)
+        val attestation = proof(relayRequestHash(body)) ?: run {
+            currentCoroutineContext().ensureActive()
+            // A fresh preparation can be throttled. Do not lose the SDK response that
+            // still allows the user to repair the original rejection through Play.
+            val (rejected, failure) = previous ?: return TicketResult.Failed("auth")
+            rejected.rejected(true)
+            return failure
+        }
+        currentCoroutineContext().ensureActive()
+        val result = post(body, attestation.token)
+        currentCoroutineContext().ensureActive()
+        if (result !is TicketResult.Failed || result.code !in PLAY_TICKET_ERRORS) return result
+        val retry = attempt == 0 && result.renew
+        attestation.rejected(!retry)
+        if (!retry) return result
+        previous = attestation to result
+    }
+    return TicketResult.Failed("app_check")
+}
+
+internal val PLAY_TICKET_ERRORS = setOf("app_check", "play_account", "play_app", "play_device", "play_refresh")

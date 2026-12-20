@@ -1,0 +1,115 @@
+package com.charles.livecaptionn.comic
+
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.media.ImageReader
+import android.os.ParcelFileDescriptor
+import android.provider.Settings
+import androidx.test.ext.junit.rules.ActivityScenarioRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.charles.livecaptionn.MainActivity
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Real RGBA reader, Japanese recognizer and Android window. Only the network response is simulated. */
+@RunWith(AndroidJUnit4::class)
+class ComicFramesTest {
+    @get:Rule val activity = ActivityScenarioRule(MainActivity::class.java)
+
+    @Test fun stillJapanesePageRecoversAfterBusyResponseAndBlankPageShowsHelp() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        assertEquals("com.hebi.livetranslate.debug", context.packageName)
+        if (!Settings.canDrawOverlays(context)) {
+            ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
+                "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow"
+            )).bufferedReader().use { it.readText() }
+        }
+        val frames = ImageReader.newInstance(640, 960, PixelFormat.RGBA_8888, 4)
+        val visible = LinkedBlockingQueue<String>()
+        val attempts = AtomicInteger()
+        val retry = CountDownLatch(1)
+        val complete = CompletableDeferred<Unit>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val ocr = ComicOcr("ja")
+        lateinit var overlay: ComicOverlay
+        lateinit var pipeline: ComicFrames
+        fun draw(dialogue: Boolean, blink: Boolean = false) {
+            val canvas = frames.surface.lockCanvas(null)
+            try {
+                canvas.drawColor(Color.WHITE)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.BLACK
+                    textLocale = Locale.JAPAN
+                    textSize = 66f
+                }
+                if (dialogue) {
+                    "もう着くよ".forEachIndexed { i, ch ->
+                        canvas.drawText(ch.toString(), 350f, 230f + 74f * i, paint)
+                    }
+                }
+                if (!dialogue) canvas.drawRect(10f, 0f, 30f, 960f, paint)
+                if (blink) canvas.drawRect(580f, 30f, 610f, 80f, paint)
+            } finally {
+                frames.surface.unlockCanvasAndPost(canvas)
+            }
+        }
+        try {
+            activity.scenario.onActivity {
+                overlay = ComicOverlay(context)
+                val translator = ComicTranslation(online = true) { text ->
+                    if (attempts.incrementAndGet() == 1) throw ComicRateLimited()
+                    retry.countDown()
+                    complete.await()
+                    text.map { "곧 도착해." }
+                }
+                pipeline = ComicFrames(scope, frames, ocr, translator, overlay, { visible.offer(it) },
+                    { visible.offer("실패 " + it) })
+                pipeline.setVisible(true)
+            }
+            draw(dialogue = true)
+            assertEquals("말풍선을 번역하고 있습니다.", visible.poll(15, TimeUnit.SECONDS))
+            draw(dialogue = true, blink = true)
+            assertTrue(retry.await(6, TimeUnit.SECONDS))
+            activity.scenario.onActivity {
+                assertTrue("Show progress while a slow reply is pending", overlay.covered.isNotEmpty())
+            }
+            complete.complete(Unit)
+            assertEquals("스크롤을 멈추면 다음 대사를 번역합니다.", visible.poll(6, TimeUnit.SECONDS))
+            assertEquals(2, attempts.get())
+            activity.scenario.onActivity {
+                assertTrue("Replace the hint with the lettering", overlay.covered.any { it.contains(370, 320) })
+            }
+            draw(dialogue = false)
+            assertTrue(visible.poll(6, TimeUnit.SECONDS).orEmpty().contains("확대"))
+            activity.scenario.onActivity {
+                assertTrue("No dialogue must show a touch-through hint", overlay.covered.isNotEmpty())
+                pipeline.setVisible(false)
+                assertTrue(overlay.covered.isEmpty())
+            }
+            assertEquals(2, attempts.get())
+        } finally {
+            instrumentation.runOnMainSync {
+                scope.cancel()
+                pipeline.close()
+                overlay.close()
+                frames.close()
+                ocr.close()
+            }
+        }
+    }
+}

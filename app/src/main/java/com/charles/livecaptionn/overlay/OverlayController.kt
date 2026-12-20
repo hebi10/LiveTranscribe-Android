@@ -661,8 +661,7 @@ class OverlayController(
                 val target = if (viewport.revealLatest) latestOverlayScrollY(rowBounds(), maximumScrollY())
                 else restoreOverlayScrollY(viewport.position, rowBounds(), maximumScrollY())
                 scroll.scrollTo(0, target)
-                // Long captions stop at their beginning and hold the reading anchor until
-                // the user scrolls to the bottom or explicitly asks for the newest message.
+                // Manual reading owns its anchor even when new translations arrive.
                 followingLatest = shouldFollowOverlayAfterRestore(viewport.following, isAtBottom())
                 pendingViewport = null
                 updateLatestAction()
@@ -696,7 +695,8 @@ class OverlayController(
                 messageLines(row.source, rowTop + row.source.top, 0, row.source.length(), source = true)
             } else emptyList()
             OverlayRowBounds(entry.key, translated.firstOrNull()?.top ?: rowTop,
-                parent.top + child.bottom, translated + source)
+                parent.top + child.bottom, translated + source,
+                liveTranslation = lastContent?.messages?.getOrNull(index)?.liveTranslation == true)
         }
     }
 

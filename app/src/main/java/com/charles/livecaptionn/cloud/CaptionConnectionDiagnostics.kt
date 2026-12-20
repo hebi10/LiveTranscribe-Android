@@ -42,6 +42,7 @@ internal class CaptionConnectionDiagnostics(
         ended = true
         val now = nowMs()
         val safe = when (code) {
+            in PLAY_TICKET_ERRORS -> code
             "server", "connection", "backpressure", "network_change", "capture", "auth", "quota",
             "upstream", "permission", "config" -> code
             else -> return

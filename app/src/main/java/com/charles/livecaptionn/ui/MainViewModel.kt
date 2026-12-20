@@ -40,6 +40,14 @@ class MainViewModel(
     application: Application
 ) : AndroidViewModel(application) {
     private val mutable = MutableStateFlow(MainUiState())
+    private val captionSelection = CaptionSelection(container.settingsRepository)
+
+    internal val canRepairPlay get() = container.cloudCaptionClient.canRepairPlay
+    internal fun repairPlay(activity: android.app.Activity, done: (Boolean) -> Unit) =
+        container.cloudCaptionClient.repairPlay(activity, done)
+
+    internal suspend fun settingsForCaptionStart() = captionSelection.snapshot()
+
     private var modelPreparationJob: Job? = null
     private var modelRefreshJob: Job? = null
     private var modelRefreshTask: CaptionTask? = null
@@ -96,7 +104,7 @@ class MainViewModel(
         if (!RecognitionLanguages.isValidMode(code)) return
         if (container.runtimeStore.state.value.running || container.runtimeStore.state.value.stopping) return
         viewModelScope.launch {
-            container.settingsRepository.update {
+            captionSelection.update {
                 if (container.runtimeStore.state.value.running || container.runtimeStore.state.value.stopping) it
                 else it.copy(sourceLanguageCode = code)
             }
@@ -164,7 +172,7 @@ class MainViewModel(
     fun selectAudioSource(source: AudioSource) {
         if (container.runtimeStore.state.value.running) return
         viewModelScope.launch {
-            container.settingsRepository.update {
+            captionSelection.update {
                 if (container.runtimeStore.state.value.running) it else it.copy(audioSource = source)
             }
         }
@@ -172,7 +180,7 @@ class MainViewModel(
 
     fun selectProcessingEngine(engine: CaptionProcessingEngine) {
         viewModelScope.launch {
-            container.settingsRepository.update {
+            captionSelection.update {
                 val runtime = container.runtimeStore.state.value
                 if (runtime.running || runtime.stopping) it else it.copy(processingEngine = engine)
             }
@@ -181,7 +189,7 @@ class MainViewModel(
 
     fun selectCaptionTask(task: CaptionTask) {
         viewModelScope.launch {
-            container.settingsRepository.update {
+            captionSelection.update {
                 val runtime = container.runtimeStore.state.value
                 if (runtime.running || runtime.stopping) it else it.copy(task = task)
             }
@@ -308,7 +316,7 @@ class MainViewModel(
     fun updateCaptionPlacement(placement: CaptionPlacement) {
         if (!mutable.value.placementSelectionEnabled) return
         viewModelScope.launch {
-            container.settingsRepository.update {
+            captionSelection.update {
                 val runtime = container.runtimeStore.state.value
                 if (runtime.running || runtime.stopping) it else it.copy(captionPlacement = placement)
             }

@@ -23,6 +23,23 @@ class DirectCaptionModesTest {
     }
 
     @Test
+    fun onlyActiveOnlineTranslationsFollowTheLiveTail() {
+        val active = CaptionRuntimeState(running = true, processingEngine = CaptionProcessingEngine.OPENAI)
+        val draft = applyDirectCaption(active, 3, "안녕하세요", false)
+        val final = applyDirectCaption(draft, 3, "안녕하세요!", true)
+        assertTrue(overlayCaptionMessages(draft).single().liveTranslation)
+        assertTrue(overlayCaptionMessages(final).single().liveTranslation)
+        // Pausing with a tall final message must not look like a new message at its first line.
+        val paused = final.copy(paused = true)
+        assertEquals(overlayCaptionMessages(final), overlayCaptionMessages(paused))
+        assertEquals(overlayCaptionMessages(paused), overlayCaptionMessages(paused.copy(paused = false)))
+        for (state in listOf(final.copy(stopping = true),
+            final.copy(running = false), final.copy(processingEngine = CaptionProcessingEngine.OFFLINE))) {
+            assertTrue(!overlayCaptionMessages(state).single().liveTranslation)
+        }
+    }
+
+    @Test
     fun cloudTranslationDisplaysInterimAndKeepsFinalWithoutSource() {
         val runtime = CaptionRuntimeState(processingEngine = CaptionProcessingEngine.OPENAI)
         val draft = applyDirectCaption(runtime, 1, "안녕", false)

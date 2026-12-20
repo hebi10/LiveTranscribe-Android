@@ -137,11 +137,12 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         layingOut = true
         super.onLayout(changed, l, t, r, b)
-        bounds = rows.map { row ->
+        bounds = rows.mapIndexed { index, row ->
             val top = column.top + row.container.top
             val lines = lines(row.translation, top + row.translation.top, false) +
                 if (row.source.visibility == View.VISIBLE) lines(row.source, top + row.source.top, true) else emptyList()
-            OverlayRowBounds(row.id, lines.firstOrNull()?.top ?: top, top + row.container.height, lines)
+            OverlayRowBounds(row.id, lines.firstOrNull()?.top ?: top, top + row.container.height, lines,
+                liveTranslation = content?.messages?.getOrNull(index)?.liveTranslation == true)
         }
         if (pendingRestore && height > 0) {
             scrollTo(0, reader.restore(bounds, maximumY(), height - paddingTop - paddingBottom))

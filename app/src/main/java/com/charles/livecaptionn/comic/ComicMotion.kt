@@ -15,11 +15,28 @@ internal class ComicMotion {
             // Compare against the last *accepted* frame. Slow drags must not look stationary.
             val threshold = maxOf(3, frame.size / 400)
             var count = 0
+            var left = COLS
+            var right = -1
+            var top = ROWS
+            var bottom = -1
+            // A blinking control confined to one tiny area must not keep cancelling a still page.
+            // Changes spread across the page still invalidate sparse ink immediately.
+            var localized = frame.size == COLS * ROWS
             for (i in frame.indices) {
-                if (covered?.get(i) == true) continue
-                if (abs(old[i] - frame[i]) > 24 && ++count >= threshold) break
+                if (covered?.get(i) == true || abs(old[i] - frame[i]) <= 24) continue
+                count++
+                if (localized) {
+                    val x = i % COLS
+                    val y = i / COLS
+                    left = minOf(left, x)
+                    right = maxOf(right, x)
+                    top = minOf(top, y)
+                    bottom = maxOf(bottom, y)
+                    localized = right - left < 6 && bottom - top < 6
+                }
+                if (!localized && count >= threshold) break
             }
-            if (count < threshold) return false
+            if (localized || count < threshold) return false
         }
         reference = frame
         revision++
@@ -42,7 +59,11 @@ internal class ComicMotion {
         revision++
     }
 
-    companion object { const val QUIET_MS = 280L }
+    companion object {
+        const val COLS = 64
+        const val ROWS = 96
+        const val QUIET_MS = 280L
+    }
 }
 
 /** One source, translation engine and consent lifetime. No application-wide OCR history. */

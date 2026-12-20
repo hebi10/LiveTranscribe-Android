@@ -207,7 +207,7 @@ internal class StreamingSttEngine(
         pipeline: OfflineSpeechPipeline?,
         resumeGenerationAtStart: Long
     ) {
-        val buffer = ByteArray(CHUNK_BYTES)
+        val buffer = ByteArray(cloud?.captureBytes ?: CHUNK_BYTES)
         var silentChunkStreak = 0
         val playbackSignal = if (audioSource == AudioSource.SYSTEM) PlaybackSignalWatchdog(signals::hint) else null
         val intervalPcm = ByteArrayOutputStream()
@@ -408,7 +408,7 @@ internal class StreamingSttEngine(
     companion object {
         private const val TAG = "StreamingSttEngine"
         private const val SAMPLE_RATE = 16_000
-        /** ~100ms capture reads; cumulative recognition is independently throttled. */
+        /** Local recognition uses 100 ms. Keep the recorder's capacity independent of online read size. */
         private const val CHUNK_BYTES = 3200
         private const val LANGUAGE_SILENCE_CHUNKS = 7
         private const val MIN_LANGUAGE_AUDIO_BYTES = SAMPLE_RATE * 2
