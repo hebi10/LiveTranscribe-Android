@@ -1,6 +1,8 @@
 package com.charles.livecaptionn.cloud
 
+import com.charles.livecaptionn.monetization.INTEGRITY_TIMEOUT_MS
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -8,8 +10,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+// After the upgrade, the relay still needs to connect, send settings and receive session.updated.
+private const val RELAY_CONFIG_TIMEOUT_MS = 24_000L
+internal const val RELAY_STARTUP_TIMEOUT_MS =
+    INTEGRITY_TIMEOUT_MS + TICKET_TIMEOUT_MS + 16_000L + RELAY_CONFIG_TIMEOUT_MS
+
 internal interface OpenAiSocket {
     val queuedBytes: Long
+    val closeCode: Int? get() = null
     fun send(text: String): Boolean
     fun close()
     fun cancel()
@@ -31,10 +39,11 @@ internal class OpenAiCaptionSession(
     language: String,
     private val connect: (OpenAiSocketListener) -> OpenAiConnection,
     private val onEvent: (CloudCaptionEvent) -> Unit,
-    private val onTerminated: () -> Unit = {},
-    private val readyTimeoutMs: Long = 12_000,
+    private val diagnostics: CaptionConnectionDiagnostics? = null,
+    private val readyTimeoutMs: Long = RELAY_CONFIG_TIMEOUT_MS,
     private val finishTimeoutMs: Long = if (task == CloudCaptionTask.TRANSLATE) 4_000 else 10_000,
     private val maxSessionMs: Long = 30 * 60_000L,
+    timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : CloudCaptionSession, OpenAiSocketListener {
     private enum class State { NEW, CONNECTING, READY, FINISHING, TERMINAL }
 
@@ -46,25 +55,30 @@ internal class OpenAiCaptionSession(
 
     private val lock = Any()
     private val protocol = OpenAiRealtimeProtocol(task, language)
-    private val timerScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val timerScope = CoroutineScope(timerDispatcher + SupervisorJob())
     private val completion = CompletableDeferred<Boolean>()
     private var socket: OpenAiSocket? = null
     private var state = State.NEW
     private var configurationSent = false
+    @Volatile override var failureCode: String? = null
+        private set
 
     override fun start(): Boolean {
         val failure = synchronized(lock) {
             if (state != State.NEW) return false
+            diagnostics?.begin()
             state = State.CONNECTING
             val connection = try {
                 connect(this)
             } catch (_: RuntimeException) {
-                OpenAiConnection.Rejected("connection")
+                // I/O failures are classified by the asynchronous transport.
+                // Invalid local setup must not request another ticket.
+                OpenAiConnection.Rejected("config")
             }
             when (connection) {
                 is OpenAiConnection.Connected -> {
                     socket = connection.socket
-                    armDeadlineLocked(readyTimeoutMs, "connection", State.CONNECTING)
+                    armDeadlineLocked(RELAY_STARTUP_TIMEOUT_MS, "connection", State.CONNECTING)
                     return true
                 }
 
@@ -78,9 +92,11 @@ internal class OpenAiCaptionSession(
     override fun onOpen() {
         val failure = synchronized(lock) {
             if (state != State.CONNECTING || configurationSent) return
-            if (!sendLocked(listOf(protocol.configuration()))) failLocked("connection")
+            val code = sendFailureLocked(listOf(protocol.configuration()))
+            if (code != null) failLocked(code)
             else {
                 configurationSent = true
+                armDeadlineLocked(readyTimeoutMs, "connection", State.CONNECTING)
                 null
             }
         }
@@ -88,7 +104,6 @@ internal class OpenAiCaptionSession(
     }
 
     override fun offerPcm(bytes: ByteArray, length: Int): Boolean {
-        if (length !in 2..MAX_PCM_FRAME || length > bytes.size || length % 2 != 0) return false
         val update = synchronized(lock) {
             if (state != State.READY) return false
             applyLocked(protocol.offerPcm(bytes, length))
@@ -128,6 +143,7 @@ internal class OpenAiCaptionSession(
     override fun onMessage(text: String) {
         val update = synchronized(lock) {
             if (state == State.TERMINAL || !configurationSent) return
+            diagnostics?.received()
             applyLocked(protocol.receive(text))
         }
         publish(update)
@@ -142,13 +158,14 @@ internal class OpenAiCaptionSession(
     }
 
     private fun applyLocked(update: OpenAiProtocolUpdate): Update {
-        if (!sendLocked(update.outbound)) return failLocked("connection")
+        sendFailureLocked(update.outbound)?.let { return failLocked(it) }
         val events = mutableListOf<CloudCaptionEvent>()
         for (event in update.events) {
             when (event) {
                 CloudCaptionEvent.Ready -> if (state == State.CONNECTING) {
                     state = State.READY
-                    armDeadlineLocked(maxSessionMs, "quota", State.READY, State.FINISHING)
+                    // This local rotation is not a provider quota. Never interrupt a final drain.
+                    armDeadlineLocked(maxSessionMs, "renew", State.READY)
                     events += event
                 }
 
@@ -166,11 +183,14 @@ internal class OpenAiCaptionSession(
         return Update(events)
     }
 
-    private fun sendLocked(messages: List<String>): Boolean {
-        if (messages.isEmpty()) return true
-        val current = socket ?: return false
+    private fun sendFailureLocked(messages: List<String>): String? {
+        if (messages.isEmpty()) return null
+        val current = socket ?: return "connection"
         val outgoingBytes = messages.sumOf { it.encodeToByteArray().size.toLong() }
-        return current.queuedBytes + outgoingBytes <= MAX_QUEUED_BYTES && messages.all(current::send)
+        if (current.queuedBytes > MAX_QUEUED_BYTES - outgoingBytes) return "backpressure"
+        if (!messages.all(current::send)) return "connection"
+        diagnostics?.sent()
+        return null
     }
 
     private fun armDeadlineLocked(timeoutMs: Long, code: String, vararg activeStates: State) {
@@ -187,11 +207,15 @@ internal class OpenAiCaptionSession(
     private fun failLocked(code: String) = terminateLocked(listOf(stableError(code)), finished = false)
 
     private fun stableError(code: String) = CloudCaptionEvent.Error(when (code) {
-        "auth", "config", "connection", "quota", "upstream" -> code
+        "auth", "config", "connection", "quota", "upstream", "backpressure", "server", "renew" -> code
         else -> "upstream"
     })
 
     private fun terminateLocked(events: List<CloudCaptionEvent>, finished: Boolean): Update {
+        // Record the cause before releasing the lock. Capture can observe offerPcm(false)
+        // before the separate WebSocket callback has reached its owner.
+        failureCode = (events.lastOrNull() as? CloudCaptionEvent.Error)?.code
+        failureCode?.let { diagnostics?.fail(it, socket) }
         state = State.TERMINAL
         timerScope.cancel()
         return Update(events, socket, finished).also { socket = null }
@@ -207,7 +231,6 @@ internal class OpenAiCaptionSession(
         }
         try {
             if (finished) update.socket?.close() else update.socket?.cancel()
-            onTerminated()
             update.events.forEach(onEvent)
         } finally {
             completion.complete(finished)
@@ -215,7 +238,6 @@ internal class OpenAiCaptionSession(
     }
 
     private companion object {
-        const val MAX_PCM_FRAME = 6_400
         // 24 kHz PCM16 expands to 64,000 base64 bytes per second before JSON overhead.
         const val MAX_QUEUED_BYTES = 64_000L
     }

@@ -202,6 +202,11 @@ internal class OpenAiRealtimeProtocol(
             (message.opt(key) as? String)?.takeIf { it.length <= MAX_CAPTION_LENGTH }
 
         fun providerErrorCode(error: JSONObject?): String = when (error?.opt("code")) {
+            "relay_auth" -> "auth"
+            "relay_quota" -> "quota"
+            "relay_config" -> "config"
+            "relay_connection" -> "connection"
+            "relay_server" -> "server"
             "invalid_api_key", "invalid_authentication", "authentication_error", "unauthorized" -> "auth"
             "insufficient_quota", "rate_limit_exceeded", "credit_balance_exhausted", "quota_exceeded" -> "quota"
             else -> "upstream"

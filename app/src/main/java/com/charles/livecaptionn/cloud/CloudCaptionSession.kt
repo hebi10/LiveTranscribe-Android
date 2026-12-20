@@ -14,6 +14,9 @@ sealed interface CloudCaptionEvent {
 }
 
 interface CloudCaptionSession {
+    /** First terminal error, also available before an in-flight failure callback is delivered. */
+    val failureCode: String? get() = null
+
     /** Starts a single connection attempt. Audio is accepted only after Ready. */
     fun start(): Boolean
 

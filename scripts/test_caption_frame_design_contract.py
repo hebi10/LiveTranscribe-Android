@@ -1,11 +1,11 @@
-"""UI-GAP-01: pin the approved CAPTION FRAME roles without changing UI at runtime."""
+"""LIVE-006-04 checks the updated CAPTION FRAME color, shape and control roles."""
 import json
 import re
 from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-TOKENS_PATH = ROOT / "docs/ui/caption-frame-tokens-v1.json"
+TOKENS_PATH = ROOT / "docs/ui/caption-frame-tokens-v2.json"
 THEME_PATH = ROOT / "app/src/main/java/com/charles/livecaptionn/ui/theme/CaptionFrameTheme.kt"
 OVERLAY_THEME_PATH = ROOT / "app/src/main/java/com/charles/livecaptionn/overlay/OverlayTheme.kt"
 OVERLAY_METRICS_PATH = ROOT / "app/src/main/java/com/charles/livecaptionn/overlay/OverlayChromeLayout.kt"
@@ -47,6 +47,11 @@ class CaptionFrameDesignContractTests(unittest.TestCase):
                     self.assertEqual(actual.get(role), expected, f"{mode}.{role}")
         self.assertIn("if (darkTheme) CaptionFrameDarkColors else CaptionFrameLightColors", source)
 
+    def test_material_card_radii_match_the_design(self):
+        theme = THEME_PATH.read_text(encoding="utf-8")
+        for role, size in self.tokens["shapePolicy"]["radiusDp"].items():
+            self.assertIn(f"{role} = RoundedCornerShape({size}.dp)", theme)
+
     def test_theme_selection_and_monochrome_launcher(self):
         mode = THEME_MODE_PATH.read_text(encoding="utf-8")
         activity = ACTIVITY_PATH.read_text(encoding="utf-8")
@@ -65,7 +70,16 @@ class CaptionFrameDesignContractTests(unittest.TestCase):
     def test_overlay_remains_dark_and_control_targets_stay_usable(self):
         overlay = OVERLAY_THEME_PATH.read_text(encoding="utf-8")
         metrics = OVERLAY_METRICS_PATH.read_text(encoding="utf-8")
-        self.assertIn("Color.rgb(16, 16, 16), Color.WHITE", overlay)
+        policy = self.tokens["overlayPolicy"]
+        for name, role in (("MIDNIGHT", "defaultRgb"), ("MINT", "accentRgb")):
+            rgb = policy[role].removeprefix("#")
+            self.assertIn(f"const val {name} = 0xFF{rgb}.toInt()", overlay)
+        self.assertEqual(policy["defaultRgb"], self.tokens["palette"]["dark"]["background"])
+        self.assertIn("OverlayColors.MIDNIGHT, Color.WHITE", overlay)
+        self.assertFalse(policy["useAppLightThemeForOverlay"])
+        settings = THEME_MODE_PATH.with_name("CaptionSettings.kt").read_text(encoding="utf-8")
+        self.assertIn(f"const val DEFAULT_OVERLAY_OPACITY = {policy['defaultOpacity']}f", settings)
+        self.assertIn(f"if (focusCaption) {policy['focusMinOpacity']}f", metrics)
         self.assertIn("Color.BLACK, Color.WHITE", overlay)
         values = {
             "TOUCH_DP": "overlayTouch",

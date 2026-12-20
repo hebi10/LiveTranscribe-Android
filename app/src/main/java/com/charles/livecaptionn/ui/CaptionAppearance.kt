@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -64,7 +63,11 @@ internal fun CaptionAppearance(ui: MainUiState, viewModel: MainViewModel) {
         Text("확정된 문장부터 자막을 표시합니다. 인식이 지연되면 일부 음성 구간이 생략될 수 있습니다.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("글자 크기: " + ui.settings.textSizeSp.toInt() + "sp")
+        if (ui.settings.captionPlacement != CaptionPlacement.BUBBLE) {
+            val placement = ui.settings.captionPlacement
+            CaptionScene(placement, ui.settings.previewText(placement), imageHeight = 144.dp)
+        }
+        Text("글자 크기  " + ui.settings.textSizeSp.toInt() + "sp")
         Slider(value = ui.settings.textSizeSp, onValueChange = viewModel::updateTextSize,
             valueRange = 14f..40f)
         if (offlineTranslation) {
@@ -87,12 +90,12 @@ internal fun CaptionAppearance(ui: MainUiState, viewModel: MainViewModel) {
                     val selected = ui.settings.correctionHighlightColor == swatch.id
                     val tint = Color(CorrectionHighlightPalette.colorInt(swatch.id, light))
                     if (selected) FilledTonalButton(
-                        shape = RectangleShape,
+                        shape = MaterialTheme.shapes.medium,
                         onClick = { viewModel.updateCorrectionHighlightColor(swatch.id) },
                         modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
                     ) { Text(swatch.label, color = tint) }
                     else OutlinedButton(
-                        shape = RectangleShape,
+                        shape = MaterialTheme.shapes.medium,
                         onClick = { viewModel.updateCorrectionHighlightColor(swatch.id) },
                         modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
                     ) { Text(swatch.label, color = tint) }
@@ -109,12 +112,12 @@ internal fun CaptionAppearance(ui: MainUiState, viewModel: MainViewModel) {
                         else -> "2초"
                     }
                     if (selected) FilledTonalButton(
-                        shape = RectangleShape,
+                        shape = MaterialTheme.shapes.medium,
                         onClick = { viewModel.updateCorrectionHighlightDuration(duration) },
                         modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
                     ) { Text(label) }
                     else OutlinedButton(
-                        shape = RectangleShape,
+                        shape = MaterialTheme.shapes.medium,
                         onClick = { viewModel.updateCorrectionHighlightDuration(duration) },
                         modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
                     ) { Text(label) }
@@ -133,18 +136,19 @@ internal fun CaptionAppearance(ui: MainUiState, viewModel: MainViewModel) {
             Text("화면 가장자리의 원형 버튼을 누르면 같은 설정을 영상 위에서도 변경할 수 있습니다.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            CaptionScene(CaptionPlacement.BUBBLE, ui.settings.previewText(CaptionPlacement.BUBBLE), 144.dp)
             Text("자막 유지 시간", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (duration in BubbleCaptionOptions.durationsMs) {
                     val selected = ui.settings.bubbleHoldMs == duration
                     if (selected) FilledTonalButton(
-                        shape = RectangleShape,
+                        shape = MaterialTheme.shapes.medium,
                         onClick = { viewModel.updateBubbleHoldMs(duration) },
                         modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
                     ) { Text((duration / 1000).toString() + "초") }
                     else OutlinedButton(
-                        shape = RectangleShape,
+                        shape = MaterialTheme.shapes.medium,
                         onClick = { viewModel.updateBubbleHoldMs(duration) },
                         modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
                     ) { Text((duration / 1000).toString() + "초") }
@@ -156,12 +160,12 @@ internal fun CaptionAppearance(ui: MainUiState, viewModel: MainViewModel) {
                 for (size in BubbleCaptionOptions.textSizesSp) {
                     val selected = ui.settings.bubbleTextSizeSp == size
                     if (selected) FilledTonalButton(
-                        shape = RectangleShape,
+                        shape = MaterialTheme.shapes.medium,
                         onClick = { viewModel.updateBubbleTextSizeSp(size) },
                         modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = true }
                     ) { Text(size.toInt().toString() + "sp") }
                     else OutlinedButton(
-                        shape = RectangleShape,
+                        shape = MaterialTheme.shapes.medium,
                         onClick = { viewModel.updateBubbleTextSizeSp(size) },
                         modifier = Modifier.heightIn(min = 48.dp).semantics { this.selected = false }
                     ) { Text(size.toInt().toString() + "sp") }
@@ -172,7 +176,7 @@ internal fun CaptionAppearance(ui: MainUiState, viewModel: MainViewModel) {
                     viewModel::updateBubbleShowOriginal)
             }
             OutlinedButton(
-                shape = RectangleShape,
+                shape = MaterialTheme.shapes.medium,
                 onClick = viewModel::resetBubblePosition,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) { Text("버블 위치 초기화") }
@@ -187,7 +191,7 @@ internal fun CaptionAppearance(ui: MainUiState, viewModel: MainViewModel) {
             Slider(value = ui.settings.overlayOpacity, onValueChange = viewModel::updateOpacity,
                 valueRange = 0.2f..1f)
             OutlinedButton(
-                shape = RectangleShape,
+                shape = MaterialTheme.shapes.medium,
                 onClick = viewModel::resetOverlayPosition,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) { Text("팝업 위치·크기 초기화") }

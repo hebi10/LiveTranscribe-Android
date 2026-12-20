@@ -6,6 +6,7 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.overlay.OverlayCaptionMessage
@@ -13,6 +14,8 @@ import com.charles.livecaptionn.service.CaptionCorrectionRange
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
 import com.charles.livecaptionn.ui.CaptionReadingState
 import com.charles.livecaptionn.ui.CaptionReadingView
+import com.charles.livecaptionn.ui.theme.CaptionFrameDarkColors
+import com.charles.livecaptionn.ui.theme.CaptionFrameLightColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -88,8 +91,8 @@ class CaptionCorrectionReadingViewTest {
         for (swatch in CorrectionHighlightPalette.SWATCHES) {
             val dark = CorrectionHighlightPalette.colorInt(swatch.id, lightBackground = false)
             val light = CorrectionHighlightPalette.colorInt(swatch.id, lightBackground = true)
-            assertTrue("dark theme contrast: ${swatch.id}", contrast(dark, Color.rgb(16, 16, 16)) >= 4.5)
-            assertTrue("light theme contrast: ${swatch.id}", contrast(light, Color.WHITE) >= 4.5)
+            assertTrue("dark theme contrast: ${swatch.id}", contrast(dark, CaptionFrameDarkColors.background.toArgb()) >= 4.5)
+            assertTrue("light theme contrast: ${swatch.id}", contrast(light, CaptionFrameLightColors.background.toArgb()) >= 4.5)
         }
     }
 

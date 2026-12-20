@@ -1,52 +1,21 @@
 package com.charles.livecaptionn.cloud
 
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.File
-import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
-import java.util.UUID
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-
-internal val OPENAI_KEY_FORMAT = Regex("sk-[A-Za-z0-9_-]{16,512}")
-internal val OPENAI_INSTALLATION_ID_FORMAT = Regex("[a-f0-9]{32}")
 
 /** The API credential record contains only authenticated ciphertext and its random IV. */
 internal class OpenAiApiKeyStore(noBackupDirectory: File) {
     private val credentialFile = AtomicFile(File(noBackupDirectory, "openai-caption-key.bin"))
-    private val installationFile = AtomicFile(File(noBackupDirectory, "openai-caption-installation-id"))
 
     fun hasStoredKey(): Boolean = storageOrNull {
         OpenAiKeyCipher.isRecord(credentialFile.readFully()) && androidKeyStore().containsAlias(KEY_ALIAS)
-    } == true
-
-    fun readKey(): String? = storageOrNull {
-        val record = credentialFile.readFully()
-        if (!OpenAiKeyCipher.isRecord(record)) return@storageOrNull null
-        val key = androidKeyStore().getKey(KEY_ALIAS, null) as? SecretKey ?: return@storageOrNull null
-        val bytes = OpenAiKeyCipher.open(key, record)
-        try {
-            bytes.decodeToString().takeIf(OPENAI_KEY_FORMAT::matches)
-        } finally {
-            bytes.fill(0)
-        }
-    }
-
-    fun storeKey(apiKey: String): Boolean = storageOrNull {
-        val bytes = apiKey.encodeToByteArray()
-        try {
-            val record = OpenAiKeyCipher.seal(createOrReadKey(), bytes)
-            credentialFile.writeAndVerify(record)
-        } finally {
-            bytes.fill(0)
-        }
     } == true
 
     fun removeKey(): Boolean = storageOrNull {
@@ -56,31 +25,7 @@ internal class OpenAiApiKeyStore(noBackupDirectory: File) {
         true
     } == true
 
-    fun installationId(): String? = storageOrNull {
-        val existing = try {
-            installationFile.readFully().decodeToString()
-        } catch (_: FileNotFoundException) {
-            ""
-        }
-        if (OPENAI_INSTALLATION_ID_FORMAT.matches(existing)) return@storageOrNull existing
-        val id = UUID.randomUUID().toString().replace("-", "")
-        id.takeIf { installationFile.writeAndVerify(it.encodeToByteArray()) }
-    }
-
     private fun androidKeyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-
-    private fun createOrReadKey(): SecretKey {
-        (androidKeyStore().getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        generator.init(KeyGenParameterSpec.Builder(
-            KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .setRandomizedEncryptionRequired(true)
-            .build())
-        return generator.generateKey()
-    }
 
     private fun AtomicFile.writeAndVerify(bytes: ByteArray): Boolean {
         val output = startWrite()

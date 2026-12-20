@@ -2,7 +2,6 @@ package com.charles.livecaptionn
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -12,14 +11,20 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
+import android.widget.ImageView
+import android.widget.ProgressBar
+import android.widget.TextView
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.data.SettingsRepository
+import com.charles.livecaptionn.overlay.OverlayCaptionMessage
 import com.charles.livecaptionn.overlay.OverlayController
 import com.charles.livecaptionn.overlay.OverlayUiState
 import com.charles.livecaptionn.service.CaptionPhase
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
+import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.ui.l10n.KoreanUiStrings
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +41,15 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+/** In-app still frame below the real WindowManager views. No capture permission or media playback. */
+internal fun MainActivity.showSampleFrame(): ImageView = ImageView(this).apply {
+    scaleType = ImageView.ScaleType.CENTER_CROP
+    setImageResource(R.drawable.alpine_railway)
+    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    addContentView(this, ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+}
+
 /** Inspect only this test app's own overlay windows. No access to the underlying player. */
 internal fun visibleOverlayAction(description: String): View? {
     fun find(view: View): View? {
@@ -51,7 +65,16 @@ internal fun visibleOverlayAction(description: String): View? {
         .firstNotNullOfOrNull(::find)
 }
 
-/** Real WindowManager overlay with no audio capture or fabricated translated text. */
+internal fun View.visibleOverlayChildren(): Sequence<View> = sequence {
+    if (isShown) {
+        yield(this@visibleOverlayChildren)
+        if (this@visibleOverlayChildren is ViewGroup) {
+            for (index in 0 until childCount) yieldAll(getChildAt(index).visibleOverlayChildren())
+        }
+    }
+}
+
+/** Real WindowManager overlays with synthetic captions. No microphone, projection or network. */
 @RunWith(AndroidJUnit4::class)
 class OverlayVisualCaptureTest {
     @get:Rule val activity = ActivityScenarioRule(MainActivity::class.java)
@@ -79,16 +102,23 @@ class OverlayVisualCaptureTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         var controller: OverlayController? = null
         var stopCount = 0
-        val idle = OverlayUiState(
-            phase = CaptionPhase.WAITING,
+        val active = OverlayUiState(
+            status = RecognitionStatus.LISTENING, phase = CaptionPhase.PROCESSING, translating = true,
+            messages = listOf(OverlayCaptionMessage(1L, "We're crossing the mountains.", "이제 산을 넘어갑니다.", true)),
             opacity = defaults.overlayOpacity,
-            showOriginal = defaults.showOriginal,
+            showOriginal = true,
             textSizeSp = defaults.textSizeSp,
             themeId = defaults.overlayThemeId,
             fontId = defaults.overlayFontId
         )
+        val paused = active.copy(status = RecognitionStatus.PAUSED, phase = CaptionPhase.PAUSED,
+            translating = false, controlsExpanded = true, showOriginal = false)
+        val statuses = File(context.getExternalFilesDir(null), "overlay-status-captures")
+        assertTrue(statuses.isDirectory || statuses.mkdirs())
         try {
+            lateinit var backdrop: ImageView
             activity.scenario.onActivity { screen ->
+                backdrop = screen.showSampleFrame()
                 controller = OverlayController(
                     context = screen.applicationContext, scope = scope, settingsRepository = settings,
                     onPauseResume = {}, onClose = { stopCount++ }, onToggleMinimize = {},
@@ -96,30 +126,91 @@ class OverlayVisualCaptureTest {
                     uiStrings = { KoreanUiStrings.values }
                 )
                 controller!!.show(24, 420, 340, 160)
-                controller!!.update(idle)
+                controller!!.update(active)
+            }
+            for (light in listOf("light", "dark")) {
+                for (percent in listOf(85, 92)) {
+                    activity.scenario.onActivity {
+                        backdrop.setColorFilter(if (light == "light") 0x22FFFFFF else 0x99000000.toInt())
+                        controller!!.update(active.copy(opacity = percent / 100f))
+                    }
+                    capture(statuses, "popup-$light-$percent.png")
+                }
+            }
+            activity.scenario.onActivity {
+                backdrop.clearColorFilter()
+                controller!!.update(active)
             }
             capture(output, "07-popup-compact.png")
             activity.scenario.onActivity {
                 val pause = requireNotNull(visibleOverlayAction("자막 일시정지"))
-                val header = pause.parent as View
-                val panel = header.parent as View
-                val chrome = header.background as ColorDrawable
+                val expand = requireNotNull(visibleOverlayAction("자막 조작 펼치기"))
+                val panel = pause.parent.parent as View
                 val surface = panel.background as GradientDrawable
+                val labels = panel.visibleOverlayChildren().filterIsInstance<TextView>().map { it.text.toString() }.toList()
+                assertEquals(listOf("번역 중", "이제 산을 넘어갑니다.", "We're crossing the mountains."), labels)
+                assertEquals(null, visibleOverlayAction("번역 종료"))
+                assertEquals(null, visibleOverlayAction("자막 접기"))
+                assertTrue(expand.createAccessibilityNodeInfo().actionList.any {
+                    it.label == "자막 창 크게"
+                })
                 for (opacity in listOf(0.85f, 0.92f)) {
-                    controller!!.update(idle.copy(opacity = opacity))
+                    controller!!.update(active.copy(opacity = opacity))
                     assertEquals((opacity * 255).roundToInt(), Color.alpha(requireNotNull(surface.color).defaultColor))
-                    assertEquals(255, Color.alpha(chrome.color))
                 }
-                controller!!.update(idle.copy(controlsExpanded = true))
+                assertTrue(expand.performClick())
+                assertTrue(prefs.value.overlayControlsExpanded)
+                controller!!.update(paused)
             }
             capture(output, "08-popup-expanded.png")
             activity.scenario.onActivity {
-                for (description in listOf("자막 접기", "번역 종료", "자막 목록으로 전환", "원문 표시", "시청 집중 모드 켜기")) {
-                    val action = requireNotNull(visibleOverlayAction(description)) { description }
-                    val minTarget = (action.resources.displayMetrics.density * 48).roundToInt()
-                    assertTrue(description, action.width >= minTarget && action.height >= minTarget)
+                val rows = listOf(listOf("자막 접기", "자막 다시 시작", "번역 종료"),
+                    listOf("원문 표시", "시청 집중 모드 켜기", "자막 목록으로 전환"))
+                val positions = rows.map { row ->
+                    row.map { description ->
+                        val action = requireNotNull(visibleOverlayAction(description)) { description }
+                        val minTarget = (action.resources.displayMetrics.density * 48).roundToInt()
+                        assertTrue(description, action.width >= minTarget && action.height >= minTarget)
+                        IntArray(2).also { action.getLocationOnScreen(it) }
+                    }
                 }
-                controller!!.update(idle.copy(controlsExpanded = true, minimized = true))
+                for (row in positions) {
+                    assertTrue(row.zipWithNext().all { (a, b) -> a[0] < b[0] && a[1] == b[1] })
+                }
+                assertTrue(positions.first().first()[1] < positions.last().first()[1])
+                requireNotNull(visibleOverlayAction("일시정지됨"))
+                assertTrue(requireNotNull(visibleOverlayAction("원문 표시")).performClick())
+                assertTrue(requireNotNull(visibleOverlayAction("원문 숨기기")).isSelected)
+                assertTrue(requireNotNull(visibleOverlayAction("시청 집중 모드 켜기")).performClick())
+                assertFalse(requireNotNull(visibleOverlayAction("집중 모드에서 원문 숨김")).isEnabled)
+                prefs.value = prefs.value.copy(processingEngine = CaptionProcessingEngine.OPENAI)
+                assertEquals(null, visibleOverlayAction("집중 모드에서 원문 숨김"))
+                prefs.value = prefs.value.copy(processingEngine = CaptionProcessingEngine.OFFLINE)
+                controller!!.update(active.copy(statusDetail = "연결 복구 중"))
+            }
+            capture(statuses, "10-popup-recovery.png")
+            activity.scenario.onActivity {
+                val badge = requireNotNull(visibleOverlayAction("다시 연결 중"))
+                assertTrue(badge.visibleOverlayChildren().any { it is ProgressBar && it.isIndeterminate })
+                assertTrue(badge.rootView.visibleOverlayChildren().filterIsInstance<TextView>().any {
+                    it.text.toString() == "이제 산을 넘어갑니다."
+                })
+                assertEquals(null, visibleOverlayAction("번역 중"))
+                controller!!.update(active.copy(statusDetail = "음성 인식이 되지 않습니다"))
+            }
+            capture(statuses, "11-popup-silence.png")
+            activity.scenario.onActivity {
+                val badge = requireNotNull(visibleOverlayAction("음성 인식이 되지 않습니다"))
+                assertFalse(badge.visibleOverlayChildren().any { it is ProgressBar })
+                val help = "음량과 입력을 확인하세요. 일부 앱은 소리 캡처를 허용하지 않습니다."
+                assertEquals(null, visibleOverlayAction(help))
+                assertTrue(requireNotNull(visibleOverlayAction("음성 인식 도움말")).performClick())
+                requireNotNull(visibleOverlayAction(help))
+                controller!!.update(active)
+                assertEquals(null, visibleOverlayAction(help))
+                assertEquals(null, visibleOverlayAction("음성 인식 도움말"))
+                assertEquals(null, visibleOverlayAction("음성 인식이 되지 않습니다"))
+                controller!!.update(active.copy(controlsExpanded = true, minimized = true))
             }
             capture(output, "09-popup-minimized.png")
             activity.scenario.onActivity {

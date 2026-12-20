@@ -24,6 +24,7 @@ import com.charles.livecaptionn.settings.BubbleSide
 import com.charles.livecaptionn.settings.BubbleCaptionOptions
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.cloud.OpenAiKeyResult
+import com.charles.livecaptionn.speech.RecognitionStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,9 +57,7 @@ class MainViewModel(
         }
         viewModelScope.launch {
             container.runtimeStore.state.collect { runtime ->
-                val statusChanged = mutable.value.runtime.status != runtime.status
                 mutable.value = mutable.value.copy(runtime = runtime)
-                if (statusChanged) refreshOpenAiKeyState()
             }
         }
         viewModelScope.launch {
@@ -80,7 +79,7 @@ class MainViewModel(
                 }
         }
         refreshPermissionState()
-        refreshOpenAiKeyState()
+        refreshCloudState()
     }
 
     fun refreshPermissionState() {
@@ -189,35 +188,33 @@ class MainViewModel(
         }
     }
 
-    fun refreshOpenAiKeyState() {
-        mutable.value = mutable.value.copy(hasOpenAiApiKey = container.cloudCaptionClient.hasApiKey)
+    fun dismissSessionError() {
+        val displayed = mutable.value.runtime
+        container.runtimeStore.update { runtime ->
+            if (runtime.running || runtime.stopping || runtime.sessionId != displayed.sessionId ||
+                runtime.lastError != displayed.lastError) runtime
+            else runtime.copy(lastError = null, status = RecognitionStatus.IDLE)
+        }
     }
 
-    fun saveOpenAiApiKey(key: String) {
-        val runtime = container.runtimeStore.state.value
-        if (runtime.running || runtime.stopping) return
-        updateOpenAiKey(removing = false) { container.cloudCaptionClient.saveApiKey(key) }
+    fun refreshCloudState() {
+        val cloud = container.cloudCaptionClient
+        mutable.value = mutable.value.copy(
+            cloudRelayAvailable = cloud.isAvailable,
+            hasOpenAiApiKey = cloud.hasApiKey
+        )
     }
 
     fun removeOpenAiApiKey() {
-        updateOpenAiKey(removing = true) { container.cloudCaptionClient.removeApiKey() }
-    }
-
-    private fun updateOpenAiKey(removing: Boolean, operation: suspend () -> OpenAiKeyResult) {
-        if (mutable.value.openAiKeyBusy) return
+        if (mutable.value.openAiKeyBusy || !mutable.value.hasOpenAiApiKey) return
         mutable.value = mutable.value.copy(openAiKeyBusy = true, openAiKeyError = null)
         viewModelScope.launch {
             try {
-                val error = when (operation()) {
-                    OpenAiKeyResult.SUCCESS -> null
-                    OpenAiKeyResult.INVALID_KEY -> "OpenAI API 키 형식을 확인한 뒤 다시 입력하세요."
-                    OpenAiKeyResult.STORAGE_FAILURE -> if (removing)
-                        "기기에서 API 키를 삭제하지 못했습니다. 다시 시도하세요."
-                    else "기기에 API 키를 저장하지 못했습니다. 다시 시도하세요."
-                }
+                val error = if (container.cloudCaptionClient.removeApiKey() == OpenAiKeyResult.SUCCESS) null
+                    else "기기에서 API 키를 삭제하지 못했습니다. 다시 시도하세요."
                 mutable.value = mutable.value.copy(openAiKeyError = error)
             } finally {
-                refreshOpenAiKeyState()
+                refreshCloudState()
                 mutable.value = mutable.value.copy(openAiKeyBusy = false)
             }
         }

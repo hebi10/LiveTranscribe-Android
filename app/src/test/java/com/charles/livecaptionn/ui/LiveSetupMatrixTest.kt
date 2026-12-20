@@ -23,12 +23,13 @@ class LiveSetupMatrixTest {
                         val missing = MainUiState(settings = CaptionSettings(
                             task = task, processingEngine = engine, audioSource = source,
                             captionPlacement = placement
-                        ))
+                        ), cloudRelayAvailable = true)
                         val first = missing.setupState()
                         assertEquals(if (split) 2 else 3, first.totalSteps)
-                        assertEquals(if (online) SetupStep.OPEN_AI_KEY else SetupStep.AUDIO_PERMISSION, first.nextStep)
+                        assertEquals(SetupStep.AUDIO_PERMISSION, first.nextStep)
+                        assertEquals(HomeActionKind.AUDIO_PERMISSION, missing.homeAction(false).kind)
                         assertEquals(!split, first.overlayPermissionRequired)
-                        val mic = missing.copy(hasOpenAiApiKey = online, micPermissionGranted = true)
+                        val mic = missing.copy(micPermissionGranted = true)
                         if (!split) assertEquals(SetupStep.OVERLAY_PERMISSION, mic.setupState().nextStep)
                         val ready = TranslationModelState("auto", ModelSetupStage.READY)
                         val permissions = mic.copy(overlayPermissionGranted = !split)
@@ -82,7 +83,9 @@ class LiveSetupMatrixTest {
         val settings = CaptionSettings(showOriginal = true, textSizeSp = 32f)
         val popup = settings.previewText(CaptionPlacement.POPUP)
         assertEquals(32f, popup.sizeSp)
-        assertTrue(popup.primary.contains("기기"))
+        assertEquals(0.92f, popup.opacity, 0f)
+        assertEquals(0.85f, settings.copy(overlayOpacity = 0.85f).previewText(CaptionPlacement.POPUP).opacity, 0f)
+        assertEquals("이제 산을 넘어갑니다.", popup.primary)
         assertNotNull(popup.original)
         val bubble = settings.previewText(CaptionPlacement.BUBBLE)
         assertEquals(settings.bubbleTextSizeSp, bubble.sizeSp)
@@ -92,7 +95,7 @@ class LiveSetupMatrixTest {
         assertNull(online.previewText(CaptionPlacement.SPLIT_SCREEN).original)
         val transcript = settings.copy(task = CaptionTask.TRANSCRIBE, sourceLanguageCode = "ja")
             .previewText(CaptionPlacement.SPLIT_SCREEN)
-        assertTrue(transcript.primary.contains("端末"))
+        assertEquals("もうすぐ山を越えます。", transcript.primary)
         assertNull(transcript.original)
     }
 }

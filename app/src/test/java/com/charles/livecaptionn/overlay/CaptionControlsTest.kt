@@ -45,6 +45,21 @@ class CaptionControlsTest {
         assertEquals(8420L, caption.expiresAtMs)
     }
 
+    @Test fun reconnectKeepsTheLastCommittedCaptionUntilRecoveryWithoutRevivingDismissedText() {
+        val active = state(5).copy(stableCaptions = false)
+        val recovering = active.copy(statusDetail = "연결 복구 중", messages = active.messages +
+            OverlayCaptionMessage(6, "draft", "번역 중인 문장", false))
+        assertEquals(listOf(5L), visibleOverlayMessages(recovering).map { it.id })
+        val presentation = BubbleCaptionPresentationState()
+        presentation.reduce(active, 3000, 0)
+        val preserved = presentation.reduce(recovering, 3000, 4500)
+        assertEquals(5L, preserved.message?.id)
+        assertNull(preserved.expiresAtMs)
+        presentation.dismiss(5)
+        assertFalse(presentation.reduce(recovering, 3000, 5000).visible)
+        assertEquals(6L, presentation.reduce(state(6), 3000, 5200).message?.id)
+    }
+
     @Test fun popupActionsWrapEvenlyAndKeepTheirTouchTargets() {
         assertEquals(5, overlayActionColumns(324, 5, 1f))
         assertEquals(3, overlayActionColumns(304, 5, 1f))

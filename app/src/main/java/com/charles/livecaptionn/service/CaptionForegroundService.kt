@@ -249,8 +249,8 @@ class CaptionForegroundService : Service() {
                 return@launch
             }
             val cloudClient = app.container.cloudCaptionClient
-            if (online && !cloudClient.hasApiKey) {
-                failAndStop("OpenAI API 키를 등록한 뒤 다시 시작해 주세요.")
+            if (online && !cloudClient.isAvailable) {
+                failAndStop("지금은 온라인 자막을 이용할 수 없습니다. 오프라인을 선택해 주세요.")
                 return@launch
             }
             // Placement is owned by this capture session, independent of later settings emissions.
@@ -394,6 +394,7 @@ class CaptionForegroundService : Service() {
 
             val cloud = if (!online) null else CloudSpeechPipeline(
                 createSession = cloudClient::createSession,
+                diagnostics = cloudClient.diagnostics,
                 task = if (task == CaptionTask.TRANSLATE) CloudCaptionTask.TRANSLATE else CloudCaptionTask.TRANSCRIBE,
                 language = if (task == CaptionTask.TRANSLATE) RecognitionLanguages.AUTO else sttLanguageCode,
                 nextId = lineIdCounter::incrementAndGet,
@@ -433,7 +434,7 @@ class CaptionForegroundService : Service() {
                 onResult = onSpeechResult,
                 onError = errorSink,
                 onHint = { hint -> app.container.runtimeStore.update {
-                    if (it.sessionId == captionSessionId) it.copy(captureHint = hint) else it
+                    if (it.sessionId == captionSessionId && !it.stopping && !it.paused) it.copy(captureHint = hint) else it
                 } },
                 onRecognitionProcessing = { busy ->
                     // A new first pass takes precedence over a speculative polish.

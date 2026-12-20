@@ -1,9 +1,13 @@
 package com.charles.livecaptionn.speech
 
+import com.charles.livecaptionn.cloud.CaptionConnectionDiagnostics
 import com.charles.livecaptionn.cloud.CloudCaptionEvent
 import com.charles.livecaptionn.cloud.CloudCaptionSession
 import com.charles.livecaptionn.cloud.CloudCaptionTask
+import com.charles.livecaptionn.cloud.RELAY_STARTUP_TIMEOUT_MS
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class CloudSpeechPipeline(
@@ -13,17 +17,28 @@ internal class CloudSpeechPipeline(
     private val nextId: () -> Long,
     private val publish: (Long, String, Boolean) -> Unit,
     private val discardDrafts: () -> Unit,
-    private val onFailure: (String) -> Unit
+    private val onFailure: (String) -> Unit,
+    val diagnostics: CaptionConnectionDiagnostics? = null,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
-    private class Connection(val buffer: CloudCaptionBuffer) {
+    private class Connection(val buffer: CloudCaptionBuffer, val captureAllowed: () -> Boolean) {
         val readiness = CompletableDeferred<Boolean>()
         lateinit var session: CloudCaptionSession
-        var ready = false
+        var readyAt: Long? = null
+        val ready get() = readyAt != null
         var closed = false
+    }
+
+    private class Recovery(val cause: String, val deadline: Long) {
+        val cancelled = CompletableDeferred<Unit>()
+        var attempts = 0
+        var nextAttemptAt = 0L
     }
 
     private val lock = Any()
     private var current: Connection? = null
+    private var recovery: Recovery? = null
+    private var pauseGeneration = 0L
     private var inputEnabled = true
     private var ended = false
     private var drainFailed = false
@@ -32,23 +47,80 @@ internal class CloudSpeechPipeline(
         inputEnabled && current?.ready == true
     }
 
-    suspend fun awaitReady(): Boolean {
-        val connection = synchronized(lock) {
-            if (!inputEnabled || ended) return false
-            current ?: startConnection()
-        }
-        val ready = withTimeoutOrNull(READY_TIMEOUT_MS) { connection.readiness.await() }
-        if (ready == null) fail(connection, "connection")
-        return ready == true && synchronized(lock) {
-            current === connection && inputEnabled
+    /** Switch promptly even when the old WebSocket still accepts writes to its OS buffer. */
+    fun networkChanged() = synchronized(lock) {
+        val connection = current ?: return@synchronized
+        if (inputEnabled && connection.ready) {
+            diagnostics?.fail("network_change")
+            fail(connection, "connection")
         }
     }
 
-    private fun startConnection(): Connection {
-        val connection = Connection(CloudCaptionBuffer(task, nextId, publish))
+    // The capture coroutine owns all connection attempts. While suspended here it
+    // cannot read or enqueue PCM. Pause and stop wake it without starting a new job.
+    suspend fun awaitReady(
+        networkAvailable: () -> Boolean = { true },
+        captureAllowed: () -> Boolean = { true },
+        onRecovering: (String) -> Unit = {}
+    ): Boolean {
+        val generation = synchronized(lock) {
+            if (!inputEnabled) return false
+            if (current == null && recovery == null && !networkAvailable()) {
+                recovery = Recovery("connection", nowMs() + RECOVERY_MS)
+            }
+            pauseGeneration
+        }
+        var notified = false
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val retry = synchronized(lock) {
+                if (!inputEnabled || generation != pauseGeneration) return false
+                if (current?.ready == true) return true
+                recovery
+            }
+            if (retry != null) {
+                if (!notified) {
+                    onRecovering("연결 복구 중")
+                    notified = true
+                }
+                val now = nowMs()
+                val wait = retry.nextAttemptAt - now
+                if (now < retry.deadline && captureAllowed() && (wait > 0 || !networkAvailable())) {
+                    val poll = if (wait > 0) wait else NETWORK_CHECK_MS
+                    val cancelled = withTimeoutOrNull(minOf(poll, retry.deadline - now)) {
+                        retry.cancelled.await()
+                    }
+                    if (cancelled != null) return false
+                    continue
+                }
+            }
+            val connection = synchronized(lock) {
+                if (!inputEnabled || generation != pauseGeneration || retry !== recovery) return false
+                if (!captureAllowed()) {
+                    stopFailed("permission")
+                    return false
+                }
+                if (retry != null && nowMs() >= retry.deadline) {
+                    stopFailed(retry.cause)
+                    return false
+                }
+                current ?: run {
+                    if (retry != null) retry.attempts++
+                    startConnection(captureAllowed)
+                }
+            }
+            val timeout = if (retry == null) READY_TIMEOUT_MS else retry.deadline - nowMs()
+            val ready = withTimeoutOrNull(timeout) { connection.readiness.await() }
+            if (ready == null) fail(connection, "connection")
+            if (ready == true) return synchronized(lock) { current === connection && inputEnabled }
+        }
+    }
+
+    private fun startConnection(captureAllowed: () -> Boolean): Connection {
+        val connection = Connection(CloudCaptionBuffer(task, nextId, publish), captureAllowed)
         connection.session = createSession(task, language) { event -> receive(connection, event) }
         current = connection
-        if (!connection.session.start()) fail(connection, "auth")
+        if (!connection.session.start()) fail(connection, "config")
         return connection
     }
 
@@ -62,6 +134,8 @@ internal class CloudSpeechPipeline(
 
     fun pause() = synchronized(lock) {
         inputEnabled = false
+        pauseGeneration++
+        cancelRecovery()
         detach()
         discardDrafts()
     }
@@ -73,6 +147,8 @@ internal class CloudSpeechPipeline(
     fun endInput() = synchronized(lock) {
         inputEnabled = false
         ended = true
+        cancelRecovery()
+        if (current?.ready == false) detach()
     }
 
     fun abort() = synchronized(lock) {
@@ -106,8 +182,18 @@ internal class CloudSpeechPipeline(
         if (current !== connection || connection.closed) return@synchronized
         when (event) {
             CloudCaptionEvent.Ready -> {
-                if (!inputEnabled) return@synchronized
-                connection.ready = true
+                if (!inputEnabled || connection.ready) return@synchronized
+                if (!connection.captureAllowed()) {
+                    stopFailed("permission")
+                    return@synchronized
+                }
+                val now = nowMs()
+                val retry = recovery
+                if (retry != null && now >= retry.deadline) {
+                    stopFailed(retry.cause)
+                    return@synchronized
+                }
+                connection.readyAt = now
                 connection.readiness.complete(true)
             }
             is CloudCaptionEvent.Delta -> if (connection.ready) connection.buffer.delta(event)
@@ -128,6 +214,31 @@ internal class CloudSpeechPipeline(
 
     private fun fail(connection: Connection, code: String) = synchronized(lock) {
         if (current !== connection) return@synchronized
+        val cause = connection.session.failureCode ?: code
+        if (!inputEnabled || cause !in RECOVERABLE) {
+            stopFailed(cause)
+            return@synchronized
+        }
+
+        // A Ready followed by a quick disconnect must not replenish the retry budget.
+        val now = nowMs()
+        if (connection.readyAt?.let { now - it >= STABLE_MS } == true) cancelRecovery()
+        val retry = recovery ?: Recovery(cause, now + RECOVERY_MS).also { recovery = it }
+        if (retry.attempts >= RETRY_DELAYS_MS.size || now >= retry.deadline) {
+            stopFailed(retry.cause)
+            return@synchronized
+        }
+        retry.nextAttemptAt = now + RETRY_DELAYS_MS[retry.attempts]
+        detach()
+        discardDrafts()
+    }
+
+    private fun cancelRecovery() {
+        recovery?.cancelled?.complete(Unit)
+        recovery = null
+    }
+
+    private fun stopFailed(code: String) {
         val report = inputEnabled
         // The transport can fail between closing input and awaiting the last caption.
         // Preserve that failure for finish() without issuing a second stop callback.
@@ -146,14 +257,22 @@ internal class CloudSpeechPipeline(
     }
 
     private companion object {
-        const val READY_TIMEOUT_MS = 12_000L
+        const val READY_TIMEOUT_MS = RELAY_STARTUP_TIMEOUT_MS + 1_000L
+        const val RECOVERY_MS = 10_000L
+        const val STABLE_MS = 10_000L
+        const val NETWORK_CHECK_MS = 250L
+        val RETRY_DELAYS_MS = longArrayOf(500L, 1_000L, 2_000L)
+        val RECOVERABLE = setOf("connection", "server", "backpressure", "renew")
     }
 }
 
 internal fun cloudErrorMessage(code: String): String = when (code) {
-    "auth" -> "설정에서 OpenAI API 키를 확인한 뒤 다시 시작해 주세요. (OA-01)"
-    "quota" -> "세션 시간 또는 API 한도에 도달했습니다. 사용량과 한도를 확인해 주세요. (OA-02)"
-    "config" -> "OpenAI 모델을 사용할 수 없습니다. API 프로젝트 설정을 확인해 주세요. (OA-03)"
-    "upstream" -> "OpenAI에서 음성을 처리하지 못했습니다. 잠시 뒤 다시 시작해 주세요. (OA-04)"
-    else -> "OpenAI 연결이 끊겼습니다. 네트워크를 확인하고 다시 시작해 주세요. (OA-05)"
+    "auth" -> "서비스 인증에 실패했습니다. 잠시 뒤 다시 시작해 주세요. (OA-01)"
+    "quota" -> "서비스 사용량 한도에 도달했습니다. 나중에 다시 시작해 주세요. (OA-02)"
+    "config" -> "서비스 설정을 확인할 수 없습니다. 나중에 다시 시작해 주세요. (OA-03)"
+    "upstream" -> "음성을 처리하지 못했습니다. 잠시 뒤 다시 시작해 주세요. (OA-04)"
+    "server" -> "서버에 연결하지 못했습니다. 잠시 뒤 다시 시작해 주세요. (OA-06)"
+    "backpressure" -> "음성 전송이 지연됩니다. 네트워크를 확인하고 다시 시작해 주세요. (OA-07)"
+    "permission" -> "녹음 권한을 허용한 뒤 다시 시작해 주세요."
+    else -> "연결이 끊겼습니다. 네트워크를 확인하고 다시 시작해 주세요. (OA-05)"
 }

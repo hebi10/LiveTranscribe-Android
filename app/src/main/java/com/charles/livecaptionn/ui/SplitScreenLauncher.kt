@@ -4,11 +4,11 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -22,7 +22,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -54,41 +53,44 @@ fun SplitAppPicker(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RectangleShape,
+        shape = MaterialTheme.shapes.extraLarge,
         title = { Text("함께 볼 앱 선택") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("영상 앱을 옆 창으로 엽니다. 앱과 기기에 따라 직접 화면을 나눠야 할 수 있습니다.",
-                    style = MaterialTheme.typography.bodySmall)
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                item {
+                    Text("영상 앱을 옆 창으로 엽니다. 화면이 나뉘지 않으면 최근 앱에서 ‘분할 화면’을 선택하세요.",
+                        modifier = Modifier.padding(bottom = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 when {
-                    loading -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.heightIn(max = 24.dp), strokeWidth = 2.dp)
-                        Text("앱 목록을 불러오는 중", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    error != null -> Text(error, color = MaterialTheme.colorScheme.error)
-                    apps.isEmpty() -> Text("실행할 앱이 없습니다. 최근 앱에서 분할 화면을 열어 주세요.")
-                    else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-                        items(apps, key = { it.packageName + "/" + it.activityName }) { app ->
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                                    .clickable(role = Role.Button) { onSelect(app) }
-                                    .padding(horizontal = 4.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(app.label, Modifier.weight(1f))
-                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null)
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    loading -> item {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                            Text("앱 목록을 불러오는 중", style = MaterialTheme.typography.bodyMedium)
                         }
+                    }
+                    error != null -> item { Text(error, color = MaterialTheme.colorScheme.error) }
+                    apps.isEmpty() -> item { Text("실행할 앱이 없습니다. 최근 앱에서 분할 화면을 열어 주세요.") }
+                    else -> items(apps, key = { it.packageName + "/" + it.activityName }) { app ->
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                                .clickable(role = Role.Button) { onSelect(app) }
+                                .padding(horizontal = 4.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(app.label, Modifier.weight(1f))
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null)
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } }
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("닫기") } }
     )
 }
 
@@ -96,20 +98,21 @@ fun SplitAppPicker(
 fun SplitScreenHelp(message: String?, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RectangleShape,
+        shape = MaterialTheme.shapes.extraLarge,
         title = { Text("분할 화면 안내") },
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 message?.let { item { Text(it) } }
                 item { Text("1. Android의 최근 앱 화면을 엽니다.") }
                 item { Text("2. 이 앱의 아이콘이나 메뉴에서 ‘분할 화면’을 선택합니다.") }
-                item { Text("3. 함께 볼 영상 앱을 선택하고, 가운데 구분선으로 공간을 조절합니다.") }
+                item { Text("3. 함께 볼 영상 앱을 선택합니다.") }
+                item { Text("두 화면의 경계선을 끌어 크기를 조절하세요.") }
                 item { Text("메뉴 이름과 배치는 기기마다 다릅니다. 앱이 분할 화면을 지원하지 않으면 팝업 방식을 선택해 주세요.",
                     style = MaterialTheme.typography.bodySmall) }
-                item { Text("번역은 음성 캡처를 허용하는 앱에서 동작합니다. 함께 볼 앱 선택은 음성 입력을 해당 앱으로 제한하는 기능은 아닙니다.",
+                item { Text("동영상 음성을 사용하려면 영상 앱이 소리 캡처를 허용해야 합니다. 다른 앱의 소리도 자막에 포함될 수 있습니다.",
                     style = MaterialTheme.typography.bodySmall) }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("확인") } }
+        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("확인") } }
     )
 }

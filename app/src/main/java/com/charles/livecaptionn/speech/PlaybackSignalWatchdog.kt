@@ -1,7 +1,7 @@
 package com.charles.livecaptionn.speech
 
 /** Reports the start and end of each sustained loss of playback signal. */
-internal class PlaybackSignalWatchdog(private val showNoSignal: (Boolean) -> Unit) {
+internal class PlaybackSignalWatchdog(private val onHint: (String?) -> Unit) {
     private var silentSinceMs: Long? = null
     private var showingHint = false
 
@@ -13,7 +13,7 @@ internal class PlaybackSignalWatchdog(private val showNoSignal: (Boolean) -> Uni
         val since = silentSinceMs ?: nowMs.also { silentSinceMs = it }
         if (!showingHint && nowMs - since >= 3_000L) {
             showingHint = true
-            showNoSignal(true)
+            onHint("음성 인식이 되지 않습니다")
         }
     }
 
@@ -21,7 +21,7 @@ internal class PlaybackSignalWatchdog(private val showNoSignal: (Boolean) -> Uni
         silentSinceMs = null
         if (showingHint) {
             showingHint = false
-            showNoSignal(false)
+            onHint(null)
         }
     }
 }

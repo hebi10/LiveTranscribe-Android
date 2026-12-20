@@ -9,6 +9,12 @@ manifest = (app / "src/main/AndroidManifest.xml").read_text(encoding="utf-8")
 build = (app / "build.gradle.kts").read_text(encoding="utf-8")
 caption_websocket_dependency = r'^\s*implementation\("com\.squareup\.okhttp3:okhttp:5\.4\.0"\)\s*$'
 build_without_caption_websocket = re.sub(caption_websocket_dependency, "", build, count=1, flags=re.MULTILINE)
+# Permit the three pinned, bundled comic OCR recognizers once each. Translation,
+# remote ML models, dynamic versions and all other ML Kit SDKs stay forbidden.
+for artifact in ("text-recognition", "text-recognition-japanese", "text-recognition-chinese"):
+    dependency = f'implementation("com.google.mlkit:{artifact}:16.0.1")'
+    build_without_caption_websocket = re.sub(r"(?m)^[ \t]*" + re.escape(dependency) + r"[ \t]*$", "",
+                                            build_without_caption_websocket, count=1)
 blocked_dependencies = (
     "firebase", "play-services-ads", "retrofit", "okhttp",
     "work-runtime", "google-services", "mlkit", "play-services"
@@ -67,10 +73,9 @@ bad_patterns = (
 )
 transport = app / "src/main/java/com/charles/livecaptionn/models/ModelDownloadTransport.kt"
 caption_transport = app / "src/main/java/com/charles/livecaptionn/cloud/OpenAiCaptionTransport.kt"
-caption_endpoints = {
-    "wss://api.openai.com/v1/realtime?intent=transcription",
-    "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate",
-}
+caption_endpoints = {'"$origin/v1/free/ticket"', '"$origin/v1/free/stream"', '"$origin/v1/free/comic"'}
+if "OPENAI_API_KEY" in build or "CAPTION_RELAY_ORIGIN" not in build:
+    raise SystemExit("Caption relay requires a public origin and no operator credential in the app build")
 monetization_root = app / "src/main/java/com/charles/livecaptionn/monetization"
 purchase_transport = monetization_root / "PurchaseVerifier.kt"
 if not all(value in build for value in (
@@ -85,13 +90,23 @@ if not all(value in build for value in (
 network_pattern = r'\b(?:java\.net\.(?:URL|HttpURLConnection|Socket)|javax\.net\.ssl\.HttpsURLConnection)\b'
 for path in (app / "src/main/java").rglob("*.kt"):
     text = path.read_text(encoding="utf-8")
+    if any(marker in text for marker in ("OPENAI_API_KEY", ".readKey(", ".storeKey(", ".saveApiKey(")):
+        raise SystemExit(f"Personal or operator credential access forbidden in app: {path.relative_to(root)}")
+    if "com.google.mlkit" in text and path != caption_transport.parent.parent / "comic/ComicOcr.kt":
+        raise SystemExit("Only the comic OCR component may import ML Kit")
     if path == caption_transport:
-        urls = set(re.findall(r'\b(?:https?|wss?)://[^\s"\']+', text))
-        if urls != caption_endpoints:
-            raise SystemExit("OpenAI caption transport must use only the two fixed WSS endpoints")
-        for policy in ("followRedirects(false)", "followSslRedirects(false)", "retryOnConnectionFailure(false)"):
+        urls = re.findall(r"\.url\s*\(([^)]*)\)", text)
+        if (set(urls) != caption_endpoints or len(urls) != 3
+                or re.search(r'\b(?:https?|wss?)://|api\.openai\.com', text, flags=re.IGNORECASE)):
+            raise SystemExit("Caption relay must use only the three pinned paths on the configured origin")
+        if (any(x in text for x in ("Bitmap", "ImageReader", "MediaProjection", "android.media.Image"))
+                or "proof(comicHash(body))" not in text or "comicRequest(source, texts, installation)" not in text):
+            raise SystemExit("Comic relay must carry only integrity-bound OCR text")
+        for policy in ("followRedirects(false)", "followSslRedirects(false)", "retryOnConnectionFailure(false)",
+                       "ConnectionSpec.MODERN_TLS", "require(isRelayOrigin(origin))",
+                       '"X-Play-Integrity"', '"X-Installation-Id"', '"Bearer $ticket"'):
             if policy not in text:
-                raise SystemExit(f"OpenAI transport must enforce {policy}")
+                raise SystemExit(f"Caption relay must enforce {policy}")
     else:
         if re.search(r'\bokhttp3\.', text):
             raise SystemExit(f"Forbidden behavior in {path.relative_to(root)}: OpenAI caption transport must stay isolated")
@@ -134,6 +149,6 @@ assert (root / "scripts/prepare_language_id.py").exists(), "Language ID model in
 assert (root / "app/src/main/java/com/charles/livecaptionn/speech/OfflineSpokenLanguageIdentifier.kt").exists()
 assert (root / "app/src/main/java/com/charles/livecaptionn/translation/TranslationModelSetup.kt").exists()
 assert (root / "app/src/main/java/com/charles/livecaptionn/speech/LanguageRecommendationTracker.kt").exists()
-print("OK: isolated model GET, billing and direct OpenAI caption network boundaries; backup exclusions checked")
+print("OK: isolated model GET, billing and consented ticket/stream relay network boundaries; backup exclusions checked")
 print("Static source audit only: SDK internals/telemetry, merged manifest and device traffic unverified")
 

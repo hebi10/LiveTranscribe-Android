@@ -34,7 +34,7 @@ data class OfflineModelFile(
     val requiredForSpeech: Boolean = true
 )
 
-enum class OfflineModelPack { SPEECH, FULL }
+enum class OfflineModelPack { SPEECH, FULL, COMIC }
 
 enum class OfflineModelStage { CHECKING, NOT_DOWNLOADED, DOWNLOADING, READY, ERROR }
 
@@ -68,6 +68,7 @@ class OfflineModelStore internal constructor(
     val totalBytes: Long = this.files.sumOf { it.sizeBytes }
     private val packFiles = mapOf(
         OfflineModelPack.SPEECH to this.files.filter { it.requiredForSpeech },
+        OfflineModelPack.COMIC to this.files.filter { it.id == "hymt_model" && !it.requiredForSpeech },
         OfflineModelPack.FULL to this.files
     )
     private val packBytes = packFiles.mapValues { (_, files) -> files.sumOf { it.sizeBytes } }
@@ -109,9 +110,9 @@ class OfflineModelStore internal constructor(
         }
     }
 
-    fun requireReadyFile(id: String): File {
-        check(isReady()) { "Offline models have not been verified" }
-        return path(files.firstOrNull { it.id == id } ?: error("Unknown model ID"))
+    fun requireReadyFile(id: String, pack: OfflineModelPack = OfflineModelPack.FULL): File {
+        check(isReady(pack)) { "Offline models have not been verified" }
+        return path(packFiles.getValue(pack).firstOrNull { it.id == id } ?: error("Unknown model ID"))
     }
 
     /** Rechecks installed hashes without starting, cancelling, or resetting an active download. */
@@ -306,8 +307,6 @@ class OfflineModelStore internal constructor(
     }
 
     private fun publish(pack: OfflineModelPack, stage: OfflineModelStage, currentFile: String? = null, message: String? = null) {
-        val full = pack == OfflineModelPack.FULL
-        val otherPack = if (full) OfflineModelPack.SPEECH else OfflineModelPack.FULL
         val completed = files.associate { spec ->
             spec.id to if (verified.containsKey(spec.id)) spec.sizeBytes
             else runCatching { partialLength(spec) }.getOrDefault(0L)
@@ -315,8 +314,9 @@ class OfflineModelStore internal constructor(
         fun progress(target: OfflineModelPack) = packFiles.getValue(target).sumOf { completed.getValue(it.id) }
         mutable.getValue(pack).value = OfflineModelState(stage, progress(pack), packBytes.getValue(pack), currentFile, message)
 
-        val other = mutable.getValue(otherPack)
-        if (currentFile == null || packFiles.getValue(otherPack).any { it.relativePath == currentFile }) {
+        for ((otherPack, other) in mutable) {
+            if (otherPack == pack) continue
+            if (currentFile != null && packFiles.getValue(otherPack).none { it.relativePath == currentFile }) continue
             val next = idleStage(otherPack)
             val otherStage = if (next != OfflineModelStage.READY && other.value.stage == OfflineModelStage.ERROR) {
                 OfflineModelStage.ERROR

@@ -41,6 +41,11 @@
             </intent-filter>
         </activity>
         <service
+            android:name=".comic.ComicService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="mediaProjection" />
+        <service
             android:name=".service.CaptionForegroundService"
             android:enabled="true"
             android:exported="false"

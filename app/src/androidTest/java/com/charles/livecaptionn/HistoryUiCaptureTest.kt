@@ -4,8 +4,13 @@ import android.content.ClipDescription
 import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -14,8 +19,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.data.TranscriptEntry
@@ -41,6 +49,30 @@ import org.junit.runner.RunWith
 class HistoryUiCaptureTest {
     @get:Rule val compose = createComposeRule()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test fun emptyHistoryShowsLocalPolicyAndOnlyTogglesFutureSaving() {
+        val file = File(instrumentation.targetContext.cacheDir, "history-empty-${System.nanoTime()}.json")
+        val store = TranscriptHistoryStore(file, forTesting = true)
+        val saving = MutableStateFlow(false)
+        compose.setContent {
+            UiStringsProvider {
+                CaptionFrameTheme(darkTheme = true) {
+                    HistoryScreen(store, saving, onHistorySavingChange = { saving.value = it }, onBack = {})
+                }
+            }
+        }
+        val toggle = compose.onNodeWithText("이 기기에만 저장")
+        toggle.assertIsEnabled().assertIsOff().assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithText("최대 500개, 꺼도 기존 기록 유지").performScrollTo().assertIsDisplayed()
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("저장된 기록이 없습니다"))
+        compose.onNodeWithText("저장된 기록이 없습니다").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        list.performScrollToNode(hasText("이 기기에만 저장"))
+        toggle.performClick().assertIsOn()
+        toggle.performClick().assertIsOff()
+        assertTrue(runBlocking { store.getAll().isEmpty() })
+    }
 
     @Test fun copyMenuDoesNotExportAnythingUntilAChoiceIsMade() {
         val entry = TranscriptEntry(
@@ -109,6 +141,7 @@ class HistoryUiCaptureTest {
         capture(output, "qa-10-history-list-light.png")
 
         compose.onNode(hasSetTextAction()).performTextInput("없는검색결과")
+        compose.onNode(hasSetTextAction()).performImeAction()
         compose.onNodeWithText("검색 결과 0개 / 전체 2개").assertIsDisplayed()
         compose.onNodeWithText("검색 결과가 없습니다.", substring = true).assertIsDisplayed()
         capture(output, "qa-11-history-no-results.png")
@@ -123,9 +156,9 @@ class HistoryUiCaptureTest {
         compose.waitForIdle()
         capture(output, "qa-13-history-list-dark.png")
 
-        compose.onNodeWithText("오프라인 번역 기록 저장").performScrollTo().performClick()
-        compose.onNodeWithText("꺼짐").assertIsDisplayed()
+        compose.onNodeWithText("이 기기에만 저장").performScrollTo().performClick().assertIsOff()
         compose.onNode(hasSetTextAction()).performTextInput("another")
+        compose.onNode(hasSetTextAction()).performImeAction()
         compose.onNodeWithText("검색 결과 1개 / 전체 2개").assertIsDisplayed()
         compose.onNode(hasText("전체 삭제") or hasContentDescription("전체 삭제")).performClick()
         compose.onNodeWithText("저장된 번역 기록 2개를 모두 삭제합니다.", substring = true).assertIsDisplayed()

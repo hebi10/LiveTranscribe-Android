@@ -1,84 +1,55 @@
 package com.charles.livecaptionn.cloud
 
 import android.content.Context
+import com.charles.livecaptionn.BuildConfig
+import com.charles.livecaptionn.monetization.BillingIntegrityProof
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-enum class OpenAiKeyResult {
-    SUCCESS,
-    INVALID_KEY,
-    STORAGE_FAILURE,
-}
+enum class OpenAiKeyResult { SUCCESS, STORAGE_FAILURE }
 
-/** App-wide direct OpenAI connection owner. A saved key never starts a connection on its own. */
+/** The optional legacy key can be removed, but is never decrypted or sent by this client. */
 class CloudCaptionClient(context: Context) {
-    private val store = OpenAiApiKeyStore(context.noBackupFilesDir)
-    private val transport = OpenAiCaptionTransport()
-    private val lock = Any()
+    private val legacyStore = OpenAiApiKeyStore(context.noBackupFilesDir)
     private val keyOperations = Mutex()
-    private val activeSessions = mutableSetOf<OpenAiCaptionSession>()
-    private var keyAvailable = store.hasStoredKey()
-    private var editingKey = false
-
-    val hasApiKey: Boolean get() = synchronized(lock) { keyAvailable && !editingKey }
-
-    suspend fun saveApiKey(key: String): OpenAiKeyResult {
-        val formatted = key.trim()
-        if (!OPENAI_KEY_FORMAT.matches(formatted)) return OpenAiKeyResult.INVALID_KEY
-        return editKey { store.storeKey(formatted) }
+    internal val diagnostics = if (BuildConfig.DEBUG) CaptionConnectionDiagnostics() else null
+    private val installation by lazy { UUID.randomUUID().toString() } // Rotates with the app process.
+    private val relayProof by lazy { BillingIntegrityProof(context.applicationContext) }
+    private val transport by lazy {
+        OpenAiCaptionTransport(BuildConfig.CAPTION_RELAY_ORIGIN) { hash -> relayProof.relayTokenFor(hash) }
     }
 
-    suspend fun removeApiKey(): OpenAiKeyResult = editKey(store::removeKey)
+    val isAvailable: Boolean = BuildConfig.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER > 0L &&
+        isRelayOrigin(BuildConfig.CAPTION_RELAY_ORIGIN)
 
-    /** The capture owner starts this only after the session's explicit audio-transfer consent. */
+    @Volatile
+    var hasApiKey: Boolean = legacyStore.hasStoredKey()
+        private set
+
+    suspend fun removeApiKey(): OpenAiKeyResult = withContext(Dispatchers.IO) {
+        keyOperations.withLock {
+            if (!legacyStore.removeKey()) return@withLock OpenAiKeyResult.STORAGE_FAILURE
+            hasApiKey = false
+            OpenAiKeyResult.SUCCESS
+        }
+    }
+
+    /** The comic service calls this only after separate screen and text-transfer consent. */
+    internal suspend fun translateComic(source: String, texts: List<String>): List<String> {
+        check(isAvailable)
+        return transport.translateComic(source, texts, installation)
+    }
+
+    /** Only the capture owner may start this after explicit audio-transfer consent. */
     fun createSession(
         task: CloudCaptionTask,
         language: String,
         onEvent: (CloudCaptionEvent) -> Unit,
-    ): CloudCaptionSession {
-        lateinit var session: OpenAiCaptionSession
-        session = OpenAiCaptionSession(task, language, connect = { listener ->
-            synchronized(lock) {
-                if (language !in SUPPORTED_LANGUAGES) return@synchronized OpenAiConnection.Rejected("config")
-                if (!keyAvailable || editingKey) return@synchronized OpenAiConnection.Rejected("auth")
-                val credential = store.readKey()
-                if (credential == null) {
-                    keyAvailable = false
-                    return@synchronized OpenAiConnection.Rejected("auth")
-                }
-                val safetyId = store.installationId() ?: return@synchronized OpenAiConnection.Rejected("config")
-                val socket = transport.connect(task, credential, safetyId, listener)
-                activeSessions += session
-                OpenAiConnection.Connected(socket)
-            }
-        }, onEvent = onEvent, onTerminated = {
-            synchronized(lock) { activeSessions.remove(session) }
-        })
-        return session
-    }
-
-    private suspend fun editKey(operation: () -> Boolean): OpenAiKeyResult = withContext(Dispatchers.IO) {
-        keyOperations.withLock {
-            val sessions = synchronized(lock) {
-                editingKey = true
-                activeSessions.toList()
-            }
-            try {
-                sessions.forEach { it.onDisconnected("auth") }
-                if (operation()) OpenAiKeyResult.SUCCESS else OpenAiKeyResult.STORAGE_FAILURE
-            } finally {
-                val available = store.hasStoredKey()
-                synchronized(lock) {
-                    keyAvailable = available
-                    editingKey = false
-                }
-            }
-        }
-    }
-
-    private companion object {
-        val SUPPORTED_LANGUAGES = setOf("auto", "en", "ja")
-    }
+    ): CloudCaptionSession = OpenAiCaptionSession(task, language, connect = { listener ->
+        if (!isAvailable || language !in RELAY_LANGUAGES) OpenAiConnection.Rejected("config")
+        else OpenAiConnection.Connected(transport.connect(task, language, installation, listener))
+    }, onEvent = onEvent, diagnostics = diagnostics)
 }

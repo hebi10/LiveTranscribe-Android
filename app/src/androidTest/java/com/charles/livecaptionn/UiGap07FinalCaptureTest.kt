@@ -8,12 +8,15 @@ import android.os.ParcelFileDescriptor
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -81,7 +84,7 @@ class UiGap07FinalCaptureTest {
         compose.waitUntil(timeoutMillis = 15_000) {
             runCatching { compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed() }.isSuccess
         }
-        compose.onNodeWithText("음성 캡처 권한 허용").assertIsDisplayed()
+        compose.onNodeWithText("자막 시작").assertIsDisplayed()
 
         // App theme defaults to DARK; toggling Android night mode alone is not a UI theme test.
         compose.onNodeWithContentDescription("설정").performClick()
@@ -102,6 +105,13 @@ class UiGap07FinalCaptureTest {
             titleLayouts.all { layout ->
                 !layout.hasVisualOverflow && (0 until layout.lineCount).none { layout.isLineEllipsized(it) }
             })
+        for (label in listOf("원문 자막", "한국어 번역", "동영상 음성", "마이크", "분할", "팝업", "버블")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertTrue("The home choice must fit on a single line in $name ($label)", layouts.isNotEmpty() &&
+                layouts.all { it.lineCount == 1 && !it.isLineEllipsized(0) })
+        }
         take("home")
 
         compose.onNodeWithContentDescription("설정").performClick()
@@ -114,7 +124,16 @@ class UiGap07FinalCaptureTest {
         compose.onNodeWithContentDescription("뒤로 가기").performClick()
 
         compose.onNodeWithContentDescription("번역 기록").performClick()
-        compose.onNodeWithText("아직 저장된 번역 기록이 없습니다.", substring = true).assertIsDisplayed()
+        // A compact viewport may compose the empty state only after scrolling the list.
+        // Wait for the async database read as well as the first layout.
+        val emptyHistory = "저장된 기록이 없습니다"
+        compose.waitUntil(timeoutMillis = 10_000) {
+            runCatching {
+                compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(emptyHistory))
+                compose.onNodeWithText(emptyHistory).assertIsDisplayed()
+            }.isSuccess
+        }
+        compose.onNodeWithText(emptyHistory).assertIsDisplayed()
         take("history")
 
         compose.activityRule.scenario.onActivity {
@@ -130,12 +149,17 @@ class UiGap07FinalCaptureTest {
             it.onBackPressedDispatcher.onBackPressed()
         }
         compose.onNodeWithContentDescription("뒤로 가기").performClick()
-        compose.onNodeWithText("분할 화면").performScrollTo().performClick()
+        compose.onNodeWithText("분할").performScrollTo().performClick()
+        compose.onNodeWithText("세부 설정").performScrollTo().performClick()
         compose.waitUntil(timeoutMillis = 15_000) {
             compose.onAllNodesWithText("분할 자막 화면 열기").fetchSemanticsNodes().isNotEmpty()
         }
+        // Opening details should reveal the first controls even when the panel exceeds the window.
+        compose.onNodeWithText("음성 처리").assertIsDisplayed()
+        compose.onNodeWithText("오프라인").assertIsDisplayed()
+        compose.onNodeWithText("온라인").assertIsDisplayed()
         compose.onNodeWithText("분할 자막 화면 열기").performScrollTo().performClick()
-        compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
+        compose.onNodeWithText("분할 자막").assertIsDisplayed()
         take("caption-preview")
 
         if (expected.fontScale > 1f) {
@@ -159,7 +183,7 @@ class UiGap07FinalCaptureTest {
                 compose.onNodeWithText("분할 화면 안내").assertIsDisplayed()
                 compose.onNodeWithText("확인").performClick()
             }
-            compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
+            compose.onNodeWithText("분할 자막").assertIsDisplayed()
         }
 
         if (name == "phone-dark") {
@@ -178,7 +202,7 @@ class UiGap07FinalCaptureTest {
             compose.waitUntil(timeoutMillis = 10_000) {
                 runCatching { compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed() }.isSuccess
             }
-            compose.onNodeWithText("음성 캡처 권한 허용").assertIsDisplayed()
+            compose.onNodeWithText("자막 시작").assertIsDisplayed()
         }
 
         val manifest = JSONObject().apply {

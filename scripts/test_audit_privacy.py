@@ -32,6 +32,18 @@ class PrivacyAuditTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(self.root / "scripts/audit_privacy.py")],
                               text=True, capture_output=True)
 
+    def test_bundled_comic_ocr_only(self):
+        path = self.root / "app/build.gradle.kts"
+        source = path.read_text()
+        self.assertEqual(0, self.audit().returncode)
+        for extra in ("text-recognition:16.0.1", "text-recognition:16.+", "face-detection:16.0.1"):
+            path.write_text(source + f'\nimplementation("com.google.mlkit:{extra}")\n')
+            self.assertNotEqual(0, self.audit().returncode)
+        path.write_text(source)
+        unexpected = self.root / "app/src/main/java/com/charles/livecaptionn/Other.kt"
+        unexpected.write_text("import com.google.mlkit.vision.text.TextRecognition")
+        self.assertNotEqual(0, self.audit().returncode)
+
     def test_mlkit_dependency_is_rejected(self):
         path = self.root / "app/build.gradle.kts"
         path.write_text(path.read_text() + '\nimplementation("com.google.mlkit:translate:17.0.3")\n')
@@ -148,23 +160,36 @@ class PrivacyAuditTest(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("OpenAI address", result.stderr)
 
-    def test_caption_transport_accepts_only_the_two_fixed_wss_addresses(self):
-        path = self.root / "app/src/main/java/com/charles/livecaptionn/cloud/OpenAiCaptionTransport.kt"
+    def test_caption_transport_allows_only_scoped_free_relay(self):
+        path = Path("app/src/main/java/com/charles/livecaptionn/cloud/OpenAiCaptionTransport.kt")
+        source = (Path(__file__).resolve().parents[1] / path).read_text(encoding="utf-8")
+        path = self.root / path
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = (
-            'import okhttp3.OkHttpClient\n'
-            'val asr = "wss://api.openai.com/v1/realtime?intent=transcription"\n'
-            'val translation = "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate"\n'
-            'val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)'
-            '.retryOnConnectionFailure(false).build()\n'
-        )
-        path.write_text(text, encoding="utf-8")
-        result = self.audit()
-        self.assertEqual(0, result.returncode, result.stderr)
-        path.write_text(text.replace("wss://api.openai.com", "https://example.test"), encoding="utf-8")
-        result = self.audit()
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("fixed WSS endpoints", result.stderr)
+        path.write_text(source, encoding="utf-8")
+        self.assertEqual(0, self.audit().returncode)
+        for modified in (
+            source.replace("/v1/free/stream", "/v1/other"),
+            source.replace("/v1/free/comic", "/v1/uploads"),
+            source + '\nimport android.graphics.Bitmap\n',
+            source + '\nval other = "wss://api.openai.com/v1/realtime"\n',
+            source + '\nval extra = Request.Builder().url(other)\n',
+            source.replace("followRedirects(false)", "followRedirects(true)"),
+            source.replace("X-Play-Integrity", "Unused"),
+        ):
+            path.write_text(modified, encoding="utf-8")
+            result = self.audit()
+            self.assertNotEqual(0, result.returncode, result.stderr)
+            self.assertIn("relay", result.stderr)
+
+    def test_operator_credentials_never_in_app_build_or_client(self):
+        path = self.root / "app/build.gradle.kts"
+        path.write_text(path.read_text(encoding="utf-8") + '\nval property = "OPENAI_API_KEY"\n', encoding="utf-8")
+        self.assertIn("operator credential", self.audit().stderr)
+        path.write_text(path.read_text(encoding="utf-8").replace("OPENAI_API_KEY", "test"), encoding="utf-8")
+        path = self.root / "app/src/main/java/com/charles/livecaptionn/cloud/CloudCaptionClient.kt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("val value = legacyStore.readKey()", encoding="utf-8")
+        self.assertIn("operator credential", self.audit().stderr)
 
     def write_browser_link(self, code):
         path = self.root / "app/src/main/java/com/charles/livecaptionn/ui/MainScreen.kt"

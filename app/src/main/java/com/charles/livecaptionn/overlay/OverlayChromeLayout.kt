@@ -18,7 +18,7 @@ internal fun overlayActionColumns(availableDp: Int, count: Int, fontScale: Float
     val labelWidth = (56f * fontScale).roundToInt()
     val cell = maxOf(OverlayChromeMetrics.LABELED_CONTROL_MIN_WIDTH_DP, labelWidth)
     val capacity = (availableDp / cell).coerceAtLeast(1)
-    return if (capacity >= count) count else minOf(capacity, (count + 1) / 2)
+    return if (capacity >= count && count < 6) count else minOf(capacity, (count + 1) / 2)
 }
 
 internal fun popupOpacity(requested: Float, focusCaption: Boolean): Float =

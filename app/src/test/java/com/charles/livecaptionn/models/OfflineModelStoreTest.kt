@@ -34,6 +34,20 @@ class OfflineModelStoreTest {
         assertEquals(0, transport.calls.get())
     }
 
+    @Test fun comicPackOnlyFetchesVerifiedTranslationAndCannotUnlockAudio() = runBlocking {
+        val second = model("translation/model.gguf", bytes).copy(id = "hymt_model", requiredForSpeech = false)
+        val transport = FixtureTransport { url, _ -> assertEquals(second.url, url); response(bytes) }
+        val store = store(transport, listOf(spec, second))
+        store.prepare(OfflineModelPack.COMIC)
+        assertEquals(1, transport.calls.get())
+        assertTrue(store.isReady(OfflineModelPack.COMIC))
+        assertFalse(store.isReady(OfflineModelPack.SPEECH))
+        assertFalse(store.isReady())
+        assertEquals(file(second.relativePath), store.requireReadyFile(second.id, OfflineModelPack.COMIC))
+        assertTrue(runCatching { store.requireReadyFile(spec.id, OfflineModelPack.COMIC) }.isFailure)
+        assertFalse(file(spec.relativePath).exists())
+    }
+
     @Test fun explicitPrepareVerifiesAndAtomicallyPromotesEveryRequiredFile() = runBlocking {
         val second = model("translation/model.gguf", "translation".toByteArray())
         val transport = FixtureTransport { url, _ -> response(if (url == spec.url) bytes else "translation".toByteArray()) }
