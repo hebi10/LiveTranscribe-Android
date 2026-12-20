@@ -1,11 +1,42 @@
 package com.charles.livecaptionn.overlay
 
+import com.charles.livecaptionn.service.CaptionPhase
+import com.charles.livecaptionn.speech.RecognitionStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayChromeLayoutTest {
+    @Test fun aCaptureHintReplacesThePhaseAndBacklogWithoutLosingTheLastCaption() {
+        val active = OverlayUiState(phase = CaptionPhase.PROCESSING, translating = true,
+            messages = listOf(OverlayCaptionMessage(4, "source", "마지막 문장", true)))
+        assertEquals("번역 중", overlayStatusLabel(active))
+        for ((hint, visible) in listOf("음성 인식이 되지 않습니다" to "음성 인식이 되지 않습니다",
+            "연결 복구 중" to "다시 연결 중", "다시 연결 중" to "다시 연결 중")) {
+            val ui = active.copy(statusDetail = hint, skippedSpeechSegments = 2)
+            assertEquals(visible, overlayStatusLabel(ui))
+            assertEquals(visible, bubbleStatusLabel(ui))
+            assertEquals("마지막 문장", visibleOverlayMessages(ui).single().translatedText)
+        }
+    }
+
+    @Test fun pauseAndStopTakePriorityOverStaleRecoveryAndSuggestions() {
+        val paused = OverlayUiState(phase = CaptionPhase.PAUSED, status = RecognitionStatus.PAUSED,
+            statusDetail = "연결 복구 중", suggestedLanguageCode = "en")
+        assertEquals("일시정지됨", overlayStatusLabel(paused))
+        assertEquals("일시정지됨", bubbleStatusLabel(paused))
+        assertEquals(CaptionPhase.STOPPING.label,
+            overlayStatusLabel(paused.copy(phase = CaptionPhase.STOPPING, stopping = true)))
+    }
+
+    @Test fun expandedControlsKeepTwoDistinctRowsAcrossNormalWidths() {
+        assertEquals(3, overlayActionColumns(324, 6, 1f))
+        assertEquals(3, overlayActionColumns(500, 6, 1f))
+        assertEquals(3, overlayActionColumns(324, 6, 1.6f))
+        assertEquals(3, overlayActionColumns(204, 6, 1f))
+    }
+
     @Test fun minimizedHeaderContainsAccessibleTouchTargets() {
         assertEquals(48, OverlayChromeMetrics.TOUCH_DP)
         assertTrue(OverlayChromeMetrics.MINIMIZED_HEIGHT_DP >=

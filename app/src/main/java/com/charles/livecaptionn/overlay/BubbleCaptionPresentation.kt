@@ -31,16 +31,19 @@ internal class BubbleCaptionPresentationState {
     }
 
     fun reduce(ui: OverlayUiState, durationMs: Int, nowMs: Long): BubbleCaptionPresentation {
-        val unavailable = ui.stopping || ui.status == RecognitionStatus.PAUSED ||
-            ui.status == RecognitionStatus.ERROR || ui.status == RecognitionStatus.IDLE
+        val recovering = overlayStatusLabel(ui) == RECOVERING_STATUS
+        val unavailable = ui.stopping || ui.isPaused ||
+            ui.status == RecognitionStatus.ERROR || (ui.status == RecognitionStatus.IDLE && !recovering)
         if (unavailable) {
             retained = null
             deadline = null
             return BubbleCaptionPresentation(false, null, null)
         }
 
-        val newest = ui.messages.lastOrNull {
-            it.translatedText.isNotBlank() && (!ui.stableCaptions || it.isFinal)
+        val newest = visibleOverlayMessages(ui).lastOrNull()
+        if (recovering && retained?.isFinal == false) {
+            retained = null
+            deadline = null
         }
         // Do not filter the hidden item out of the list and redisplay an older caption.
         if (newest != null && newest.id == dismissedId) {
@@ -57,7 +60,7 @@ internal class BubbleCaptionPresentationState {
             retained = newest
         }
 
-        val busy = ui.recognizing || ui.translating
+        val busy = ui.recognizing || ui.translating || recovering
         if (!busy && deadline != null && nowMs >= deadline!!) {
             retained = null
             deadline = null

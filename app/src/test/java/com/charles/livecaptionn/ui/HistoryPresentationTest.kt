@@ -33,6 +33,12 @@ class HistoryPresentationTest {
         assertEquals("검색 결과 0개 / 전체 2개", historyResultLabel(2, 0, "none"))
     }
 
+    @Test fun emptyHistoryTakesPrecedenceAfterDeletingTheLastMatch() {
+        assertEquals("저장된 기록이 없습니다", historyResultLabel(0, 0, ""))
+        assertEquals("저장된 기록이 없습니다", historyResultLabel(0, 0, "hi"))
+        assertEquals("검색 결과 0개 / 전체 2개", historyResultLabel(2, 0, "hi"))
+    }
+
     @Test fun copyIncludesOnlyTheSelectedFieldsInReadingOrderWithoutTruncating() {
         val text = "A long caption\n".repeat(30)
         val entry = first.copy(originalText = text)

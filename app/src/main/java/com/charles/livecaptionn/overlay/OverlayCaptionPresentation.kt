@@ -34,8 +34,9 @@ fun overlayCaptionMessages(
 
 /** Apply the same bounds and stability rule at the UI boundary as well. */
 fun visibleOverlayMessages(ui: OverlayUiState): List<OverlayCaptionMessage> {
+    val committedOnly = ui.stableCaptions || overlayStatusLabel(ui) == RECOVERING_STATUS
     val messages = ui.messages.filter {
-        it.translatedText.isNotBlank() && (!ui.stableCaptions || it.isFinal)
+        it.translatedText.isNotBlank() && (!committedOnly || it.isFinal)
     }
     val visible = messages.takeLast(when {
         ui.displayMode == CaptionDisplayMode.CHAT -> MAX_OVERLAY_MESSAGES

@@ -97,10 +97,12 @@ data class CaptionRuntimeState(
 
     val phaseLabel: String get() {
         val currentPhase = phase
-        if (running && processingEngine == CaptionProcessingEngine.OPENAI) {
-            if (currentPhase == CaptionPhase.PREPARING) return "OpenAI 연결 중"
-            if (currentPhase == CaptionPhase.WAITING) return if (captureHint.isNullOrBlank())
-                "OpenAI 음성 전송 중" else "OpenAI 연결 유지 · 재생 소리 없음"
+        if (running && currentPhase in setOf(CaptionPhase.PREPARING, CaptionPhase.WAITING, CaptionPhase.PROCESSING)) {
+            captureHint?.takeIf { it.isNotBlank() }?.let { return it }
+            if (processingEngine == CaptionProcessingEngine.OPENAI) {
+                if (currentPhase == CaptionPhase.PREPARING) return "OpenAI 연결 중"
+                if (currentPhase == CaptionPhase.WAITING) return "OpenAI 음성 전송 중"
+            }
         }
         return captionPhaseLabel(currentPhase, recognizing, translating)
     }
@@ -144,10 +146,10 @@ internal fun captionNotificationPresentation(runtime: CaptionRuntimeState): Capt
     }
     val task = if (runtime.captionTask == CaptionTask.TRANSCRIBE) "음성 인식" else "한국어 번역"
     val message = when {
-        online && !runtime.captureHint.isNullOrBlank() -> "OpenAI 연결 유지 · 재생 소리 없음"
+        !runtime.lastError.isNullOrBlank() -> runtime.lastError
+        !runtime.captureHint.isNullOrBlank() -> runtime.captureHint
         online && runtime.status == RecognitionStatus.LISTENING -> "OpenAI $task · 음성 전송 중"
         online -> "OpenAI 연결 중 · $task"
-        !runtime.captureHint.isNullOrBlank() -> "재생 소리 대기 중"
         runtime.status != RecognitionStatus.LISTENING -> "$task 준비 중"
         else -> "$task 중"
     }

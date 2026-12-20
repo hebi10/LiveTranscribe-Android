@@ -13,15 +13,18 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
@@ -62,12 +65,31 @@ class PlayStoreCaptureTest {
         assertTrue(directory.isDirectory || directory.mkdirs())
 
         compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed()
+        compose.onNodeWithText("한국어 번역").assertIsSelected()
+        compose.onNodeWithText("동영상 음성").assertIsSelected()
+        compose.onNodeWithText("팝업").assertIsSelected()
+        compose.onNodeWithText("예문 미리 보기").assertIsDisplayed()
+        compose.onNodeWithText("자막 시작").assertIsDisplayed()
+        compose.onNodeWithText("음성 캡처 권한 허용").assertDoesNotExist()
+        capture(directory, "01-home-preparation.png")
+        // DataStore commits selections asynchronously, independently of Compose idleness.
+        fun select(label: String) {
+            compose.onNodeWithText(label).performScrollTo().performClick()
+            compose.waitUntil(timeoutMillis = 10_000) {
+                runCatching { compose.onNodeWithText(label).assertIsSelected() }.isSuccess
+            }
+        }
+        select("원문 자막")
+        select("마이크")
+        compose.onNodeWithText("We're crossing the mountains.").assertIsDisplayed()
+        select("한국어 번역")
+        select("동영상 음성")
+        compose.onNodeWithText("자막 시작").performClick()
         compose.onNodeWithText("시작 준비").assertIsDisplayed()
         compose.onNodeWithText("음성 캡처 권한 허용").assertIsDisplayed()
         compose.onNodeWithText("동영상 음성·마이크 번역에는 Android 마이크 권한이 필요합니다.")
             .performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("2. 다른 앱 위에 자막 표시").assertDoesNotExist()
-        capture(directory, "01-home-preparation.png")
 
         compose.onNodeWithText("전체 준비 항목 보기").performScrollTo().performClick()
         compose.onNodeWithText("2. 다른 앱 위에 자막 표시").assertExists()
@@ -75,9 +97,11 @@ class PlayStoreCaptureTest {
         compose.onNodeWithText("전체 준비 항목 접기").performScrollTo().performClick()
         compose.onNodeWithText("2. 다른 앱 위에 자막 표시").assertDoesNotExist()
 
+        compose.onNodeWithContentDescription("닫기").performClick()
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
         compose.activityRule.scenario.recreate()
-        compose.onNodeWithText("분할 화면").performScrollTo().performClick()
+        select("분할")
+        compose.onNodeWithText("자막 시작").performClick()
         compose.waitUntil(timeoutMillis = 15_000) {
             compose.onAllNodesWithText("모델 다운로드 (약 2.1GB)")
                 .fetchSemanticsNodes().isNotEmpty()
@@ -87,6 +111,9 @@ class PlayStoreCaptureTest {
         compose.onNodeWithText("처음 사용할 때 약 2.1GB를 다운로드합니다. Wi-Fi와 충분한 저장 공간을 확인해 주세요. 모바일 데이터 사용 시 요금이 발생할 수 있습니다.")
             .assertExists()
         capture(directory, "02-model-preparation.png")
+        compose.onNodeWithContentDescription("닫기").performClick()
+        compose.onNodeWithText("분할").assertIsSelected()
+        compose.onNodeWithText("세부 설정").performScrollTo().performClick()
 
         compose.onNodeWithText("번역 결과: 한국어")
             .performScrollTo().assertIsDisplayed()
@@ -97,41 +124,54 @@ class PlayStoreCaptureTest {
 
         compose.onNodeWithContentDescription("설정").performClick()
         compose.onNodeWithText("개인정보처리방침 (외부 브라우저)").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("오프라인 번역 기록 저장").assertIsOff()
+        compose.onNodeWithText("이 기기에만 저장").assertIsOff()
         capture(directory, "04-privacy-settings.png")
 
         compose.onNodeWithContentDescription("뒤로 가기").performClick()
         compose.onNodeWithContentDescription("번역 기록").performClick()
         compose.waitUntil(timeoutMillis = 10_000) {
-            compose.onAllNodesWithText("아직 저장된 번역 기록이 없습니다.", substring = true)
+            compose.onAllNodesWithText("저장된 기록이 없습니다", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("아직 저장된 번역 기록이 없습니다.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("저장된 기록이 없습니다", substring = true).assertIsDisplayed()
         capture(directory, "05-history-empty.png")
 
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.onNodeWithText("자막 화면 미리 보기").performScrollTo().performClick()
-        compose.onNodeWithText("이 기기에서 자막을 읽고 있어요.").performScrollTo().assertIsDisplayed()
-        for (sample in listOf("팝업", "버블 자막", "분할 화면")) {
+        compose.onNodeWithText("예문 미리 보기").performScrollTo().performClick()
+        compose.onNodeWithText("이제 산을 넘어갑니다.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("녹음이나 설정 변경 없이 비교해 보세요.").performScrollTo().assertIsDisplayed()
+        for (sample in listOf("팝업", "버블", "분할")) {
             compose.onNodeWithText(sample).performScrollTo().performClick()
-            compose.onNodeWithText("이 기기에서 자막을 읽고 있어요.").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("이제 산을 넘어갑니다.").performScrollTo().assertIsDisplayed()
         }
         compose.onNodeWithText("미리 보기 닫기").performScrollTo().performClick()
+        compose.onNodeWithText("분할").assertIsSelected()
         compose.onNodeWithText("분할 자막 화면 열기").performScrollTo().performClick()
-        compose.onNodeWithText("영상 옆에, 자막만").assertIsDisplayed()
+        compose.onNodeWithText("분할 자막").assertIsDisplayed()
         capture(directory, "06-split-caption-preview.png")
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.onNodeWithText("OpenAI").performScrollTo().performClick()
-        compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodesWithText("API 키 등록").fetchSemanticsNodes().isNotEmpty()
+        select("온라인")
+        for (word in listOf("무료", "운영자", "API 비용", "중계 서버", "API 키 등록")) {
+            compose.onNodeWithText(word, substring = true).assertDoesNotExist()
         }
-        compose.onNodeWithText("API 키 등록").assertIsDisplayed().performClick()
-        compose.onNode(hasSetTextAction()).performTextInput("wrong-format")
-        compose.onNodeWithText("저장").performClick()
-        compose.onNodeWithText("OpenAI API 키 등록").assertIsDisplayed()
-        compose.onNodeWithText("OpenAI API 프로젝트에서 발급한 키 형식을 확인해 주세요.").assertIsDisplayed()
-        compose.onNodeWithText("취소").performClick()
-        compose.onNodeWithText("오프라인").performScrollTo().performClick()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        if ((context.applicationContext as LiveCaptionApp).container.cloudCaptionClient.isAvailable) {
+            repeat(2) {
+                compose.onNodeWithText("자막 시작").assertIsDisplayed().performClick()
+                compose.onNodeWithText("동의하고 시작").assertIsDisplayed()
+                compose.onNodeWithText("취소").performClick()
+            }
+        } else {
+            compose.onNodeWithText("자막 시작").assertIsDisplayed().performClick()
+            compose.onNodeWithText("온라인 자막 이용 불가").assertIsDisplayed()
+            compose.onNodeWithText("다시 시도").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("오프라인으로 전환").assertIsDisplayed()
+            compose.onNodeWithText("동의하고 시작").assertDoesNotExist()
+            compose.onNode(hasText("예문 미리 보기") and hasAnyAncestor(isDialog()))
+                .performScrollTo().performClick()
+            compose.onNodeWithText("미리 보기 닫기").performScrollTo().performClick()
+        }
+        select("오프라인")
         compose.activityRule.scenario.onActivity { activity ->
             val store = (activity.application as LiveCaptionApp).container.runtimeStore
             val cloud = CaptionRuntimeState(processingEngine = CaptionProcessingEngine.OPENAI)

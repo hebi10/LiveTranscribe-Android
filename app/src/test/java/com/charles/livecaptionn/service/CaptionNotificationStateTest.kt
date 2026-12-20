@@ -25,9 +25,18 @@ class CaptionNotificationStateTest {
     }
 
     @Test fun cloudNotificationShowsMissingPlaybackEvenWhenTheSessionKeepsStreaming() {
-        val silent = cloud.copy(status = RecognitionStatus.LISTENING, captureHint = "capturable audio needed")
-        assertEquals("OpenAI 연결 유지 · 재생 소리 없음", captionNotificationPresentation(silent).message)
-        assertEquals("OpenAI 연결 유지 · 재생 소리 없음", silent.phaseLabel)
+        for (hint in listOf("음성 인식이 되지 않습니다", "연결 복구 중")) {
+            for (state in listOf(cloud, cloud.copy(status = RecognitionStatus.LISTENING),
+                cloud.copy(processingEngine = CaptionProcessingEngine.OFFLINE))) {
+                val silent = state.copy(captureHint = hint)
+                assertEquals(hint, captionNotificationPresentation(silent).message)
+                assertEquals(hint, silent.phaseLabel)
+                assertEquals(hint, silent.actionableNotice)
+                assertEquals("종료 오류", captionNotificationPresentation(silent.copy(lastError = "종료 오류")).message)
+                assertEquals(CaptionNotificationPauseAction.RESUME,
+                    captionNotificationPresentation(silent.copy(paused = true)).pauseAction)
+            }
+        }
     }
 
     @Test fun pausedSessionOffersResumeAndReportsThatCloudAudioStopped() {

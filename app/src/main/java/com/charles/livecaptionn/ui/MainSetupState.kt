@@ -3,7 +3,7 @@ package com.charles.livecaptionn.ui
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.translation.ModelSetupStage
 
-internal enum class SetupStep { AUDIO_PERMISSION, OVERLAY_PERMISSION, MODELS, OPEN_AI_KEY }
+internal enum class SetupStep { AUDIO_PERMISSION, OVERLAY_PERMISSION, MODELS, CLOUD_RELAY }
 
 /** Completed requirements remain reviewable; permission actions never request a caption session. */
 internal data class MainSetupState(
@@ -16,22 +16,22 @@ internal data class MainSetupState(
     val audioPermissionAction: AudioPermissionAction = AudioPermissionAction.GRANTED,
     val overlayPermissionNeeded: Boolean = false,
     val overlayPermissionRequired: Boolean = true,
-    val openAiKeyRegistered: Boolean? = null,
+    val cloudRelayAvailable: Boolean? = null,
     val modelTask: CaptionTask = CaptionTask.TRANSLATE
 ) {
     val totalSteps: Int get() = if (overlayPermissionRequired) 3 else 2
     val completedSteps: Int get() =
         (if (audioPermissionAction == AudioPermissionAction.GRANTED) 1 else 0) +
         (if (overlayPermissionRequired && !overlayPermissionNeeded) 1 else 0) +
-        (if (openAiKeyRegistered == true || modelStage == ModelSetupStage.READY) 1 else 0)
+        (if (cloudRelayAvailable ?: (modelStage == ModelSetupStage.READY)) 1 else 0)
     val remainingSteps: Int get() = totalSteps - completedSteps
     val isComplete: Boolean get() = remainingSteps == 0
     val nextStep: SetupStep? get() = when {
         !isVisible -> null
-        openAiKeyRegistered == false -> SetupStep.OPEN_AI_KEY
+        cloudRelayAvailable == false -> SetupStep.CLOUD_RELAY
         audioPermissionAction != AudioPermissionAction.GRANTED -> SetupStep.AUDIO_PERMISSION
         overlayPermissionRequired && overlayPermissionNeeded -> SetupStep.OVERLAY_PERMISSION
-        openAiKeyRegistered == null && modelStage != ModelSetupStage.READY -> SetupStep.MODELS
+        cloudRelayAvailable == null && modelStage != ModelSetupStage.READY -> SetupStep.MODELS
         else -> null
     }
 
@@ -64,7 +64,7 @@ internal fun MainUiState.setupState(
         },
         overlayPermissionNeeded = overlayPermissionRequired && !overlayPermissionGranted,
         overlayPermissionRequired = overlayPermissionRequired,
-        openAiKeyRegistered = hasOpenAiApiKey.takeIf { usesOpenAi },
+        cloudRelayAvailable = cloudRelayAvailable.takeIf { usesOpenAi },
         modelTask = settings.task
     )
 }

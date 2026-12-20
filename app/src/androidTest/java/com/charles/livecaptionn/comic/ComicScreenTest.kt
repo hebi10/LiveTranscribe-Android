@@ -1,0 +1,41 @@
+package com.charles.livecaptionn.comic
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.charles.livecaptionn.MainActivity
+import org.junit.Assert.assertFalse
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class ComicScreenTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun previewAndLanguageChoicesDoNotStartCaptureOrAlterAudioMode() {
+        val entry = hasContentDescription("만화 번역") or hasText("만화 번역")
+        compose.waitUntil(timeoutMillis = 15000L) {
+            compose.onAllNodes(entry).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(entry).performClick()
+        compose.onNodeWithText("일본어").performScrollTo().assertIsSelected()
+        for ((label, sample) in listOf("영어" to "Almost there.", "중국어" to "快到了。")) {
+            compose.onNodeWithText(label).performScrollTo().performClick()
+            compose.onNodeWithText(sample).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithText("온라인 번역").performScrollTo().performClick()
+        compose.onNodeWithText("기기 내 번역").performScrollTo().performClick()
+        assertFalse(ComicSession.active)
+        compose.onNodeWithContentDescription("뒤로 가기").performClick()
+        compose.onNodeWithText("자막 시작").assertIsDisplayed()
+        assertFalse(ComicSession.active)
+    }
+}

@@ -30,7 +30,7 @@ class AppContainer(context: Context) {
     val runtimeStore = CaptionRuntimeStore()
     val offlineModels = OfflineModelStore(File(context.noBackupFilesDir, "ai-models"))
     val translationRepository: TranslationRepository = LocalTranslationRepository {
-        offlineModels.requireReadyFile("hymt_model")
+        offlineModels.requireReadyFile("hymt_model", com.charles.livecaptionn.models.OfflineModelPack.COMIC)
     }
     val translationModels = TranslationModelSetup(offlineModels)
     val languageIdentifier = OfflineSpokenLanguageIdentifier(context.applicationContext)

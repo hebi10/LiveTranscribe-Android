@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Typeface
 import com.charles.livecaptionn.overlay.correctionStyledCaption
 import android.graphics.text.LineBreaker
+import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -21,7 +22,7 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
 
     private val column = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(12), dp(16), dp(20))
+        setPadding(dp(16), dp(12), dp(16), dp(12))
     }
     private val rows = mutableListOf<Row>()
     private var content: Content? = null
@@ -38,7 +39,7 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
         clipToPadding = true
         isSaveEnabled = false // Compose saves the character anchor, not ScrollView's pixel offset.
         addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        contentDescription = "번역 자막. 스크롤하여 이전 자막 읽기"
+        contentDescription = "자막. 스크롤하여 이전 자막 읽기"
     }
 
     fun render(messages: List<OverlayCaptionMessage>, showOriginal: Boolean, sizeSp: Float, foreground: Int,
@@ -50,6 +51,10 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
         reader.contentChanged(content?.let { it.messages.lastOrNull() != messages.lastOrNull() }
             ?: (reader.position == null))
         content = next
+        // Fill only short recent captions. Long text keeps its natural height and scroll anchors.
+        isFillViewport = recent
+        column.gravity = if (recent) Gravity.CENTER_VERTICAL else Gravity.TOP
+        val alignment = if (recent) Gravity.CENTER_HORIZONTAL else Gravity.START
         val retained = rows.associateBy { it.id }
         column.removeAllViews()
         rows.clear()
@@ -57,6 +62,8 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
             val row = retained[message.id] ?: newRow(message.id)
             val current = recent && index == messages.lastIndex
             val previous = recent && !current
+            row.translation.gravity = alignment
+            row.source.gravity = alignment
             row.translation.text = correctionStyledCaption(message.translatedText,
                 message.correctionRanges, message.correctionHighlightUntilMs, correctionColor)
             row.translation.textSize = if (previous) (sizeSp * 0.85f).coerceAtLeast(14f) else sizeSp
@@ -115,7 +122,7 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
         if (nextInset != horizontalInset) {
             preserve()
             horizontalInset = nextInset
-            column.setPadding(horizontalInset, dp(12), horizontalInset, dp(20))
+            column.setPadding(horizontalInset, dp(12), horizontalInset, dp(12))
             pendingRestore = true
         }
         if (previousWidthSpec != widthMeasureSpec || previousHeightSpec != heightMeasureSpec) {

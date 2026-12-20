@@ -39,6 +39,14 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("workflow_dispatch:", workflow)
         self.assertNotIn("workflow_run:", workflow.split("permissions:", 1)[0])
 
+    def test_internal_build_receives_public_relay_config_only(self):
+        workflow = (ROOT / ".github/workflows/play-internal.yml").read_text()
+        step = workflow.split("- name: Build release AAB and APK with the existing release signer", 1)[1].split("- name:", 1)[0]
+        for key in ("CAPTION_RELAY_ORIGIN", "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER"):
+            self.assertIn(key + ": ${{ vars." + key + " }}", step)
+        self.assertNotIn("OPENAI_API_KEY", workflow)
+        self.assertIn("-PrequireCaptionRelay=true", step)
+
     def test_debug_package_is_separate_and_release_has_no_debug_signer_fallback(self):
         gradle = (ROOT / "app/build.gradle.kts").read_text()
         self.assertIn('applicationIdSuffix = ".debug"', gradle)

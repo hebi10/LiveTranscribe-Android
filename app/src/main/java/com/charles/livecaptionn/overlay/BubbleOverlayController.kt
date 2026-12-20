@@ -87,7 +87,7 @@ class BubbleOverlayController(
         setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE)
     }
     private val originalView = TextView(context).apply {
-        setTextColor(Color.LTGRAY)
+        setTextColor(OverlayColors.SUBTLE)
         textSize = 13f
         visibility = View.GONE
     }
@@ -142,14 +142,24 @@ class BubbleOverlayController(
         addView(captionScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         addView(dismissButton, LinearLayout.LayoutParams(dp(48), dp(48)))
     }
+    private val notice = OverlayStatusView(context).apply {
+        visibility = View.GONE
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        background = panelBackground()
+    }
+    private val floatingContent = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(notice)
+        addView(captionPanel)
+    }
     private val activityDot = GradientDrawable().apply { shape = GradientDrawable.OVAL }
     private val bubbleButton = ImageButton(context).apply {
         setImageResource(R.drawable.ic_overlay_captions)
         imageTintList = ColorStateList.valueOf(Color.WHITE)
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.rgb(35, 35, 35))
-            setStroke(dp(1), Color.GRAY)
+            setColor(OverlayColors.CARD)
+            setStroke(dp(1), OverlayColors.BORDER)
         }
         scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
         foreground = activityIndicator()
@@ -246,6 +256,9 @@ class BubbleOverlayController(
                 dismissButton.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
                 captionContent.setPadding(dp(12), dp(8), 0, dp(8))
                 captionPanel.background = panelBackground()
+                notice.background = panelBackground()
+                notice.setPadding(dp(12), dp(8), dp(12), dp(8))
+                notice.refreshDimensions()
                 menu.background = panelBackground()
                 translatedView.textSize = latestSettings.bubbleTextSizeSp
                 translatedView.setLineSpacing(dp(2).toFloat(), 1f)
@@ -339,14 +352,17 @@ class BubbleOverlayController(
         ) else ""
         originalView.text = last?.originalText.orEmpty()
         originalView.visibility = if (state.visible && settings.supportsPairedOriginal() && settings.bubbleShowOriginal &&
-            !ui.readingFocusMode && last != null && last.originalText.isNotBlank())
+            !ui.readingFocusMode && last != null && last.originalText.isNotBlank() &&
+            !last.originalText.trim().equals(last.translatedText.trim(), ignoreCase = true))
             View.VISIBLE else View.GONE
+        val label = overlayStatusLabel(ui)
+        notice.show(ui, label)
         statusText.text = bubbleStatusLabel(ui)
         activityDot.setColor(when {
-            ui.status == RecognitionStatus.ERROR -> Color.rgb(255, 141, 130)
-            ui.stopping || ui.status == RecognitionStatus.PAUSED ||
-                ui.status == RecognitionStatus.IDLE -> Color.LTGRAY
-            else -> Color.rgb(67, 202, 113)
+            ui.status == RecognitionStatus.ERROR -> OverlayColors.ERROR
+            ui.stopping || ui.isPaused || ui.status == RecognitionStatus.IDLE ||
+                label == NO_SPEECH_STATUS -> OverlayColors.SUBTLE
+            else -> OverlayColors.MINT
         })
         refreshView()
         val highlightExpiry = last?.correctionHighlightUntilMs?.takeIf {
@@ -384,10 +400,18 @@ class BubbleOverlayController(
         captionPanel.visibility = if (hasCaption) View.VISIBLE else View.GONE
         val insets = safeInsets()
         val width = bubbleCaptionWidth(displayWidth() - insets.left - insets.right, density)
-        captionPanel.layoutParams = LinearLayout.LayoutParams(
-            width,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(dp(4), 0, dp(4), 0) }
+        val state = latestUi?.let(::overlayStatusLabel)
+        val showNotice = !settingsOpen && !draggingBubble &&
+            (state == NO_SPEECH_STATUS || state == RECOVERING_STATUS)
+        notice.visibility = if (showNotice) View.VISIBLE else View.GONE
+        floatingContent.visibility = if (hasCaption || showNotice) View.VISIBLE else View.GONE
+        floatingContent.gravity = if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START
+        val floatingWidth = if (hasCaption) width else ViewGroup.LayoutParams.WRAP_CONTENT
+        floatingContent.layoutParams = LinearLayout.LayoutParams(floatingWidth, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(4), 0, dp(4), 0)
+        }
+        notice.layoutParams = LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = if (hasCaption) dp(4) else 0 }
+        captionPanel.layoutParams = LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
         menu.visibility = if (settingsOpen) View.VISIBLE else View.GONE
         durationAction.text = "자막 유지 " + (latestSettings.bubbleHoldMs / 1000) + "초"
         textSizeAction.text = "글자 크기 " + latestSettings.bubbleTextSizeSp.toInt()
@@ -396,7 +420,14 @@ class BubbleOverlayController(
             !latestSettings.readingFocusMode) View.VISIBLE else View.GONE
         focusAction.text = if (latestSettings.readingFocusMode) "시청 집중 켜짐" else "시청 집중 꺼짐"
         val action = if (latestSettings.task == CaptionTask.TRANSCRIBE) "자막" else "번역"
-        pauseAction.text = if (latestUi?.status == RecognitionStatus.PAUSED) "$action 재개" else "일시정지"
+        for ((toggle, selected) in listOf(originalAction to latestSettings.bubbleShowOriginal,
+            focusAction to latestSettings.readingFocusMode)) {
+            toggle.isSelected = selected
+            toggle.setTextColor(if (selected) OverlayColors.MINT else Color.WHITE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) toggle.stateDescription = if (selected) "켜짐" else "꺼짐"
+        }
+        pauseAction.text = if (latestUi?.isPaused == true) "$action 재개" else "일시정지"
+        pauseAction.setTextColor(OverlayColors.MINT)
         stopAction.text = "$action 종료"
         pauseAction.isEnabled = latestUi?.stopping != true
         stopAction.isEnabled = latestUi?.stopping != true
@@ -430,11 +461,11 @@ class BubbleOverlayController(
             (if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START)
         val buttonParams = LinearLayout.LayoutParams(dp(48), dp(48))
         if (side == BubbleSide.RIGHT) {
-            captionRow.addView(captionPanel)
+            captionRow.addView(floatingContent)
             captionRow.addView(bubbleButton, buttonParams)
         } else {
             captionRow.addView(bubbleButton, buttonParams)
-            captionRow.addView(captionPanel)
+            captionRow.addView(floatingContent)
         }
         root.gravity = if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START
     }
@@ -487,13 +518,13 @@ class BubbleOverlayController(
     }
 
     private fun panelBackground() = GradientDrawable().apply {
-        setColor(Color.argb(242, 28, 28, 28))
-        setStroke(dp(1), Color.rgb(112, 112, 112))
+        setColor(Color.argb(235, 18, 20, 25))
+        setStroke(dp(1), OverlayColors.BORDER)
         cornerRadius = dp(16).toFloat()
     }
 
     private fun activityIndicator() = LayerDrawable(arrayOf(activityDot)).apply {
-        activityDot.setStroke(dp(2), Color.rgb(35, 35, 35))
+        activityDot.setStroke(dp(2), OverlayColors.CARD)
         setLayerSize(0, dp(14), dp(14))
         setLayerGravity(0, Gravity.BOTTOM or Gravity.END)
     }

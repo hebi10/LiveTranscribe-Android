@@ -4,6 +4,7 @@ import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.service.CaptionPhase
 import com.charles.livecaptionn.service.captionPhaseLabel
 import com.charles.livecaptionn.settings.CaptionDisplayMode
+import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
 import com.charles.livecaptionn.service.CaptionCorrectionRange
 
@@ -37,7 +38,7 @@ data class OverlayUiState(
     val skippedTranslations: Int = 0,
     val skippedSpeechSegments: Int = 0,
     val textSizeSp: Float = 18f,
-    val opacity: Float = 0.65f,
+    val opacity: Float = CaptionSettings.DEFAULT_OVERLAY_OPACITY,
     val showOriginal: Boolean = true,
     val correctionColor: String = CorrectionHighlightPalette.DEFAULT_COLOR,
     val correctionHighlightEnabled: Boolean = true,
@@ -49,26 +50,46 @@ data class OverlayUiState(
 )
 
 
-/** A normal collapsed overlay keeps only its 44dp header; notices reserve space only while present. */
+/** Capture notices replace the normal status without replacing the caption. */
 internal fun showsOverlayNotice(ui: OverlayUiState): Boolean =
     !ui.minimized && !ui.statusDetail.isNullOrBlank()
 
+internal val OverlayUiState.isPaused: Boolean
+    get() = phase == CaptionPhase.PAUSED || status == RecognitionStatus.PAUSED
+
+internal const val RECOVERING_STATUS = "다시 연결 중"
+internal const val NO_SPEECH_STATUS = "음성 인식이 되지 않습니다"
+
 internal fun overlayStatusLabel(ui: OverlayUiState): String {
-    val suggestion = when (ui.suggestedLanguageCode) {
-        "en" -> "영어 전환 추천"
-        "ja" -> "일본어 전환 추천"
-        else -> null
+    val detail = ui.statusDetail?.trim().orEmpty()
+    return when {
+        ui.stopping || ui.phase == CaptionPhase.STOPPING -> CaptionPhase.STOPPING.label
+        ui.phase == CaptionPhase.ERROR -> CaptionPhase.ERROR.label
+        ui.isPaused -> "일시정지됨"
+        detail == "연결 복구 중" || detail == RECOVERING_STATUS -> RECOVERING_STATUS
+        detail == NO_SPEECH_STATUS -> NO_SPEECH_STATUS
+        ui.suggestedLanguageCode == "en" -> "영어 전환 추천"
+        ui.suggestedLanguageCode == "ja" -> "일본어 전환 추천"
+        ui.translating -> "번역 중"
+        ui.recognizing -> "음성 인식 중"
+        else -> ui.phase.label
     }
-    val phase = captionPhaseLabel(ui.phase, ui.recognizing, ui.translating)
-    if (ui.stopping) return phase
-    val skipped = ui.skippedTranslations > 0 || ui.skippedSpeechSegments > 0
-    return listOfNotNull(suggestion, phase, "일부 자막 생략".takeIf { skipped }).joinToString(" · ")
 }
 
-/** A bubble menu exposes actionable notices without changing the caption itself. */
-internal fun bubbleStatusLabel(ui: OverlayUiState): String =
-    listOfNotNull(overlayStatusLabel(ui), ui.statusDetail?.takeIf { it.isNotBlank() })
-        .joinToString("\n")
+internal fun overlayNoticeDetail(ui: OverlayUiState): String? =
+    ui.statusDetail?.trim()?.takeUnless {
+        it.isBlank() || it == NO_SPEECH_STATUS || it == RECOVERING_STATUS || it == "연결 복구 중"
+    }
+
+/** Extra diagnostics belong to the open settings menu, never the floating status. */
+internal fun bubbleStatusLabel(ui: OverlayUiState): String {
+    val status = overlayStatusLabel(ui)
+    if (ui.stopping || ui.isPaused || status == RECOVERING_STATUS || status == NO_SPEECH_STATUS) return status
+    val skipped = ui.skippedTranslations > 0 || ui.skippedSpeechSegments > 0
+    val phase = if (ui.phase == CaptionPhase.PROCESSING) captionPhaseLabel(ui.phase, ui.recognizing, ui.translating)
+        else status
+    return listOfNotNull(phase, "일부 자막 생략".takeIf { skipped }, overlayNoticeDetail(ui)).joinToString("\n")
+}
 
 /** Expansion is presentation-only; never save it as the user's preferred popup height. */
 internal fun overlayExpandedMinHeightDp(ui: OverlayUiState?): Int? = when {

@@ -8,7 +8,7 @@ data class CaptionSettings(
     val sourceLanguageCode: String = RecognitionLanguages.AUTO,
     val targetLanguageCode: String = "ko",
     val textSizeSp: Float = 18f,
-    val overlayOpacity: Float = 0.85f,
+    val overlayOpacity: Float = DEFAULT_OVERLAY_OPACITY,
     val showOriginal: Boolean = false,
     val captionDisplayMode: CaptionDisplayMode = CaptionDisplayMode.CAPTIONS,
     val readingFocusMode: Boolean = false,
@@ -38,6 +38,7 @@ data class CaptionSettings(
     val task: CaptionTask = CaptionTask.TRANSLATE
 ) {
     companion object {
+        const val DEFAULT_OVERLAY_OPACITY = 0.92f
         const val DEFAULT_OVERLAY_WIDTH_DP = 340
         const val DEFAULT_OVERLAY_HEIGHT_DP = 160
         const val MIN_OVERLAY_WIDTH_DP = 180

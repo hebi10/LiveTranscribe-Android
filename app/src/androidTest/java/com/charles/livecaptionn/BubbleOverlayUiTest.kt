@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
+import android.widget.ProgressBar
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -14,6 +15,7 @@ import com.charles.livecaptionn.overlay.OverlayUiState
 import com.charles.livecaptionn.settings.BubbleSide
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionSettings
+import com.charles.livecaptionn.service.CaptionPhase
 import com.charles.livecaptionn.speech.RecognitionStatus
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -56,14 +58,15 @@ class BubbleOverlayUiTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         var controller: BubbleOverlayController? = null
         var stopCount = 0
-        val idle = OverlayUiState(status = RecognitionStatus.LISTENING)
-        val active = idle.copy(translating = true, messages = listOf(OverlayCaptionMessage(
-            100L, "synthetic English example", "테스트 전용 합성 한국어 번역", true
+        val idle = OverlayUiState(status = RecognitionStatus.LISTENING, phase = CaptionPhase.WAITING)
+        val active = idle.copy(phase = CaptionPhase.PROCESSING, translating = true, messages = listOf(OverlayCaptionMessage(
+            100L, "We're crossing the mountains.", "이제 산을 넘어갑니다.", true
         )))
         val output = File(context.getExternalFilesDir(null), "bubble-captures")
         assertTrue(output.isDirectory || output.mkdirs())
         try {
             activity.scenario.onActivity { screen ->
+                screen.showSampleFrame()
                 controller = BubbleOverlayController(
                     screen.applicationContext, scope, preferences, {}, { stopCount++ }
                 )
@@ -79,6 +82,8 @@ class BubbleOverlayUiTest {
             activity.scenario.onActivity {
                 val close = "이 자막 숨기기"
                 val action = requireNotNull(visibleOverlayAction(close))
+                val minTarget = 48 * action.resources.displayMetrics.density
+                assertTrue(action.width >= minTarget && action.height >= minTarget)
                 assertTrue(action.performClick())
                 assertEquals(null, visibleOverlayAction(close))
                 val corrected = active.messages.single().copy(translatedText = "같은 구간의 교정 자막")
@@ -87,6 +92,18 @@ class BubbleOverlayUiTest {
                 requireNotNull(visibleOverlayAction("번역 버블 설정 열기"))
                 controller!!.update(active.copy(messages = listOf(corrected.copy(id = 101L))), initial)
                 requireNotNull(visibleOverlayAction(close))
+                assertEquals(0, stopCount)
+                controller!!.update(active.copy(statusDetail = "연결 복구 중"), initial)
+            }
+            capture(output, "bubble-03-recovery.png").recycle()
+            activity.scenario.onActivity {
+                val notice = requireNotNull(visibleOverlayAction("다시 연결 중"))
+                assertTrue(notice.visibleOverlayChildren().any { it is ProgressBar && it.isIndeterminate })
+                controller!!.update(idle.copy(statusDetail = "음성 인식이 되지 않습니다"), initial)
+                requireNotNull(visibleOverlayAction("음성 인식이 되지 않습니다"))
+                assertEquals(null, visibleOverlayAction("다시 연결 중"))
+                controller!!.update(active, initial)
+                assertEquals(null, visibleOverlayAction("음성 인식이 되지 않습니다"))
                 assertEquals(0, stopCount)
             }
             assertTrue(File(output, "bubble-01-idle.png").length() > 0)

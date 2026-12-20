@@ -225,7 +225,7 @@ class MainSetupStateTest {
         assertEquals(AudioPermissionAction.REQUEST, setup.audioPermissionAction)
     }
 
-    @Test fun bothOpenAiTasksSkipOfflineModelsWhenAnApiKeyIsRegistered() {
+    @Test fun bothCloudTasksNeedTheRelayAndCapturePermissionsButNoUserKeyOrOfflineModel() {
         for (task in CaptionTask.entries) {
             val online = MainUiState(
                 settings = ready.settings.copy(processingEngine = CaptionProcessingEngine.OPENAI, task = task),
@@ -233,17 +233,17 @@ class MainSetupStateTest {
                 overlayPermissionGranted = true
             )
             assertFalse(online.canStart)
-            assertEquals(SetupStep.OPEN_AI_KEY, online.setupState().nextStep)
+            assertEquals(SetupStep.CLOUD_RELAY, online.setupState().nextStep)
             assertFalse(online.setupState().canPrepareModels)
-            val withKey = online.copy(hasOpenAiApiKey = true)
-            assertTrue(withKey.canStart)
-            assertTrue(withKey.setupState().isComplete)
-            assertFalse(SetupStep.MODELS in withKey.setupState().visibleChecklistSteps(showAll = true))
-            assertFalse(withKey.copy(openAiKeyBusy = true).canStart)
-            assertFalse(withKey.copy(micPermissionGranted = false).canStart)
-            assertFalse(withKey.copy(overlayPermissionGranted = false).canStart)
-            assertTrue(withKey.copy(overlayPermissionGranted = false,
-                settings = withKey.settings.copy(captionPlacement = CaptionPlacement.SPLIT_SCREEN)).canStart)
+            val configured = online.copy(cloudRelayAvailable = true)
+            assertTrue(configured.canStart)
+            assertTrue(configured.setupState().isComplete)
+            assertFalse(SetupStep.MODELS in configured.setupState().visibleChecklistSteps(showAll = true))
+            assertTrue(configured.copy(hasOpenAiApiKey = true, openAiKeyBusy = true).canStart)
+            assertFalse(configured.copy(micPermissionGranted = false).canStart)
+            assertFalse(configured.copy(overlayPermissionGranted = false).canStart)
+            assertTrue(configured.copy(overlayPermissionGranted = false,
+                settings = configured.settings.copy(captionPlacement = CaptionPlacement.SPLIT_SCREEN)).canStart)
         }
     }
 
@@ -263,7 +263,7 @@ class MainSetupStateTest {
 
         val online = translate.copy(
             settings = translate.settings.copy(processingEngine = CaptionProcessingEngine.OPENAI),
-            hasOpenAiApiKey = true
+            cloudRelayAvailable = true
         )
         assertTrue(online.canStart)
         assertEquals(CaptionTask.TRANSLATE, online.activeModelDownload?.first)

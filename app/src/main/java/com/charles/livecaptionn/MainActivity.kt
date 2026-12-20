@@ -37,6 +37,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.ViewModelProvider
+import com.charles.livecaptionn.comic.ComicSession
 import com.charles.livecaptionn.service.CaptionForegroundService
 import com.charles.livecaptionn.service.MediaProjectionHolder
 import com.charles.livecaptionn.service.preparedCaptionStart
@@ -48,6 +49,7 @@ import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.ui.AudioPermissionAction
 import com.charles.livecaptionn.ui.audioPermissionAction
 import com.charles.livecaptionn.ui.CaptionStartGate
+import com.charles.livecaptionn.ui.CLOUD_RELAY_UNAVAILABLE
 import com.charles.livecaptionn.ui.OpenAiStartConsent
 import com.charles.livecaptionn.ui.HistoryScreen
 import com.charles.livecaptionn.ui.CaptionScreen
@@ -182,8 +184,8 @@ class MainActivity : ComponentActivity() {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !useDarkTheme
                 controller.isAppearanceLightNavigationBars = !useDarkTheme
-                val barColor = if (useDarkTheme) android.graphics.Color.rgb(16, 16, 16)
-                    else android.graphics.Color.WHITE
+                val barColor = if (useDarkTheme) android.graphics.Color.rgb(18, 20, 25)
+                    else android.graphics.Color.rgb(245, 248, 248)
                 window.statusBarColor = barColor
                 window.navigationBarColor = barColor
             }
@@ -230,6 +232,10 @@ class MainActivity : ComponentActivity() {
                                     onDismissLanguage = { sendCaptionAction(CaptionForegroundService.ACTION_DISMISS_LANGUAGE) },
                                     startPending = startPending,
                                     reviewOnly = reviewLastCaptions,
+                                    onDismissError = {
+                                        vm.dismissSessionError()
+                                        closeCaptions()
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
                                 }
@@ -264,8 +270,7 @@ class MainActivity : ComponentActivity() {
                                         showCaptions = false
                                         showCaptionTools = true
                                     },
-                                    onSaveOpenAiApiKey = ::saveOpenAiApiKey,
-                                    onRemoveOpenAiApiKey = ::removeOpenAiApiKey,
+                                    onRemoveOpenAiApiKey = vm::removeOpenAiApiKey,
                                     onCancelModelPreparation = vm::cancelModelPreparation,
                                     startPending = startPending,
                                     audioPermissionSettingsRequired = audioPermissionSettingsRequired,
@@ -364,10 +369,20 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
 
+    override fun onStart() {
+        super.onStart()
+        ComicSession.appVisible.value = true
+    }
+
+    override fun onStop() {
+        ComicSession.appVisible.value = false
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         if (::subscriptionController.isInitialized) subscriptionController.refresh()
-        if (::mainViewModel.isInitialized) mainViewModel.refreshOpenAiKeyState()
+        if (::mainViewModel.isInitialized) mainViewModel.refreshCloudState()
         refreshAudioPermissionAction()
         refreshCaptionNotifications()
         if (companionLaunchPending) {
@@ -468,7 +483,7 @@ class MainActivity : ComponentActivity() {
     private fun startCaptioning() {
         val container = (application as LiveCaptionApp).container
         val runtime = container.runtimeStore.state.value
-        if (runtime.running || runtime.stopping || mainViewModel.state.value.openAiKeyBusy || !startGate.begin()) return
+        if (ComicSession.active || runtime.running || runtime.stopping || !startGate.begin()) return
         container.runtimeStore.update(::preparedCaptionStart)
         syncStartPending()
         continueStartCaptioning()
@@ -481,8 +496,8 @@ class MainActivity : ComponentActivity() {
             val settings = pendingCaptionSettings ?: app.container.settingsRepository.settingsFlow.first()
             if (!startGate.checking) return@launch
             if (settings.processingEngine == CaptionProcessingEngine.OPENAI) {
-                if (!hasOpenAiApiKey()) {
-                    setError("OpenAI 엔진을 시작하려면 개인 API 키를 등록하세요.")
+                if (!app.container.cloudCaptionClient.isAvailable) {
+                    setError(CLOUD_RELAY_UNAVAILABLE)
                     return@launch
                 }
                 if (startGate.awaitCloudConsent()) {
@@ -541,16 +556,14 @@ class MainActivity : ComponentActivity() {
         return container.translationModels.isReady(settings.sourceLanguageCode, settings.task)
     }
 
-    private fun hasOpenAiApiKey(): Boolean = (application as LiveCaptionApp).container.cloudCaptionClient.hasApiKey
-
     private fun startCaptionService(settings: CaptionSettings) {
         val usesOpenAi = settings.processingEngine == CaptionProcessingEngine.OPENAI
         if (usesOpenAi) {
-            val hasKey = hasOpenAiApiKey()
-            if (!hasKey || !startGate.takeCloudConsent()) {
+            val relayAvailable = (application as LiveCaptionApp).container.cloudCaptionClient.isAvailable
+            if (!relayAvailable || !startGate.takeCloudConsent()) {
                 MediaProjectionHolder.clear()
-                setError(if (!hasKey) "OpenAI 엔진을 시작하려면 개인 API 키를 등록하세요."
-                    else "OpenAI로 음성을 보내려면 새로운 자막 시작 요청에서 동의해 주세요.")
+                setError(if (!relayAvailable) CLOUD_RELAY_UNAVAILABLE
+                    else "자막을 다시 시작하고 음성 전송에 동의해 주세요.")
                 return
             }
         }
@@ -596,28 +609,16 @@ class MainActivity : ComponentActivity() {
         syncStartPending()
     }
 
-    private fun stopCaptionService(stopAction: String = CaptionForegroundService.ACTION_STOP) {
+    private fun stopCaptionService() {
         val servicePending = startGate.servicePending
         cancelCaptionStart()
         val runtime = (application as LiveCaptionApp).container.runtimeStore.state.value
         if (!servicePending && !runtime.running && !runtime.stopping) return
         startService(Intent(this, CaptionForegroundService::class.java).apply {
-            action = stopAction
+            action = CaptionForegroundService.ACTION_STOP
         })
     }
 
-    private fun saveOpenAiApiKey(key: String) {
-        if (!startGate.busy) mainViewModel.saveOpenAiApiKey(key)
-    }
-
-    private fun removeOpenAiApiKey() {
-        val runtime = (application as LiveCaptionApp).container.runtimeStore.state.value
-        if (((runtime.running || runtime.stopping) && runtime.processingEngine == CaptionProcessingEngine.OPENAI) ||
-            pendingCaptionSettings?.processingEngine == CaptionProcessingEngine.OPENAI) {
-            runCatching { stopCaptionService(CaptionForegroundService.ACTION_REVOKE_CLOUD_CONSENT) }
-        }
-        mainViewModel.removeOpenAiApiKey()
-    }
     private fun sendCaptionAction(action: String, languageCode: String? = null) {
         val runtime = (application as LiveCaptionApp).container.runtimeStore.state.value
         if (!runtime.running || runtime.stopping) return

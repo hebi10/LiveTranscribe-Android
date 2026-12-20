@@ -39,11 +39,25 @@ val verifierEndpoint = providers.gradleProperty("billingVerifierUrl")
     .orElse(providers.environmentVariable("BILLING_VERIFIER_URL")).orElse("").get().trim()
 val trustedVerifierEndpoint = Regex("""https://[A-Za-z0-9][A-Za-z0-9.-]*(?:/[A-Za-z0-9/_-]*)?""")
     .matches(verifierEndpoint) && !verifierEndpoint.contains("localhost", ignoreCase = true)
+// Public TLS origin only. A missing address disables the online action in this build.
+val captionRelayOrigin = providers.gradleProperty("captionRelayOrigin")
+    .orElse(providers.environmentVariable("CAPTION_RELAY_ORIGIN")).orElse("").get().trim()
+require(captionRelayOrigin.isEmpty() ||
+    Regex("""https://(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}""").matches(captionRelayOrigin)) {
+    "captionRelayOrigin must be an HTTPS origin with a DNS name, without a path or credentials"
+}
 val subscriptionId = "remove_ads"
 // Public project number, not a credential. Missing or invalid configuration disables checkout.
 val integrityProjectNumber = providers.gradleProperty("playIntegrityCloudProjectNumber")
     .orElse(providers.environmentVariable("PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER")).orElse("0")
     .get().trim().toLongOrNull()?.takeIf { it > 0L } ?: 0L
+
+// OPS-09 must never ship an offline-only bundle due to missing environment variables.
+if (providers.gradleProperty("requireCaptionRelay").orNull == "true") {
+    require(captionRelayOrigin.isNotEmpty() && captionRelayOrigin.length <= 261 && integrityProjectNumber > 0L) {
+        "Play release requires CAPTION_RELAY_ORIGIN and PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER"
+    }
+}
 
 android {
     namespace = "com.charles.livecaptionn"
@@ -62,6 +76,7 @@ android {
         vectorDrawables { useSupportLibrary = true }
         manifestPlaceholders["gmaApplicationId"] = if (liveGmaReady) providedGmaAppId else testGmaAppId
         buildConfigField("long", "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "${integrityProjectNumber}L")
+        buildConfigField("String", "CAPTION_RELAY_ORIGIN", "\"" + captionRelayOrigin + "\"")
         buildConfigField("String", "REMOVE_ADS_SUBSCRIPTION_ID", "\"" + subscriptionId + "\"")
         buildConfigField("String", "BILLING_VERIFIER_URL",
             "\"" + (if (trustedVerifierEndpoint) verifierEndpoint else "") + "\"")
@@ -156,6 +171,10 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.squareup.okhttp3:okhttp:5.4.0")
+    // Bundled recognizers for comic mode only. No OCR model download during capture.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.6.0")
     implementation("com.google.android.ump:user-messaging-platform:4.0.0")
     implementation("com.android.billingclient:billing-ktx:9.1.0")

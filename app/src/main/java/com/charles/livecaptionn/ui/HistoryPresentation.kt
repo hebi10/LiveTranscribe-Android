@@ -12,9 +12,11 @@ internal fun filterHistoryEntries(entries: List<TranscriptEntry>, query: String)
     }
 }
 
-internal fun historyResultLabel(total: Int, matching: Int, query: String): String =
-    if (query.isBlank()) "저장된 기록 ${total}개"
-    else "검색 결과 ${matching}개 / 전체 ${total}개"
+internal fun historyResultLabel(total: Int, matching: Int, query: String): String = when {
+    total == 0 -> "저장된 기록이 없습니다"
+    query.isBlank() -> "저장된 기록 ${total}개"
+    else -> "검색 결과 ${matching}개 / 전체 ${total}개"
+}
 
 /** Preserve the full text and line breaks even if the history card is collapsed. */
 internal enum class HistoryCopy(val label: String) {

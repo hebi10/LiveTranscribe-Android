@@ -9,6 +9,9 @@ import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -71,7 +74,7 @@ internal class StreamingSttEngine(
         lifecycle.stop { withContext(Dispatchers.IO) { stopMediaProjection() } }
         val drained = cloud?.finish() ?: true
         signals.stopped()?.let { throw IllegalStateException(it) }
-        check(drained) { "OpenAI에서 마지막 음성 구간의 처리를 완료하지 못했습니다." }
+        check(drained) { "마지막 음성 구간의 처리를 완료하지 못했습니다." }
     }
 
     fun preventCloudInput() {
@@ -156,7 +159,12 @@ internal class StreamingSttEngine(
                 "오디오 캡처를 시작하지 못했습니다. 다시 시작해 주세요."
             }
             if (cloud == null) signals.ready()
-            captureLoop(localRecord, pipeline, resumeGenerationAtStart)
+            val stopWatching = cloud?.let(::watchDefaultNetwork)
+            try {
+                captureLoop(localRecord, pipeline, resumeGenerationAtStart)
+            } finally {
+                stopWatching?.invoke()
+            }
         } catch (t: CancellationException) {
             throw t
         } catch (t: Throwable) {
@@ -201,9 +209,7 @@ internal class StreamingSttEngine(
     ) {
         val buffer = ByteArray(CHUNK_BYTES)
         var silentChunkStreak = 0
-        val playbackSignal = if (audioSource == AudioSource.SYSTEM) PlaybackSignalWatchdog { missing ->
-            signals.hint(NO_CAPTURABLE_AUDIO_MESSAGE.takeIf { missing })
-        } else null
+        val playbackSignal = if (audioSource == AudioSource.SYSTEM) PlaybackSignalWatchdog(signals::hint) else null
         val intervalPcm = ByteArrayOutputStream()
         var voicedChunks = 0
         val audioBoundary = CaptureAudioBoundary(signals, resumeGenerationAtStart) {
@@ -225,8 +231,14 @@ internal class StreamingSttEngine(
             }
 
             if (cloud != null && !cloud.isReady) {
+                playbackSignal?.reset()
                 signals.connecting()
-                if (!cloud.awaitReady()) {
+                val ready = cloud.awaitReady(
+                    networkAvailable = ::hasInternetConnection,
+                    captureAllowed = ::hasCapturePermission,
+                    onRecovering = signals::hint
+                )
+                if (!ready) {
                     delay(20)
                     continue
                 }
@@ -235,17 +247,18 @@ internal class StreamingSttEngine(
                     if (signals.paused || !cloud.isReady) break
                 }
                 if (!audioBoundary.acceptRead() || !cloud.isReady) continue
-                playbackSignal?.reset()
                 signals.ready(listening = false)
             }
 
             val read = record.read(buffer, 0, buffer.size)
             currentCoroutineContext().ensureActive()
             signals.fatalError?.let { throw IllegalStateException(it) }
+            cloud?.diagnostics?.captureRead(read)
             if (read < 0) {
+                cloud?.diagnostics?.fail("capture")
                 throw IllegalStateException("오디오 읽기에 실패했습니다 ($read). 오디오 소스를 확인하고 다시 시작해 주세요.")
             }
-            if (!audioBoundary.acceptRead()) continue
+            if (!audioBoundary.acceptRead() || cloud?.isReady == false) continue
             val avgAbs = averageAbsAmplitude(buffer, read)
             playbackSignal?.observe(hasSignal = avgAbs > 0, nowMs = SystemClock.elapsedRealtime())
             if (read == 0) {
@@ -303,6 +316,43 @@ internal class StreamingSttEngine(
         }
         return false
     }
+
+    private fun watchDefaultNetwork(pipeline: CloudSpeechPipeline): (() -> Unit)? {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private var previous: Network? = null
+
+            override fun onAvailable(network: Network) {
+                val old = previous
+                previous = network
+                if (old != null && old != network) pipeline.networkChanged()
+            }
+
+            override fun onLost(network: Network) {
+                if (previous != network) return
+                previous = null
+                pipeline.networkChanged()
+            }
+        }
+        try {
+            manager.registerDefaultNetworkCallback(callback)
+        } catch (_: RuntimeException) {
+            // Callback slots can be exhausted. Socket errors still drive normal recovery.
+            return null
+        }
+        return { manager.unregisterNetworkCallback(callback) }
+    }
+
+    private fun hasInternetConnection(): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val capabilities = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun hasCapturePermission(): Boolean =
+        !projectionStopped.get() && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
 
     private fun buildAudioRecord(): AudioRecord? {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
@@ -364,8 +414,6 @@ internal class StreamingSttEngine(
         private const val MIN_LANGUAGE_AUDIO_BYTES = SAMPLE_RATE * 2
         private const val MAX_LANGUAGE_AUDIO_BYTES = SAMPLE_RATE * 2 * 15
         private const val SILENCE_AVERAGE_ABS_THRESHOLD = 120
-        private const val NO_CAPTURABLE_AUDIO_MESSAGE =
-            "동영상 소리가 들리지 않습니다. 재생 여부와 음량을 확인해 주세요. 일부 앱은 소리 캡처를 제한합니다. (AU-01)"
 
         private fun averageAbsAmplitude(pcmData: ByteArray, length: Int): Int {
             var sum = 0L

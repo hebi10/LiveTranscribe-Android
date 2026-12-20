@@ -1,7 +1,6 @@
 package com.charles.livecaptionn.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -33,9 +32,9 @@ import androidx.compose.ui.unit.dp
 import com.charles.livecaptionn.settings.CaptionPlacement
 
 internal val placements = listOf(
-    CaptionPlacement.SPLIT_SCREEN to "분할 화면",
+    CaptionPlacement.SPLIT_SCREEN to "분할",
     CaptionPlacement.POPUP to "팝업",
-    CaptionPlacement.BUBBLE to "버블 자막"
+    CaptionPlacement.BUBBLE to "버블"
 )
 
 @Composable
@@ -46,16 +45,15 @@ internal fun <T> HomeChoices(
     onSelect: (T) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(32.dp)
     val option: @Composable (Pair<T, String>, Modifier) -> Unit = { (value, label), modifier ->
         val active = selected == value
-        val background = if (active) colors.primary else colors.surfaceContainer
-        val ink = if (active) colors.onPrimary else colors.onSurface
+        val background = if (active) colors.primary else colors.surfaceContainerHigh
+        val ink = if (active) colors.onPrimary else colors.onSurfaceVariant
         Row(
             modifier.clip(shape)
                 .graphicsLayer { alpha = if (enabled) 1f else 0.62f }
                 .background(background)
-                .border(1.dp, if (active) background else colors.outline, shape)
                 .selectable(active, enabled, Role.RadioButton) { onSelect(value) }
                 .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
@@ -80,11 +78,11 @@ internal fun <T> HomeChoices(
         measurer.measure(label, style = style, softWrap = false).size.width
     }
     val minWidth = with(LocalDensity.current) { longest.toDp() } +
-        if (selected is CaptionPlacement) 32.dp else 10.dp
+        if (selected is CaptionPlacement) 30.dp else 10.dp
     BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
-        val cellWidth = (maxWidth - 8.dp * (choices.size - 1)) / choices.size
+        val cellWidth = (maxWidth - 8.dp) / choices.size
         if (cellWidth >= minWidth) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().background(colors.surfaceContainerHigh, shape).padding(4.dp)) {
                 choices.forEach { option(it, Modifier.weight(1f)) }
             }
         } else {
