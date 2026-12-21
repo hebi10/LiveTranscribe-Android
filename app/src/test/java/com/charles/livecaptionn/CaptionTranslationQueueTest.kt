@@ -90,7 +90,7 @@ class CaptionTranslationQueueTest {
         val outputs = mutableListOf<String>()
         val dropped = mutableListOf<String>()
         val queue = CaptionTranslationQueue<String>(this, nowMs = { testScheduler.currentTime },
-            onFinalDropped = dropped::add) {
+            isCaptureLive = { true }, onFinalDropped = dropped::add) {
             if (it == "active") delay(6_000)
             outputs += it
         }
@@ -105,10 +105,32 @@ class CaptionTranslationQueueTest {
         assertEquals(listOf("stale"), dropped)
     }
 
+    @Test fun stopStillAcceptsRecognitionTailWithoutSkippingAnOlderFinal() = runTest {
+        val outputs = mutableListOf<String>()
+        val dropped = mutableListOf<String>()
+        var capturing = true
+        val queue = CaptionTranslationQueue<String>(this, nowMs = { testScheduler.currentTime },
+            isCaptureLive = { capturing }, onFinalDropped = dropped::add) {
+            if (it == "active") delay(6_000)
+            outputs += it
+        }
+        queue.submitFinal("active")
+        runCurrent()
+        queue.submitFinal("waiting")
+        advanceTimeBy(5_500)
+        capturing = false
+        assertTrue(queue.submitFinal("recognition tail"))
+        advanceTimeBy(501)
+        assertTrue(queue.finish())
+        assertEquals(listOf("active", "waiting", "recognition tail"), outputs)
+        assertTrue(dropped.isEmpty())
+    }
+
     @Test fun keepEveryFinalWhenThePairIsCloseOrThereIsNoNewSpeech() = runTest {
         for (secondAt in listOf(400L, 4_900L)) {
             val outputs = mutableListOf<String>()
-            val queue = CaptionTranslationQueue<String>(this, nowMs = { testScheduler.currentTime }) {
+            val queue = CaptionTranslationQueue<String>(this, nowMs = { testScheduler.currentTime },
+                isCaptureLive = { true }) {
                 if (it == "active") delay(if (secondAt == 400L) 8_000 else 4_999)
                 outputs += it
             }

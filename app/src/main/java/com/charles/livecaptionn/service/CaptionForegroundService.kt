@@ -93,7 +93,8 @@ class CaptionForegroundService : Service() {
     private var ownedSessionId: Long? = null
     private var startupAttemptSessionId: Long? = null
     private var onlineStartRequested = false
-    private var stopping = false
+    @Volatile private var stopping = false
+    private fun isCaptureLive() = !stopping && captionSessionActive.get()
     private var translationReleased = false
     /** Read by capture callbacks; initialized before speech starts. */
     @Volatile private var stableCaptions = true
@@ -429,6 +430,7 @@ class CaptionForegroundService : Service() {
                 audioSource = currentAudioSource,
                 mediaProjection = mediaProjection,
                 languageCode = sttLanguageCode,
+                isCaptureLive = ::isCaptureLive,
                 offlineTiming = OfflineSpeechTiming.select(BuildConfig.DEBUG && !online,
                     intent.getStringExtra(EXTRA_DEBUG_OFFLINE_TIMING)),
                 onSkippedAudio = {
@@ -496,6 +498,7 @@ class CaptionForegroundService : Service() {
     private fun startTranslationQueue(captionSessionId: Long) {
         translationQueue = CaptionTranslationQueue(
                 CoroutineScope(serviceScope.coroutineContext + Dispatchers.IO),
+                isCaptureLive = ::isCaptureLive,
                 onFinalDropped = { request ->
                     app.container.runtimeStore.update {
                         if (it.sessionId == captionSessionId && pauseController.accepts(request.captureGeneration))

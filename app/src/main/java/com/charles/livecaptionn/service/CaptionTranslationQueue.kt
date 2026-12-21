@@ -21,7 +21,7 @@ internal class CaptionTranslationQueue<T : Any>(
     private val partialIntervalMillis: Long = DEFAULT_PARTIAL_INTERVAL_MILLIS,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val maxPendingFinals: Int = 2,
-    private val liveCatchUp: Boolean = true,
+    private val isCaptureLive: () -> Boolean = { false },
     private val onFinalDropped: (T) -> Unit = {},
     private val translate: suspend (T) -> Unit
 ) {
@@ -46,7 +46,7 @@ internal class CaptionTranslationQueue<T : Any>(
                 val final = synchronized(lock) {
                     if (!accepting && finals.isEmpty()) return@launch
                     // Don't discard a lone sentence, two old neighbours, or the stop drain.
-                    if (liveCatchUp && accepting && finals.size > 1) {
+                    if (accepting && finals.size > 1 && isCaptureLive()) {
                         val now = nowMs()
                         superseded = now - finals.first.queuedAt >= 5_000 &&
                             now - finals.last.queuedAt <= 2_000

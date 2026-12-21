@@ -29,6 +29,7 @@ internal class OfflineSpeechPipeline(
     private val onRevisionConflict: () -> Unit = {},
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val capture: CaptureSignalState = CaptureSignalState({}, {}),
+    private val isCaptureLive: () -> Boolean = { true },
     private val timing: OfflineSpeechTiming = OfflineSpeechTiming.BASELINE
 ) {
     private val lock = Any()
@@ -37,7 +38,7 @@ internal class OfflineSpeechPipeline(
     private val sentences = StableSentenceCommitter()
     private val languages = ConcurrentHashMap<Long, String>()
     private val workerScope = CoroutineScope(workerContext + SupervisorJob())
-    private var finishing = false
+    @Volatile private var finishing = false
     private var finished = false
     @Volatile private var previewIntervalBytes = previewBytes(0L)
 
@@ -48,7 +49,7 @@ internal class OfflineSpeechPipeline(
     private var audioGeneration = capture.pauseGeneration
     private data class RecognitionWork(val window: SpeechAudioWindow, val submittedAtMs: Long, val generation: Long)
     private val languageQueue = CaptionTranslationQueue<RecognitionWork>(
-        workerScope, nowMs = nowMs, liveCatchUp = false
+        workerScope, nowMs = nowMs
     ) { work ->
         if (!capture.accepts(work.generation)) return@CaptionTranslationQueue
         val window = work.window
@@ -66,6 +67,7 @@ internal class OfflineSpeechPipeline(
         partialIntervalMillis = 0L,
         nowMs = nowMs,
         maxPendingFinals = 2,
+        isCaptureLive = { !finishing && isCaptureLive() },
         onFinalDropped = { capture.publishIfCurrent(it.generation, onSkippedAudio) }
     ) { work -> decode(work) }
 
