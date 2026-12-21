@@ -25,7 +25,7 @@ import kotlinx.coroutines.withContext
 internal class ComicFrames(
     private val scope: CoroutineScope,
     private val reader: ImageReader,
-    private val ocr: ComicOcr,
+    private val readText: suspend (Bitmap) -> List<ComicBlock>,
     private val translator: ComicTranslation,
     private val overlay: ComicOverlay,
     private val onStatus: (String) -> Unit,
@@ -35,6 +35,7 @@ internal class ComicFrames(
     private val motion = ComicMotion()
     private var pending: Image? = null
     private var translating: Job? = null
+    private var recognizingPage: Long? = null
     private var active = false
     private var closed = false
     private var nextSample = 0L
@@ -87,8 +88,11 @@ internal class ComicFrames(
             val mask = overlay.covered
             val ignore = if (mask.isEmpty()) null else BooleanArray(COLS * ROWS)
             val luma = IntArray(COLS * ROWS)
+            // Status and navigation animations outside the reading area cannot change dialogue.
+            val edge = minOf(image.width, image.height) / 16
             for (r in 0 until ROWS) {
                 val y = (2 * r + 1) * image.height / (2 * ROWS)
+                if (y < edge || y >= image.height - edge) continue
                 for (c in 0 until COLS) {
                     val x = (2 * c + 1) * image.width / (2 * COLS)
                     val i = r * COLS + c
@@ -103,7 +107,7 @@ internal class ComicFrames(
                 invalidate()
                 pending = image
                 recognize(image.width, image.height)
-            } else if (motion.pendingId != null) {
+            } else if (motion.pendingId != null || recognizingPage?.let(motion::current) == true) {
                 pending?.close()
                 pending = image
             }
@@ -124,6 +128,7 @@ internal class ComicFrames(
 
     private fun recognize(width: Int, height: Int) {
         val page = motion.pendingId ?: return
+        recognizingPage = page
         translating = scope.launch {
             var progress: Job? = null
             var showingProgress = false
@@ -131,7 +136,7 @@ internal class ComicFrames(
                 val blocks = motion.readPage(
                     nowMs = SystemClock::uptimeMillis,
                     capture = ::capture,
-                    recognize = ocr::read,
+                    recognize = readText,
                     samePixels = { first, latest ->
                         withContext(Dispatchers.Default) { first.sameAs(latest) }
                     },
@@ -139,8 +144,11 @@ internal class ComicFrames(
                 ) ?: return@launch
                 ensureActive()
                 if (!motion.current(page)) return@launch
+                recognizingPage = null
+                discardPending()
                 if (blocks.isEmpty()) {
-                    hint("대사를 찾지 못했어요. 글씨를 확대해 보세요.", width, height)
+                    motion.noDialogue(page)
+                    hint("대사를 찾지 못했어요. 원문 언어를 확인하거나 글씨를 확대해 보세요.", width, height)
                     return@launch
                 }
                 onStatus("말풍선을 번역하고 있습니다.")
@@ -181,6 +189,10 @@ internal class ComicFrames(
             } catch (_: LinkageError) {
                 if (motion.current(page)) onFailure("이 기기에서 문자 인식 모델을 열지 못했습니다.")
             } finally {
+                if (recognizingPage == page) {
+                    recognizingPage = null
+                    discardPending()
+                }
                 progress?.cancel()
             }
         }
@@ -200,10 +212,15 @@ internal class ComicFrames(
         onStatus(message)
     }
 
-    private fun invalidate() {
-        handler.removeCallbacks(dismissHint)
+    private fun discardPending() {
         pending?.close()
         pending = null
+    }
+
+    private fun invalidate() {
+        handler.removeCallbacks(dismissHint)
+        recognizingPage = null
+        discardPending()
         translating?.cancel()
         translating = null
         overlay.hide()

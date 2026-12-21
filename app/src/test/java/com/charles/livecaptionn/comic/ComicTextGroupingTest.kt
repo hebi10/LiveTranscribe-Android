@@ -126,14 +126,33 @@ class ComicTextGroupingTest {
         assertEquals(listOf("你好"), groupComicText("zh", 720, 1600, lines).map { it.text })
     }
 
-    @Test fun capsCountAndTranslationBudgetWithoutCoveringPartiallyTranslatedText() {
-        fun panel(text: String) = (0..14).map { index ->
-            ComicBlock(text, 60, 100 + index * 96, 650, 130 + index * 96)
+    @Test fun pageKeepsEveryPositionEvenBeyondOneRequestOrOneOcrWindow() {
+        val lines = (0..199).map { i ->
+            val y = 100 + (i / 5) * 32
+            val x = 20 + (i % 5) * 140
+            ComicBlock("Hello there", x, y, x + 90, y + 14)
         }
+        assertEquals(lines, groupComicText("en", 720, 1600, lines))
+    }
 
-        assertEquals(12, groupComicText("en", 720, 1600, panel("Look!")).size)
-        assertEquals(6, groupComicText("en", 720, 1600, panel("Look! ".repeat(30))).size)
-        assertEquals(10, groupComicText("en", 720, 1600, panel("Look! ".repeat(20))).size)
-        assertTrue(groupComicText("en", 720, 1600, panel("Look! ".repeat(30) + "😀")).isEmpty())
+    @Test fun longParagraphDoesNotTurnAReadablePageIntoAnEmptyOne() {
+        val sentence = "It is almost time to go home. ".repeat(4).trim()
+        val lines = listOf(
+            ComicBlock(sentence, 30, 100, 660, 140),
+            ComicBlock(sentence, 30, 146, 660, 186)
+        )
+        val paragraph = ComicBlock("$sentence $sentence", 30, 100, 660, 186)
+        assertEquals(listOf(paragraph), groupComicText("en", 720, 1600, lines))
+        assertEquals(listOf(paragraph), groupComicText("en", 720, 1600, listOf(paragraph)))
+    }
+
+    @Test fun bottomDialogueContainingRoomOrSeatNumbersIsKept() {
+        val line = ComicBlock("Move to A1 then B2", 180, 1710, 385, 1758)
+        assertEquals(listOf(line), groupComicText("en", 1080, 1920, listOf(line)))
+    }
+
+    @Test fun wideDialogueNearBottomIsNotAReaderControl() {
+        val bottom = ComicBlock("もうすぐ着くから待ってね！", 110, 1710, 900, 1758)
+        assertEquals(listOf(bottom), groupComicText("ja", 1080, 1920, listOf(bottom)))
     }
 }

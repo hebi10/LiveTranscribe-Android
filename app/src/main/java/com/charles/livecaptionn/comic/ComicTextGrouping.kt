@@ -1,8 +1,5 @@
 package com.charles.livecaptionn.comic
 
-private const val MAX_BLOCKS = 12
-private const val MAX_BLOCK_CHARS = 180
-private const val MAX_FRAME_CHARS = 1200
 private val spaces = Regex("""[\s\p{Z}]+""")
 private val formatting = Regex("""[\p{Cf}\p{Cc}]""")
 private val hangul = Regex("[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]")
@@ -11,6 +8,7 @@ private val chrome = Regex(
         """|settings|menu|home|(?:previous|next)(?:page|chapter)?|subscribe|share|comments?|signin|login""" +
         """|設定|メニュー|次の話|前の話|ログイン|目录|目錄|设置|下一章|上一章|登录"""
 )
+private val readerCounter = Regex("""(?i)(?:(?:タブ|タップ|ドラッグ|拡大|縮小|tap|drag|zoom)\d+){2,}|(?:page|p|第)?\d+(?:/|／|of)\d+(?:ページ|页|頁)?""")
 private val links = Regex("""(?i)https?://|www\.|\w+\.(?:com|net|org|jp|cn)\b|\S+@\S+\.\S+""")
 
 /** Input is OCR lines. Keep all output bounds in the original frame's pixel space. */
@@ -40,18 +38,10 @@ internal fun groupComicText(
     val separator = if (source == "en") " " else ""
     val rows = (wide + singles).joinAdjacent(Join.ACROSS_ROW, separator)
     val balloons = columns.joinAdjacent(Join.COLUMNS) + rows.joinAdjacent(Join.ROWS, separator)
-    val result = mutableListOf<ComicBlock>()
-    var remaining = MAX_FRAME_CHARS
-    for (block in balloons.sortedBy { it.top }) {
-        if (block.text.length > minOf(MAX_BLOCK_CHARS, remaining)) continue
+    return balloons.sortedBy { it.top }.filter { block ->
         val letters = block.text.count { it.matchesSource(source) }
-        if (letters < 2 && block.text.none { it in "?!？！…" }) continue
-        if (letters * 4 < block.text.length) continue
-        result += block
-        remaining -= block.text.length
-        if (result.size == MAX_BLOCKS) break
+        (letters >= 2 || block.text.any { it in "?!？！…" }) && letters * 4 >= block.text.length
     }
-    return result
 }
 
 private val ComicBlock.width get() = right - left
@@ -76,10 +66,9 @@ private fun ComicBlock.cleaned(source: String, frameWidth: Int, frameHeight: Int
     // Skip clipped dialogue and the reader's page/gesture counters.
     if (box.top < shortEdge / 16 || box.bottom > frameHeight - 2 ||
         box.bottom <= shortEdge / 12 || box.top >= frameHeight - shortEdge / 16) return null
-    if (box.top >= frameHeight * .87 && box.width >= shortEdge / 4 &&
-        (box.text.count { it.isDigit() } >= 2 || box.height * 6 < box.width)) return null
     val clean = formatting.replace(spaces.replace(text, if (source == "en") " " else ""), "").trim()
-    if (clean.isEmpty() || clean.length > MAX_BLOCK_CHARS) return null
+    if (clean.isEmpty()) return null
+    if (box.top >= frameHeight * .87 && readerCounter.matches(clean.replace(" ", ""))) return null
     val punctuation = source != "en" && clean.length <= 3 && clean.all { it in "?!？！…。、" }
     if (!punctuation && clean.none { it.matchesSource(source) }) return null
     if (hangul.containsMatchIn(clean) || links.containsMatchIn(clean) || chrome.matches(clean.replace(" ", ""))) {

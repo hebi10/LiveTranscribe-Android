@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -211,6 +212,77 @@ class ComicMotionTest {
         val scroll = page.copyOf().apply { repeat(15) { this[(it + 8) * 64 + 32] = 0 } }
         assertTrue(motion.update(scroll, 5100))
         assertFalse(motion.current(revision))
+    }
+
+    @Test fun emptyRecognitionFollowsNewFramesThatArriveDuringASecondRead() = runTest {
+        val motion = ComicMotion()
+        motion.update(frame, 0)
+        var pending: String? = "first"
+        val readFrames = mutableListOf<String>()
+        val released = mutableListOf<String>()
+        val blocks = motion.readPage(
+            nowMs = { testScheduler.currentTime },
+            capture = { pending.also { pending = null } },
+            recognize = { captured ->
+                readFrames += captured
+                when (captured) {
+                    "first" -> {
+                        delay(210)
+                        pending = "loading"
+                        emptyList()
+                    }
+                    "loading" -> {
+                        delay(210)
+                        pending = "dialogue"
+                        emptyList()
+                    }
+                    else -> listOf(ComicBlock("Let's go!", 10, 40, 80, 100))
+                }
+            },
+            samePixels = { a, b -> a == b },
+            release = { released += it },
+        )
+        assertEquals("Let's go!", blocks?.single()?.text)
+        assertEquals(listOf("first", "loading", "dialogue"), readFrames)
+        assertEquals(readFrames.toSet(), released.toSet())
+        assertEquals(readFrames.size, released.size)
+    }
+
+    @Test fun animatedEmptyPageReturnsWithoutUnboundedRecognition() = runTest {
+        val motion = ComicMotion()
+        motion.update(frame, 0)
+        var framesCaptured = 0
+        var reads = 0
+        val result = withTimeoutOrNull(1_500) {
+            motion.readPage(
+                nowMs = { testScheduler.currentTime },
+                capture = { (framesCaptured++ - 1).coerceAtLeast(0) },
+                recognize = {
+                    reads++
+                    delay(210)
+                    emptyList()
+                },
+                samePixels = { a, b -> a == b },
+                release = {},
+            )
+        }
+        assertEquals(emptyList<ComicBlock>(), result)
+        assertTrue("Only a few recognition attempts per still page", reads in 2..3)
+    }
+
+    @Test fun emptyPageRecoversFromSmallTextWithoutFollowingItsOwnHint() {
+        val motion = ComicMotion()
+        val blank = IntArray(64 * 96) { 255 }
+        val line = blank.copyOf().apply { this[2300] = 0 }
+        assertTrue(motion.update(blank, 0))
+        motion.noDialogue(requireNotNull(motion.claim(280)))
+        assertFalse(motion.update(blank, 300))
+        assertFalse(motion.update(line, 400, BooleanArray(blank.size) { it == 2300 }))
+        assertTrue(motion.update(line, 500))
+        assertNull(motion.claim(779))
+        val page = requireNotNull(motion.claim(780))
+        assertFalse(motion.update(blank, 900))
+        assertTrue(motion.current(page))
     }
 
     @Test fun slowDriftAccumulatesRelativeToLastAcceptedImage() {

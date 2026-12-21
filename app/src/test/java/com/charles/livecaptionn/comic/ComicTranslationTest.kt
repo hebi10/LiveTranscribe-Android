@@ -78,6 +78,84 @@ class ComicTranslationTest {
         assertEquals(1, calls.size)
     }
 
+    @Test fun longPageUsesValidSequentialRequestsAndKeepsEarlierBubbles() = runTest {
+        val page = List(20) { i -> first.copy(text = ('a' + i).toString().repeat(160), top = i) }
+        val requests = mutableListOf<Int>()
+        val visible = mutableListOf<List<ComicBlock>>()
+        val translator = ComicTranslation(true) { texts ->
+            comicRequest("en", texts, "c5b5327f-f45c-46ef-b91c-2c9fc7e1b56b")
+            requests += texts.size
+            texts.map { "번역 " + it.first() }
+        }
+        translator.run(page) { visible += it }
+        assertEquals(listOf(7, 7, 6), requests)
+        assertEquals(listOf(7, 14, 20), visible.map { it.size })
+        assertEquals(page.map { it.copy(text = "번역 " + it.text.first()) }, visible.last())
+    }
+
+    @Test fun activePageOutlivesTheSessionCacheAndPreservesDuplicatePositions() = runTest {
+        val page = List(165) { i -> first.copy(text = "Hello $i", top = i) } + first.copy(text = "Hello 0", top = 999)
+        val sent = mutableListOf<String>()
+        var last = emptyList<ComicBlock>()
+        val translator = ComicTranslation(true) { texts ->
+            assertTrue(texts.size in 1..12)
+            sent.addAll(texts)
+            texts.map { "번역 $it" }
+        }
+        translator.run(page) { last = it }
+        assertEquals(165, sent.size)
+        assertEquals(page.map { it.copy(text = "번역 " + it.text) }, last)
+    }
+
+    @Test fun longDialogueReturnsToOneBoxWithoutSplittingAnEmojiOrHidingHalfTheText() = runTest {
+        val paragraph = first.copy(text = "あ".repeat(179) + "😀" + "い".repeat(45))
+        val sent = mutableListOf<String>()
+        val visible = mutableListOf<List<ComicBlock>>()
+        val translator = ComicTranslation(true) { texts ->
+            comicRequest("ja", texts, "c5b5327f-f45c-46ef-b91c-2c9fc7e1b56b")
+            sent.addAll(texts)
+            texts.map { if (it.startsWith("あ")) "첫 문장." else "끝 문장." }
+        }
+        translator.run(listOf(paragraph)) { visible += it }
+        assertEquals(listOf("あ".repeat(179), "😀" + "い".repeat(45)), sent)
+        assertEquals(listOf(paragraph.copy(text = "첫 문장. 끝 문장.")), visible.single())
+    }
+
+    @Test fun multiRequestParagraphShowsOnlyWhenEveryPieceIsReady() = runTest {
+        val text = ('a'..'g').joinToString("") { it.toString().repeat(179) + "." }
+        val paragraph = first.copy(text = text)
+        val batches = mutableListOf<Int>()
+        val displays = mutableListOf<List<ComicBlock>>()
+        val translator = ComicTranslation(true) { texts ->
+            comicRequest("en", texts, "c5b5327f-f45c-46ef-b91c-2c9fc7e1b56b")
+            batches += texts.size
+            texts.map { it.first().toString() }
+        }
+        translator.run(listOf(second, paragraph)) { displays += it }
+        assertEquals(listOf(7, 1), batches)
+        val short = second.copy(text = "W")
+        assertEquals(listOf(short), displays.first())
+        assertEquals(listOf(short, paragraph.copy(text = "a b c d e f g")), displays.last())
+        assertEquals(2, displays.size)
+    }
+
+    @Test fun cancellationBetweenBatchesNeverSendsTheRestOfTheOldPage() = runTest {
+        val page = List(15) { i -> first.copy(text = "Look $i") }
+        val job = kotlinx.coroutines.Job()
+        var requests = 0
+        val translator = ComicTranslation(true) { texts ->
+            requests++
+            texts.map { "번역" }
+        }
+        val result = runCatching {
+            kotlinx.coroutines.withContext(job) {
+                translator.run(page) { job.cancel() }
+            }
+        }
+        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(1, requests)
+    }
+
     @Test fun nextPageRecoversWhenThePreviousRequestIsStillFinishing() = runTest {
         var attempts = 0
         val translator = ComicTranslation(true) {

@@ -187,7 +187,7 @@ internal class ComicService : Service() {
         } else {
             offlineComicTranslation(scope, app.translationRepository, session.source)
         }
-        frames = ComicFrames(scope, input, recognizer, translator, overlay, ::status, ::end)
+        frames = ComicFrames(scope, input, recognizer::read, translator, overlay, ::status, ::end)
         virtual = checkNotNull(capture.createVirtualDisplay("Comic", w, h, resources.displayMetrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, null, null, handler))
         scope.launch { ComicSession.appVisible.collect { visibility() } }

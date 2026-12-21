@@ -28,6 +28,43 @@ internal fun offlineComicTranslation(
     }
 }
 
+// The relay limits each request, not the number of bubbles on a page.
+private fun comicParts(text: String): List<String> {
+    if (text.length <= COMIC_LINE_CHARS) return listOf(text)
+    val parts = mutableListOf<String>()
+    var start = 0
+    while (text.length - start > COMIC_LINE_CHARS) {
+        var end = start + COMIC_LINE_CHARS
+        if (text[end].isLowSurrogate()) end--
+        val window = text.substring(start, end)
+        val sentence = window.indexOfLast { it in "。！？.!?" }
+        val boundary = if (sentence >= window.length / 2) sentence else window.lastIndexOf(' ')
+        if (boundary >= window.length / 2) end = start + boundary + 1
+        parts += text.substring(start, end).trim()
+        start = end
+        while (start < text.length && text[start].isWhitespace()) start++
+    }
+    if (start < text.length) parts += text.substring(start)
+    return parts
+}
+
+private fun comicBatches(texts: List<String>, online: Boolean): List<List<String>> {
+    if (!online) return texts.chunked(1)
+    val batches = mutableListOf<List<String>>()
+    var start = 0
+    var chars = 0
+    for ((i, text) in texts.withIndex()) {
+        if (i - start == COMIC_REQUEST_ITEMS || chars + text.length > COMIC_REQUEST_CHARS) {
+            batches += texts.subList(start, i)
+            start = i
+            chars = 0
+        }
+        chars += text.length
+    }
+    if (start < texts.size) batches += texts.subList(start, texts.size)
+    return batches
+}
+
 internal class ComicTranslation(
     private val online: Boolean,
     private val translate: suspend (List<String>) -> List<String>,
@@ -35,17 +72,29 @@ internal class ComicTranslation(
     private val memory = ComicMemory()
 
     suspend fun run(blocks: List<ComicBlock>, display: (List<ComicBlock>) -> Unit) {
+        currentCoroutineContext().ensureActive()
+        val parts = blocks.map { it.text }.distinct().associateWith(::comicParts)
+        val texts = parts.values.flatten().distinct()
+        // The bounded session cache can evict early entries while this page is still visible.
+        val page = mutableMapOf<String, String>()
+        for (text in texts) memory[text]?.let { page[text] = it }
+        var published = 0
         fun publish() {
             val visible = blocks.mapNotNull { block ->
-                memory[block.text]?.let { block.copy(text = it) }
+                val pieces = parts.getValue(block.text)
+                // Never obscure the original until we can display the whole bubble.
+                if (pieces.any { it !in page }) return@mapNotNull null
+                block.copy(text = pieces.joinToString(" ") { page.getValue(it) })
             }
-            if (visible.isNotEmpty()) display(visible)
+            if (visible.size > published) {
+                published = visible.size
+                display(visible)
+            }
         }
-        currentCoroutineContext().ensureActive()
-        val missing = blocks.map { it.text }.distinct().filter { memory[it] == null }
         publish()
-        // Batch online. The offline native engine translates one utterance at a time.
-        for (chunk in missing.chunked(if (online) 12 else 1)) {
+        val missing = texts.filterNot { it in page }
+        for (chunk in comicBatches(missing, online)) {
+            currentCoroutineContext().ensureActive()
             val results = try {
                 translate(chunk)
             } catch (busy: ComicRateLimited) {
@@ -57,7 +106,10 @@ internal class ComicTranslation(
             }
             currentCoroutineContext().ensureActive()
             check(results.size == chunk.size && results.all { it.isNotBlank() })
-            chunk.forEachIndexed { i, text -> memory.put(text, results[i]) }
+            chunk.forEachIndexed { i, text ->
+                page[text] = results[i]
+                memory.put(text, results[i])
+            }
             publish()
         }
     }
