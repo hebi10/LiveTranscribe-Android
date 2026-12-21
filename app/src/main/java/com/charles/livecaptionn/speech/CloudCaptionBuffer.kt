@@ -13,6 +13,13 @@ internal class CloudCaptionBuffer(
     private var translation: Line? = null
     private val speech = linkedMapOf<String, Line>()
 
+    // A Korean sentence often ends with a period before the next space arrives.
+    // Do not turn a number split across two deltas (e.g. "3." + "14") into a final.
+    val atSentenceEnd: Boolean get() {
+        val text = translation?.text?.trimEnd() ?: return true
+        return text.endsWith('.') && text.getOrNull(text.lastIndex - 1)?.isLetter() == true
+    }
+
     fun delta(event: CloudCaptionEvent.Delta) {
         if (task == CloudCaptionTask.TRANSLATE) appendTranslation(event.text)
         else event.id?.let { updateSpeech(it, event.text, isFinal = false) }

@@ -13,18 +13,21 @@ internal const val DEFAULT_PARTIAL_INTERVAL_MILLIS = 300L
 /**
  * Keeps at most [maxPendingFinals] waiting finals, in addition to the active translation.
  * Overflow replaces the oldest waiting final and reports it synchronously via [onFinalDropped]
- * after releasing the queue lock. Retained finals stay in submission order.
+ * after releasing the queue lock. During live capture an aged backlog can also
+ * yield to a fresh final. Retained finals stay in submission order.
  */
 internal class CaptionTranslationQueue<T : Any>(
     scope: CoroutineScope,
     private val partialIntervalMillis: Long = DEFAULT_PARTIAL_INTERVAL_MILLIS,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val maxPendingFinals: Int = 2,
+    private val liveCatchUp: Boolean = true,
     private val onFinalDropped: (T) -> Unit = {},
     private val translate: suspend (T) -> Unit
 ) {
     private val lock = Any()
-    private val finals = ArrayDeque<T>()
+    private class Pending<T>(val value: T, val queuedAt: Long)
+    private val finals = ArrayDeque<Pending<T>>()
     private val signal = Channel<Unit>(Channel.CONFLATED)
     private var partial: T? = null
     private var accepting = true
@@ -39,13 +42,20 @@ internal class CaptionTranslationQueue<T : Any>(
             var nextPartialAt = nowMs() + partialIntervalMillis
             while (true) {
                 coroutineContext.ensureActive()
+                var superseded = false
                 val final = synchronized(lock) {
                     if (!accepting && finals.isEmpty()) return@launch
+                    // Don't discard a lone sentence, two old neighbours, or the stop drain.
+                    if (liveCatchUp && accepting && finals.size > 1) {
+                        val now = nowMs()
+                        superseded = now - finals.first.queuedAt >= 5_000 &&
+                            now - finals.last.queuedAt <= 2_000
+                    }
                     finals.pollFirst()
                 }
                 if (final != null) {
                     coroutineContext.ensureActive()
-                    translate(final)
+                    if (superseded) onFinalDropped(final.value) else translate(final.value)
                     continue
                 }
                 val hasPartial = synchronized(lock) { partial != null }
@@ -83,8 +93,8 @@ internal class CaptionTranslationQueue<T : Any>(
     fun submitFinal(value: T): Boolean {
         val dropped = synchronized(lock) {
             if (!accepting) return false
-            val oldest = if (finals.size >= maxPendingFinals) finals.removeFirst() else null
-            finals.addLast(value)
+            val oldest = if (finals.size >= maxPendingFinals) finals.removeFirst().value else null
+            finals.addLast(Pending(value, nowMs()))
             partial = null
             signal.trySend(Unit)
             oldest

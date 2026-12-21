@@ -174,7 +174,15 @@ internal class OpenAiRealtimeProtocol(
     private fun delta(message: JSONObject, id: String?): OpenAiProtocolUpdate {
         val text = caption(message, "delta") ?: return failure("upstream")
         if (text.isEmpty()) return OpenAiProtocolUpdate()
-        return OpenAiProtocolUpdate(events = listOf(CloudCaptionEvent.Delta(text, id)))
+        val elapsedMs = if (task == CloudCaptionTask.TRANSLATE) {
+            // Older relays have no alignment data. Never coerce a string, float or null to zero.
+            when (val value = message.opt("elapsed_ms")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> null
+            }?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }
+        } else null
+        return OpenAiProtocolUpdate(events = listOf(CloudCaptionEvent.Delta(text, id, elapsedMs)))
     }
 
     private fun failure(code: String): OpenAiProtocolUpdate {

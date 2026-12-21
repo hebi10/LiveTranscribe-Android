@@ -47,7 +47,9 @@ internal class OfflineSpeechPipeline(
     // The tail belongs to the interval that supplied its PCM, including during stop.
     private var audioGeneration = capture.pauseGeneration
     private data class RecognitionWork(val window: SpeechAudioWindow, val submittedAtMs: Long, val generation: Long)
-    private val languageQueue = CaptionTranslationQueue<RecognitionWork>(workerScope, nowMs = nowMs) { work ->
+    private val languageQueue = CaptionTranslationQueue<RecognitionWork>(
+        workerScope, nowMs = nowMs, liveCatchUp = false
+    ) { work ->
         if (!capture.accepts(work.generation)) return@CaptionTranslationQueue
         val window = work.window
         val language = try { detectLanguage?.invoke(window.pcm) }

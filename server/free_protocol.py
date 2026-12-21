@@ -127,7 +127,7 @@ class AudioInput:
 
 
 def provider_event(task: str, event: dict) -> dict | None:
-    """Project only Android's text events. No raw errors, audio, usage or session data."""
+    """Project text and optional frame timing. No raw errors, audio, usage or session data."""
     kind = event.get("type")
     if kind == "error":
         details = event.get("error")
@@ -149,6 +149,10 @@ def provider_event(task: str, event: dict) -> dict | None:
         if kind != "session.output_transcript.delta":
             return None
         field = "delta"
+        # Frame offset, not a timestamp or an event ID. Several words can share it.
+        elapsed = event.get("elapsed_ms")
+        if type(elapsed) is int and 0 <= elapsed <= 2_147_483_647:
+            output["elapsed_ms"] = elapsed
     else:
         if kind == ASR + "failed":
             raise RelayError("upstream")

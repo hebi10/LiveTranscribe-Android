@@ -3,6 +3,7 @@ package com.charles.livecaptionn.speech
 import com.charles.livecaptionn.cloud.CloudCaptionEvent
 import com.charles.livecaptionn.cloud.CloudCaptionSession
 import com.charles.livecaptionn.cloud.CloudCaptionTask
+import com.charles.livecaptionn.cloud.OpenAiRealtimeProtocol
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -171,6 +172,163 @@ class CloudSpeechPipelineTest {
         link.send(CloudCaptionEvent.Ready)
         assertTrue(start.await())
         return link
+    }
+
+    // Exercise both the wire decoder and capture owner. An open socket can send
+    // text continuously even when its translation clock falls behind the input.
+    private val decoder = OpenAiRealtimeProtocol(CloudCaptionTask.TRANSLATE, "auto")
+        .apply { receive("""{"type":"session.updated"}""") }
+
+    private fun Link.caption(text: String, time: String) {
+        val json = """{"type":"session.output_transcript.delta","delta":"$text","elapsed_ms":$time}"""
+        decoder.receive(json).events.forEach(send)
+    }
+
+    private fun TestScope.capture(ms: Int, silent: Boolean = false) {
+        val audio = ByteArray(pipeline.captureBytes) { if (silent) 0 else 4 }
+        repeat(ms / 40) {
+            testScheduler.advanceTimeBy(40)
+            assertTrue(pipeline.offerPcm(audio, audio.size))
+        }
+    }
+
+    @Test fun accumulatingLagResyncsAtSentenceBreakAndRejectsLateCallbacks() = scope.runTest {
+        val old = connected()
+        capture(2_000)
+        old.caption("먼저!", "1200")
+        capture(4_000)
+        old.caption("기차는", "3000")
+        capture(1_000)
+        old.caption(" 30분", "3600")
+        capture(1_000)
+        old.caption(" 뒤에", "4200")
+        assertTrue(pipeline.isReady)
+        capture(400)
+        old.caption(" 출발합니다!", "4400")
+        assertFalse(pipeline.isReady)
+        assertTrue(old.aborted)
+        assertEquals("기차는 30분 뒤에 출발합니다!", messages.last())
+        val recovery = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        // A planned handover needn't spend the first 500 ms in network failure backoff.
+        val fresh = links.last()
+        assertNotSame(old, fresh)
+        fresh.send(CloudCaptionEvent.Ready)
+        assertTrue(recovery.await())
+        old.caption("이전 연결", "4600")
+        assertEquals(0, fresh.frames)
+        capture(800)
+        fresh.caption("지금!", "400")
+        assertEquals(listOf("기차는 30분 뒤에 출발합니다!", "지금!"), messages.takeLast(2))
+        assertTrue(errors.isEmpty())
+        pipeline.abort()
+    }
+
+    @Test fun theFirstSevereSampleDoesNotSplitANumberOrNegation() = scope.runTest {
+        val link = connected()
+        capture(5_000)
+        for ((word, offset) in listOf("계산" to 2000, " 결과" to 2800, "는" to 3600, " 약" to 4400)) {
+            link.caption(word, offset.toString())
+            capture(1_000)
+        }
+        link.caption(" 3.", "4600")
+        capture(1_000)
+        link.caption("14가", "4800")
+        capture(400)
+        link.caption(" 아닙니다.", "9600")
+        assertTrue(pipeline.isReady)
+        assertEquals("계산 결과는 약 3.14가 아닙니다.", messages.last())
+        pipeline.abort()
+    }
+
+    @Test fun fiveMinutesOfContinuousSpeechIncludingShortStallsKeepEverySentence() = scope.runTest {
+        val link = connected()
+        repeat(300) { second ->
+            capture(1_000)
+            // Delayed packets catch up in a burst without skipping decimal or negative words.
+            if (second % 30 == 0 && second != 0) {
+                for (late in 3 downTo 1) link.caption("늦은 대사!", ((second - late) * 1000).toString())
+            }
+            if (second % 30 < 27 || second >= 297) {
+                link.caption("3.", (second * 1000).toString())
+                link.caption("14가 아닙니다!", (second * 1000).toString())
+            }
+        }
+        assertEquals(7_500, link.frames)
+        assertEquals(300, messages.count { it.endsWith("!") })
+        assertEquals(273, messages.count { it == "3.14가 아닙니다!" })
+        assertTrue(pipeline.isReady)
+        assertEquals(0, draftsCleared)
+        pipeline.abort()
+    }
+
+    @Test fun stopDrainAndDelayedCallbacksCannotRestartCapture() = scope.runTest {
+        val link = connected()
+        capture(6_000)
+        link.caption("지금", "1000")
+        capture(1_000)
+        link.caption(" 출발하지", "1600")
+        capture(1_000)
+        pipeline.endInput()
+        link.caption(" 마세요!", "2200")
+        assertTrue(pipeline.finish())
+        assertEquals("지금 출발하지 마세요!", messages.last())
+        assertEquals(1, links.size)
+        assertFalse(pipeline.awaitReady())
+    }
+
+    @Test fun repeatedOffsetsStallsAndMissingTimingDoNotCostAnyText() = scope.runTest {
+        val link = connected()
+        capture(7_000)
+        for (time in listOf("200", "200", "200", "200", "null", "\"200\"", "-1", "1.5", "999999")) {
+            link.caption("아", time)
+            capture(800)
+        }
+        link.caption("니에요!", "14000")
+        assertEquals("아".repeat(9) + "니에요!", messages.last())
+        assertTrue(pipeline.isReady)
+        pipeline.abort()
+    }
+
+    @Test fun catchingUpAndLateWordsDuringSilenceNeverCauseAReset() = scope.runTest {
+        val link = connected()
+        capture(8_000)
+        for (time in listOf(1000, 3000, 5000, 7000, 9000, 11000)) {
+            link.caption("맞아요!", time.toString())
+            capture(1_000)
+        }
+        capture(7_000, silent = true)
+        repeat(6) {
+            link.caption("다음!", (12000 + it * 600).toString())
+            capture(800, silent = true)
+        }
+        assertEquals(12, messages.size)
+        assertTrue(pipeline.isReady)
+        pipeline.abort()
+    }
+
+    @Test fun persistentFiveSecondLagWithoutPunctuationCannotGrowIndefinitely() = scope.runTest {
+        val link = connected()
+        capture(6_000)
+        repeat(7) {
+            if (!pipeline.isReady) return@repeat
+            link.caption("계속", (1000 + it * 600).toString())
+            if (pipeline.isReady) capture(800)
+        }
+        assertFalse(pipeline.isReady)
+        assertEquals(1, draftsCleared)
+        val newLink = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        testScheduler.advanceTimeBy(501)
+        val second = links.last()
+        second.send(CloudCaptionEvent.Ready)
+        assertTrue(newLink.await())
+        capture(6_000)
+        repeat(8) {
+            second.caption("다시!", (1000 + it * 600).toString())
+            capture(800)
+        }
+        assertTrue(pipeline.isReady)
+        assertEquals(1, draftsCleared)
+        pipeline.abort()
     }
 
     @Test fun terminalErrorRacingWithRejectedAudioIsNotRetriedAsAConnectionLoss() = scope.runTest {

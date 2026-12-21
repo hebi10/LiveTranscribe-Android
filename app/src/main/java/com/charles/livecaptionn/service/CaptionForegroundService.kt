@@ -408,6 +408,13 @@ class CaptionForegroundService : Service() {
                         if (it.sessionId == captionSessionId) retainCompletedCaptions(it) else it
                     }
                 },
+                onResync = {
+                    app.container.runtimeStore.update {
+                        if (it.sessionId == captionSessionId) it.copy(
+                            infoMessage = "최신 음성에 자막을 다시 맞추는 동안 일부 대사가 생략될 수 있습니다."
+                        ) else it
+                    }
+                },
                 onFailure = { message ->
                     serviceScope.launch {
                         if (captionSessionActive.get() && app.container.runtimeStore.state.value.sessionId == captionSessionId) {
