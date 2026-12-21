@@ -182,9 +182,10 @@ internal class ComicService : Service() {
         val overlay = ComicOverlay(this).also { layer = it }
         val recognizer = ComicOcr(session.source).also { ocr = it }
         local = !session.online
-        val translator = ComicTranslation(session.online) { texts ->
-            if (session.online) app.cloudCaptionClient.translateComic(session.source, texts)
-            else listOf(app.translationRepository.translate(texts.single(), session.source, "ko", false))
+        val translator = if (session.online) {
+            ComicTranslation(online = true) { texts -> app.cloudCaptionClient.translateComic(session.source, texts) }
+        } else {
+            offlineComicTranslation(scope, app.translationRepository, session.source)
         }
         frames = ComicFrames(scope, input, recognizer, translator, overlay, ::status, ::end)
         virtual = checkNotNull(capture.createVirtualDisplay("Comic", w, h, resources.displayMetrics.densityDpi,

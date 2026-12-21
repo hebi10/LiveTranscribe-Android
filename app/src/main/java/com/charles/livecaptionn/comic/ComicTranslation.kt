@@ -1,10 +1,32 @@
 package com.charles.livecaptionn.comic
 
+import com.charles.livecaptionn.translation.TranslationRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal class ComicRateLimited(val retryAllowed: Boolean = true) : java.io.IOException()
+
+internal fun offlineComicTranslation(
+    scope: CoroutineScope, repository: TranslationRepository, source: String
+): ComicTranslation {
+    // The same serial native worker will reuse the model for the first confirmed page.
+    scope.launch {
+        try {
+            repository.prewarm(source, "ko")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The first real request retries loading and reports any persistent error.
+        }
+    }
+    return ComicTranslation(online = false) { texts ->
+        listOf(repository.translate(texts.single(), source, "ko", false))
+    }
+}
 
 internal class ComicTranslation(
     private val online: Boolean,
