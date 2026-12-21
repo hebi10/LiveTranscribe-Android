@@ -87,17 +87,26 @@ internal class ComicMotion {
         release: (Frame) -> Unit,
     ): List<ComicBlock>? {
         val page = pendingId ?: return null
-        suspend fun retryEmpty(blocks: List<ComicBlock>, checked: Frame): List<ComicBlock>? {
-            if (!current(page)) return null
-            if (blocks.isNotEmpty()) return blocks
-
-            // A still reader may emit its small correction once while OCR owns the previous frame.
-            val newest = capture() ?: return blocks
-            return try {
-                if (samePixels(checked, newest)) blocks.takeIf { current(page) }
-                else recognize(newest).takeIf { current(page) }
+        suspend fun recoverEmpty(initial: List<ComicBlock>, checked: Frame): List<ComicBlock>? {
+            var blocks = initial
+            var lastRead = checked
+            try {
+                while (blocks.isEmpty() && current(page)) {
+                    // Readers can emit one last small correction while local OCR is busy.
+                    // Wait before each subsequent retry so animations cannot drive rapid reads.
+                    if (lastRead !== checked) delay(QUIET_MS)
+                    val newest = capture() ?: break
+                    try {
+                        if (samePixels(lastRead, newest) || !current(page)) break
+                        blocks = recognize(newest)
+                    } finally {
+                        if (lastRead !== checked) release(lastRead)
+                        lastRead = newest
+                    }
+                }
+                return blocks.takeIf { current(page) }
             } finally {
-                release(newest)
+                if (lastRead !== checked) release(lastRead)
             }
         }
 
@@ -110,7 +119,7 @@ internal class ComicMotion {
             try {
                 if (pendingId != page) return null
                 // A prior native read may have kept us waiting beyond the quiet window.
-                if (claim(nowMs()) == page) return retryEmpty(recognize(image), image)
+                if (claim(nowMs()) == page) return recoverEmpty(recognize(image), image)
                 supervisorScope {
                     val preview = async { recognize(image) }
                     delay(quietAt - nowMs())
@@ -125,7 +134,7 @@ internal class ComicMotion {
                             preview.cancelAndJoin()
                             latest to recognize(latest)
                         }
-                        retryEmpty(blocks, checked)
+                        recoverEmpty(blocks, checked)
                     } finally {
                         if (latest != null) release(latest)
                     }

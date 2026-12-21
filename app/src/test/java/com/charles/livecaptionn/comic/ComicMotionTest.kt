@@ -213,6 +213,40 @@ class ComicMotionTest {
         assertFalse(motion.current(revision))
     }
 
+    @Test fun emptyRecognitionFollowsNewFramesThatArriveDuringASecondRead() = runTest {
+        val motion = ComicMotion()
+        motion.update(frame, 0)
+        var pending: String? = "first"
+        val readFrames = mutableListOf<String>()
+        val released = mutableListOf<String>()
+        val blocks = motion.readPage(
+            nowMs = { testScheduler.currentTime },
+            capture = { pending.also { pending = null } },
+            recognize = { captured ->
+                readFrames += captured
+                when (captured) {
+                    "first" -> {
+                        delay(210)
+                        pending = "loading"
+                        emptyList()
+                    }
+                    "loading" -> {
+                        delay(210)
+                        pending = "dialogue"
+                        emptyList()
+                    }
+                    else -> listOf(ComicBlock("Let's go!", 10, 40, 80, 100))
+                }
+            },
+            samePixels = { a, b -> a == b },
+            release = { released += it },
+        )
+        assertEquals("Let's go!", blocks?.single()?.text)
+        assertEquals(listOf("first", "loading", "dialogue"), readFrames)
+        assertEquals(readFrames.toSet(), released.toSet())
+        assertEquals(readFrames.size, released.size)
+    }
+
     @Test fun emptyPageRecoversFromSmallTextWithoutFollowingItsOwnHint() {
         val motion = ComicMotion()
         val blank = IntArray(64 * 96) { 255 }
