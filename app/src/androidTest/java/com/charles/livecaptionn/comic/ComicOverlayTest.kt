@@ -22,6 +22,7 @@ import com.charles.livecaptionn.MainActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,7 +33,7 @@ class ComicOverlayTest {
     @get:Rule val activity = ActivityScenarioRule(MainActivity::class.java)
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
-    @Test fun tapAndDragReachTheReaderThroughOneTranslatedWindow() {
+    @Before fun allowDebugOverlay() {
         val context = instrumentation.targetContext
         assertEquals("com.hebi.livetranslate.debug", context.packageName)
         if (!Settings.canDrawOverlays(context)) {
@@ -41,6 +42,53 @@ class ComicOverlayTest {
             )).bufferedReader().use { it.readText() }
         }
         assertTrue(Settings.canDrawOverlays(context))
+    }
+
+    @Test fun overlappingSourcesKeepTheInkOfBothTranslations() {
+        val first = ComicBlock("이리 와!", 150, 280, 210, 360)
+        val second = first.copy(text = "잠깐만!")
+        lateinit var overlay: ComicOverlay
+        activity.scenario.onActivity {
+            overlay = ComicOverlay(instrumentation.targetContext)
+            overlay.show(listOf(first), 360, 640)
+        }
+        try {
+            instrumentation.waitForIdleSync()
+            activity.scenario.onActivity {
+                val view = windows().single()
+                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bitmap)
+                val row = IntArray(view.width)
+                fun ink(blocks: List<ComicBlock>): Int {
+                    overlay.show(blocks, 360, 640)
+                    bitmap.eraseColor(Color.TRANSPARENT)
+                    view.draw(canvas)
+                    var total = 0
+                    for (y in 0 until bitmap.height) {
+                        bitmap.getPixels(row, 0, row.size, 0, y, row.size, 1)
+                        total += row.count { Color.alpha(it) > 128 && Color.red(it) < 128 }
+                    }
+                    return total
+                }
+                try {
+                    val firstInk = ink(listOf(first))
+                    val secondInk = ink(listOf(second))
+                    assertTrue(firstInk > 0 && secondInk > 0)
+                    // Allow for rounding differences in glyph rasterization after moving a label.
+                    val combined = ink(listOf(first, second))
+                    assertTrue("Lost ink: $combined of ${firstInk + secondInk}",
+                        combined >= (firstInk + secondInk) * 0.95)
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        } finally {
+            activity.scenario.onActivity { overlay.close() }
+        }
+    }
+
+    @Test fun tapAndDragReachTheReaderThroughOneTranslatedWindow() {
+        val context = instrumentation.targetContext
         val display = Point()
         val received = mutableListOf<Int>()
         var overlay: ComicOverlay? = null

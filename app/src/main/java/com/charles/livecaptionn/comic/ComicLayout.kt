@@ -1,6 +1,5 @@
 package com.charles.livecaptionn.comic
 
-import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.sqrt
 
@@ -31,38 +30,76 @@ internal data class ComicBox(val left: Int, val top: Int, val right: Int, val bo
         return maxOf(width, ceil(columns * em).toInt()).coerceAtMost(available)
     }
 
-    fun place(
-        wantedWidth: Int, wantedHeight: Int, screenWidth: Int, screenHeight: Int, occupied: List<ComicBox>
-    ): ComicBox {
-        val w = wantedWidth.coerceIn(width, screenWidth)
-        val h = wantedHeight.coerceIn(height, screenHeight)
-        fun fit(x: Int, y: Int): ComicBox {
-            // Keep the entire original text inside the backdrop even in crowded panels.
-            val l = x.coerceIn(maxOf(0, right - w), minOf(left, screenWidth - w))
-            val t = y.coerceIn(maxOf(0, bottom - h), minOf(top, screenHeight - h))
-            return ComicBox(l, t, l + w, t + h)
-        }
-        val centered = fit((left + right - w) / 2, (top + bottom - h) / 2)
-        val conflicts = occupied.filter { centered.overlap(it) > 0 }
-        if (conflicts.isEmpty()) return centered
+    fun padded(padding: Int, screenWidth: Int, screenHeight: Int) = ComicBox(
+        maxOf(0, left - padding), maxOf(0, top - padding),
+        minOf(screenWidth, right + padding), minOf(screenHeight, bottom + padding)
+    )
 
-        // Prefer the nearest clear side.
-        val candidates = mutableListOf(centered)
-        for (other in conflicts) {
-            candidates += fit(other.left - w, centered.top)
-            candidates += fit(other.right, centered.top)
-            candidates += fit(centered.left, other.top - h)
-            candidates += fit(centered.left, other.bottom)
-        }
-        return candidates.minWith(
-            compareBy<ComicBox> { candidate -> occupied.sumOf { candidate.overlap(it) } }
-                .thenBy { abs(it.left - centered.left) + abs(it.top - centered.top) }
-        )
+    fun centered(wantedWidth: Int, wantedHeight: Int, bounds: ComicBox): ComicBox {
+        val w = minOf(wantedWidth, bounds.width)
+        val h = minOf(wantedHeight, bounds.height)
+        val x = ((left + right - w) / 2).coerceIn(bounds.left, bounds.right - w)
+        val y = ((top + bottom - h) / 2).coerceIn(bounds.top, bounds.bottom - h)
+        return ComicBox(x, y, x + w, y + h)
     }
 
-    private fun overlap(other: ComicBox): Int =
-        (minOf(right, other.right) - maxOf(left, other.left)).coerceAtLeast(0) *
-            (minOf(bottom, other.bottom) - maxOf(top, other.top)).coerceAtLeast(0)
+    /** Place only the padded translation. The original has its own fixed backdrop. */
+    fun place(
+        wantedWidth: Int, wantedHeight: Int, screenWidth: Int, screenHeight: Int, occupied: List<ComicBox>
+    ): ComicBox? {
+        val ideal = centered(wantedWidth, wantedHeight, ComicBox(0, 0, screenWidth, screenHeight))
+        if (occupied.none(ideal::intersects)) return ideal
+
+        // A closest free position is centered or flush with a neighbor on each axis.
+        // Combine both axes: a gap in a corner can be bounded by two different labels.
+        val xs = mutableSetOf(ideal.left)
+        val ys = mutableSetOf(ideal.top)
+        for (other in occupied) {
+            xs += other.right
+            xs += other.left - ideal.width
+            ys += other.bottom
+            ys += other.top - ideal.height
+        }
+        var nearest: ComicBox? = null
+        var bestDistance = Long.MAX_VALUE
+        for (x in xs) {
+            if (x < 0 || x + ideal.width > screenWidth) continue
+            for (y in ys) {
+                if (y < 0 || y + ideal.height > screenHeight) continue
+                val dx = (x - ideal.left).toLong()
+                val dy = (y - ideal.top).toLong()
+                val distance = dx * dx + dy * dy
+                if (distance >= bestDistance) continue
+                val candidate = ComicBox(x, y, x + ideal.width, y + ideal.height)
+                if (occupied.any(candidate::intersects)) continue
+                nearest = candidate
+                bestDistance = distance
+            }
+        }
+        return nearest
+    }
+
+    private fun intersects(other: ComicBox) =
+        left < other.right && right > other.left && top < other.bottom && bottom > other.top
+
+    fun captureMasks(label: ComicBox): List<ComicBox> {
+        if (!intersects(label)) return listOf(this, label)
+        return listOf(ComicBox(minOf(left, label.left), minOf(top, label.top),
+            maxOf(right, label.right), maxOf(bottom, label.bottom)))
+    }
+}
+
+/** Only for pages where a measured translation cannot fit anywhere without a collision. */
+internal fun comicReadingSlots(count: Int, width: Int, height: Int, minRowHeight: Int): List<ComicBox> {
+    val maxRows = (height / minRowHeight).coerceAtLeast(1)
+    val columns = (count + maxRows - 1) / maxRows
+    val rows = (count + columns - 1) / columns
+    return List(count) { i ->
+        val row = i / columns
+        val column = i % columns
+        ComicBox(column * width / columns, row * height / rows,
+            (column + 1) * width / columns, (row + 1) * height / rows)
+    }
 }
 
 /** Prefer Korean word breaks inside a tall balloon when they fit the available height. */
