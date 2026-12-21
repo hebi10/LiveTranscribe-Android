@@ -1,6 +1,7 @@
 package com.charles.livecaptionn
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.ParcelFileDescriptor
@@ -17,6 +18,8 @@ import android.widget.TextView
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.charles.livecaptionn.comic.ComicBlock
+import com.charles.livecaptionn.comic.ComicOverlay
 import com.charles.livecaptionn.data.SettingsRepository
 import com.charles.livecaptionn.overlay.OverlayCaptionMessage
 import com.charles.livecaptionn.overlay.OverlayController
@@ -37,6 +40,7 @@ import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -74,22 +78,71 @@ internal fun View.visibleOverlayChildren(): Sequence<View> = sequence {
     }
 }
 
-/** Real WindowManager overlays with synthetic captions. No microphone, projection or network. */
+/** Real WindowManager overlays with synthetic captions and comic text. No microphone, projection or network. */
 @RunWith(AndroidJUnit4::class)
 class OverlayVisualCaptureTest {
     @get:Rule val activity = ActivityScenarioRule(MainActivity::class.java)
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
-    @Test fun captureCompactExpandedAndMinimizedPopupStates() {
+    @Before fun allowDebugOverlay() {
         val context = instrumentation.targetContext
         assertEquals("com.hebi.livetranslate.debug", context.packageName)
+        val permissionOutput = readShell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
+        assertTrue("Emulator overlay permission required: $permissionOutput", Settings.canDrawOverlays(context))
+    }
+
+    @Test fun overlappingComicSourcesKeepBothKoreanTranslationsVisible() {
+        val first = ComicBlock("이리 와!", 150, 280, 210, 360)
+        val second = first.copy(text = "잠깐만!")
+        var overlay: ComicOverlay? = null
+        try {
+            activity.scenario.onActivity {
+                val comic = ComicOverlay(instrumentation.targetContext)
+                overlay = comic
+                comic.show(listOf(first), 360, 640)
+            }
+            instrumentation.waitForIdleSync()
+            activity.scenario.onActivity {
+                val comic = requireNotNull(overlay)
+                val view = WindowInspector.getGlobalWindowViews().single {
+                    (it.layoutParams as? WindowManager.LayoutParams)?.type ==
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                }
+                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bitmap)
+                val row = IntArray(view.width)
+                fun countDarkText(blocks: List<ComicBlock>): Int {
+                    comic.show(blocks, 360, 640)
+                    bitmap.eraseColor(Color.TRANSPARENT)
+                    view.draw(canvas)
+                    var total = 0
+                    for (y in 0 until bitmap.height) {
+                        bitmap.getPixels(row, 0, row.size, 0, y, row.size, 1)
+                        total += row.count { Color.alpha(it) > 128 && Color.red(it) < 128 }
+                    }
+                    return total
+                }
+                try {
+                    val firstInk = countDarkText(listOf(first))
+                    val secondInk = countDarkText(listOf(second))
+                    assertTrue("Each translation must draw visible text", firstInk > 0 && secondInk > 0)
+                    val combined = countDarkText(listOf(first, second))
+                    // Moving a label can change rasterization slightly, but can't hide a line.
+                    assertTrue("Lost ink: $combined of ${firstInk + secondInk}",
+                        combined >= (firstInk + secondInk) * 0.95)
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        } finally {
+            activity.scenario.onActivity { overlay?.close() }
+        }
+    }
+
+    @Test fun captureCompactExpandedAndMinimizedPopupStates() {
+        val context = instrumentation.targetContext
         val output = File(context.getExternalFilesDir(null), "overlay-captures")
         assertTrue(output.isDirectory || output.mkdirs())
-        val permissionOutput = ParcelFileDescriptor.AutoCloseInputStream(
-            instrumentation.uiAutomation.executeShellCommand(
-                "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
-        ).bufferedReader().use { it.readText() }
-        assertTrue("Emulator overlay permission required: $permissionOutput", Settings.canDrawOverlays(context))
 
         val defaults = CaptionSettings()
         val prefs = MutableStateFlow(defaults)

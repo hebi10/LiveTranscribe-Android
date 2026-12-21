@@ -22,6 +22,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** One drawing surface per projection session. The reader underneath owns every gesture. */
@@ -60,26 +61,21 @@ internal class ComicOverlay(context: Context) {
         if (closed) return
         val padding = (4 * layer.resources.displayMetrics.density).roundToInt()
             .coerceAtMost((minOf(screen.x, screen.y) - 1) / 2)
-        val occupied = mutableListOf<ComicBox>()
         val appearing = layer.letters.isEmpty()
-        val letters = blocks.mapNotNull { block ->
+        val dialogue = blocks.mapNotNull { block ->
             if (block.text.isBlank()) return@mapNotNull null
             val source = ComicBox(block.left, block.top, block.right, block.bottom)
                 .project(frameWidth, frameHeight, screen.x, screen.y) ?: return@mapNotNull null
-            val width = source.textWidth(block.text.length, sp(15), screen.x - 2 * padding)
-            val layout = typeset(block, width, source.height, screen.y - 2 * padding)
-            val box = source.place(width + 2 * padding, maxOf(layout.height, source.height) + 2 * padding,
-                screen.x, screen.y, occupied)
-            occupied += box
-            Lettering(box, layout, block.dark, source)
+            block to source
         }
-        if (letters.isEmpty()) return hide()
+        if (dialogue.isEmpty()) return hide()
+        val letters = arrange(dialogue, padding)
 
         if (!attached) {
             windows.addView(layer, parameters())
             attached = true
         }
-        mask = occupied.mapNotNull { box ->
+        mask = letters.flatMap { it.backdrop.captureMasks(it.box) }.mapNotNull { box ->
             box.project(screen.x, screen.y, frameWidth, frameHeight)?.let {
                 Rect(it.left, it.top, it.right, it.bottom)
             }
@@ -138,6 +134,35 @@ internal class ComicOverlay(context: Context) {
     private fun sp(size: Int) = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_SP, size.toFloat(), layer.resources.displayMetrics)
 
+    private fun arrange(dialogue: List<Pair<ComicBlock, ComicBox>>, padding: Int): List<Lettering> {
+        val occupied = mutableListOf<ComicBox>()
+        return dialogue.map { (block, source) ->
+            val width = source.textWidth(block.text.length, sp(15), screen.x - 2 * padding)
+            val layout = typeset(block, width, source.height, screen.y - 2 * padding)
+            val box = source.place(layout.inkWidth() + 2 * padding, layout.height + 2 * padding,
+                screen.x, screen.y, occupied) ?: return reflow(dialogue, padding)
+            occupied += box
+            Lettering(box, layout, block.dark, source.padded(padding, screen.x, screen.y))
+        }
+    }
+
+    // On dense pages, give each translation a separate area and measure its lines again.
+    private fun reflow(dialogue: List<Pair<ComicBlock, ComicBox>>, padding: Int): List<Lettering> {
+        val minRow = (sp(15) * 1.5f).roundToInt() + 2 * padding
+        val slots = comicReadingSlots(dialogue.size, screen.x, screen.y, minRow)
+        return dialogue.mapIndexed { i, (block, source) ->
+            val slot = slots[i]
+            val inset = minOf(padding, (minOf(slot.width, slot.height) - 1) / 2)
+            val height = slot.height - 2 * inset
+            val layout = typeset(block, slot.width - 2 * inset, height, height)
+            val box = source.centered(layout.inkWidth() + 2 * inset, layout.height + 2 * inset, slot)
+            Lettering(box, layout, block.dark, source.padded(padding, screen.x, screen.y))
+        }
+    }
+
+    // StaticLayout.width is the wrapping limit, often much wider than the centered lines.
+    private fun StaticLayout.inkWidth() = ceil((0 until lineCount).maxOf { getLineWidth(it) }).toInt()
+
     private fun typeset(block: ComicBlock, width: Int, height: Int, available: Int): StaticLayout {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (block.dark) Color.rgb(242, 242, 242) else Color.BLACK
@@ -175,7 +200,7 @@ internal class ComicOverlay(context: Context) {
 }
 
 private data class Lettering(
-    val box: ComicBox, val layout: StaticLayout, val dark: Boolean, val source: ComicBox,
+    val box: ComicBox, val layout: StaticLayout, val dark: Boolean, val backdrop: ComicBox,
 )
 
 private class LetteringView(context: Context) : View(context) {
@@ -194,31 +219,24 @@ private class LetteringView(context: Context) : View(context) {
         getLocationOnScreen(offset)
         val screen = canvas.save()
         canvas.translate(-offset[0].toFloat(), -offset[1].toFloat())
-        for ((box, layout, dark, source) in letters) {
+        // Every original must be covered before drawing any Korean text. A later source
+        // can extend underneath an earlier translation, even when the labels are disjoint.
+        for (letter in letters) drawBackground(canvas, letter.backdrop, letter.dark)
+        for ((box, layout, dark) in letters) {
             val saved = canvas.save()
             canvas.clipRect(box.left, box.top, box.right, box.bottom)
-            backgroundPaint.color = if (dark) Color.rgb(22, 22, 24) else Color.WHITE
-            // Tall columns often sit inside an oval. Keep the wider horizontal backing
-            // at the translated lines, away from the curved inked edges of the balloon.
-            if (source.height > source.width * 1.5f) {
-                val pad = radius / 2
-                canvas.drawRoundRect(source.left - pad, source.top - pad, source.right + pad,
-                    source.bottom + pad, radius, radius, backgroundPaint)
-                val center = (box.top + box.bottom) / 2f
-                val halfHeight = layout.height / 2f + pad
-                val halfWidth = (0 until layout.lineCount).maxOf { layout.getLineWidth(it) } / 2f + pad
-                val x = (box.left + box.right) / 2f
-                canvas.drawRoundRect(x - halfWidth, center - halfHeight, x + halfWidth, center + halfHeight,
-                    radius, radius, backgroundPaint)
-            } else {
-                canvas.drawRoundRect(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(),
-                    box.bottom.toFloat(), radius, radius, backgroundPaint)
-            }
+            drawBackground(canvas, box, dark)
             canvas.translate(box.left + (box.width - layout.width) / 2f,
                 box.top + (box.height - layout.height) / 2f)
             layout.draw(canvas)
             canvas.restoreToCount(saved)
         }
         canvas.restoreToCount(screen)
+    }
+
+    private fun drawBackground(canvas: Canvas, box: ComicBox, dark: Boolean) {
+        backgroundPaint.color = if (dark) Color.rgb(22, 22, 24) else Color.WHITE
+        canvas.drawRoundRect(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(),
+            box.bottom.toFloat(), radius, radius, backgroundPaint)
     }
 }
