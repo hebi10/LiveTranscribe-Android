@@ -7,7 +7,7 @@ enum class CloudCaptionTask {
 
 sealed interface CloudCaptionEvent {
     data object Ready : CloudCaptionEvent
-    data class Delta(val text: String, val id: String?) : CloudCaptionEvent
+    data class Delta(val text: String, val id: String?, val elapsedMs: Long? = null) : CloudCaptionEvent
     data class Final(val text: String, val id: String) : CloudCaptionEvent
     data object Closed : CloudCaptionEvent
     data class Error(val code: String) : CloudCaptionEvent

@@ -18,10 +18,15 @@ internal class CloudSpeechPipeline(
     private val publish: (Long, String, Boolean) -> Unit,
     private val discardDrafts: () -> Unit,
     private val onFailure: (String) -> Unit,
+    private val onResync: () -> Unit = {},
     val diagnostics: CaptionConnectionDiagnostics? = null,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
-    private class Connection(val buffer: CloudCaptionBuffer, val captureAllowed: () -> Boolean) {
+    private class Connection(
+        val buffer: CloudCaptionBuffer,
+        val captureAllowed: () -> Boolean,
+        val sync: TranslationSync?
+    ) {
         val readiness = CompletableDeferred<Boolean>()
         lateinit var session: CloudCaptionSession
         var readyAt: Long? = null
@@ -42,6 +47,7 @@ internal class CloudSpeechPipeline(
     private var inputEnabled = true
     private var ended = false
     private var drainFailed = false
+    private var lastResyncAt: Long? = null
 
     // 16 kHz mono PCM16. Only translation streams continuously, independent of ASR turn boundaries.
     val captureBytes = if (task == CloudCaptionTask.TRANSLATE) 40 * 32 else 100 * 32
@@ -120,7 +126,8 @@ internal class CloudSpeechPipeline(
     }
 
     private fun startConnection(captureAllowed: () -> Boolean): Connection {
-        val connection = Connection(CloudCaptionBuffer(task, nextId, publish), captureAllowed)
+        val connection = Connection(CloudCaptionBuffer(task, nextId, publish), captureAllowed,
+            if (task == CloudCaptionTask.TRANSLATE) TranslationSync() else null)
         connection.session = createSession(task, language) { event -> receive(connection, event) }
         current = connection
         if (!connection.session.start()) fail(connection, "config")
@@ -130,7 +137,10 @@ internal class CloudSpeechPipeline(
     fun offerPcm(audio: ByteArray, length: Int): Boolean = synchronized(lock) {
         val connection = current ?: return@synchronized false
         if (!inputEnabled || !connection.ready) return@synchronized false
-        if (connection.session.offerPcm(audio, length)) return@synchronized true
+        if (connection.session.offerPcm(audio, length)) {
+            connection.sync?.sent(audio, length)
+            return@synchronized true
+        }
         fail(connection, "connection")
         false
     }
@@ -199,7 +209,10 @@ internal class CloudSpeechPipeline(
                 connection.readyAt = now
                 connection.readiness.complete(true)
             }
-            is CloudCaptionEvent.Delta -> if (connection.ready) connection.buffer.delta(event)
+            is CloudCaptionEvent.Delta -> if (connection.ready) {
+                connection.buffer.delta(event)
+                if (inputEnabled && connection.sync != null) checkSync(connection, event.elapsedMs)
+            }
             is CloudCaptionEvent.Final -> if (connection.ready) connection.buffer.final(event)
             CloudCaptionEvent.Closed -> {
                 if (inputEnabled) {
@@ -215,7 +228,21 @@ internal class CloudSpeechPipeline(
         Unit
     }
 
-    private fun fail(connection: Connection, code: String) = synchronized(lock) {
+    private fun checkSync(connection: Connection, elapsedMs: Long?) {
+        val now = nowMs()
+        if (lastResyncAt?.let { now - it < RESYNC_COOLDOWN_MS } == true) return
+        if (recovery != null && now - checkNotNull(connection.readyAt) < STABLE_MS) return
+        val complete = connection.buffer.atSentenceEnd
+        if (connection.sync?.shouldResync(elapsedMs, now, complete) != true) return
+        if (complete) connection.buffer.finish()
+        lastResyncAt = now
+        onResync()
+        // Use the same single-owner, consent-checked recovery as a blocked send.
+        // It drops drafts and recorder backlog, and rejects callbacks from this connection.
+        fail(connection, "backpressure", resync = true)
+    }
+
+    private fun fail(connection: Connection, code: String, resync: Boolean = false) = synchronized(lock) {
         if (current !== connection) return@synchronized
         val cause = connection.session.failureCode ?: code
         if (!inputEnabled || cause !in RECOVERABLE) {
@@ -231,7 +258,7 @@ internal class CloudSpeechPipeline(
             stopFailed(retry.cause)
             return@synchronized
         }
-        retry.nextAttemptAt = now + RETRY_DELAYS_MS[retry.attempts]
+        retry.nextAttemptAt = if (resync && retry.attempts == 0) now else now + RETRY_DELAYS_MS[retry.attempts]
         detach()
         discardDrafts()
     }
@@ -263,6 +290,7 @@ internal class CloudSpeechPipeline(
         const val READY_TIMEOUT_MS = RELAY_STARTUP_TIMEOUT_MS + 1_000L
         const val RECOVERY_MS = 10_000L
         const val STABLE_MS = 10_000L
+        const val RESYNC_COOLDOWN_MS = 60_000L
         const val NETWORK_CHECK_MS = 250L
         val RETRY_DELAYS_MS = longArrayOf(500L, 1_000L, 2_000L)
         val RECOVERABLE = setOf("connection", "server", "backpressure", "renew")

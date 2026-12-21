@@ -86,6 +86,65 @@ class CaptionTranslationQueueTest {
         assertEquals(listOf("running", "pending 7", "pending 8"), translated)
     }
 
+    @Test fun liveWorkerCatchesUpOnlyWhenFreshSpeechSupersedesAStaleBacklog() = runTest {
+        val outputs = mutableListOf<String>()
+        val dropped = mutableListOf<String>()
+        val queue = CaptionTranslationQueue<String>(this, nowMs = { testScheduler.currentTime },
+            isCaptureLive = { true }, onFinalDropped = dropped::add) {
+            if (it == "active") delay(6_000)
+            outputs += it
+        }
+        queue.submitFinal("active")
+        runCurrent()
+        queue.submitFinal("stale")
+        advanceTimeBy(5_500)
+        queue.submitFinal("latest")
+        advanceTimeBy(501)
+        assertTrue(queue.finish())
+        assertEquals(listOf("active", "latest"), outputs)
+        assertEquals(listOf("stale"), dropped)
+    }
+
+    @Test fun stopStillAcceptsRecognitionTailWithoutSkippingAnOlderFinal() = runTest {
+        val outputs = mutableListOf<String>()
+        val dropped = mutableListOf<String>()
+        var capturing = true
+        val queue = CaptionTranslationQueue<String>(this, nowMs = { testScheduler.currentTime },
+            isCaptureLive = { capturing }, onFinalDropped = dropped::add) {
+            if (it == "active") delay(6_000)
+            outputs += it
+        }
+        queue.submitFinal("active")
+        runCurrent()
+        queue.submitFinal("waiting")
+        advanceTimeBy(5_500)
+        capturing = false
+        assertTrue(queue.submitFinal("recognition tail"))
+        advanceTimeBy(501)
+        assertTrue(queue.finish())
+        assertEquals(listOf("active", "waiting", "recognition tail"), outputs)
+        assertTrue(dropped.isEmpty())
+    }
+
+    @Test fun keepEveryFinalWhenThePairIsCloseOrThereIsNoNewSpeech() = runTest {
+        for (secondAt in listOf(400L, 4_900L)) {
+            val outputs = mutableListOf<String>()
+            val queue = CaptionTranslationQueue<String>(this, nowMs = { testScheduler.currentTime },
+                isCaptureLive = { true }) {
+                if (it == "active") delay(if (secondAt == 400L) 8_000 else 4_999)
+                outputs += it
+            }
+            queue.submitFinal("active")
+            runCurrent()
+            queue.submitFinal("first")
+            advanceTimeBy(secondAt)
+            queue.submitFinal("second")
+            advanceTimeBy(8_001)
+            assertTrue(queue.finish())
+            assertEquals(listOf("active", "first", "second"), outputs)
+        }
+    }
+
     @Test fun overflowReportsEachOldestPendingFinalOutsideQueueLock() = runTest {
         val translated = mutableListOf<String>()
         val dropped = mutableListOf<String>()

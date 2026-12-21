@@ -52,6 +52,7 @@ internal class StreamingSttEngine(
     private val onRecognitionLatency: (Long, Long) -> Unit = { _, _ -> },
     private val onRevisionConflict: () -> Unit = {},
     private val cloud: CloudSpeechPipeline? = null,
+    private val isCaptureLive: () -> Boolean = { true },
     private val offlineTiming: OfflineSpeechTiming = OfflineSpeechTiming.BASELINE
 ) : SpeechEngine {
 
@@ -120,6 +121,7 @@ internal class StreamingSttEngine(
                 pipeline = OfflineSpeechPipeline(
                     session = openedSession,
                     capture = signals,
+                    isCaptureLive = { ownerContext.isActive && isCaptureLive() },
                     timing = offlineTiming,
                     onResult = onResult,
                     onSkippedAudio = onSkippedAudio,

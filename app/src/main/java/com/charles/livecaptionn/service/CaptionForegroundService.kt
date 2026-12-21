@@ -93,7 +93,8 @@ class CaptionForegroundService : Service() {
     private var ownedSessionId: Long? = null
     private var startupAttemptSessionId: Long? = null
     private var onlineStartRequested = false
-    private var stopping = false
+    @Volatile private var stopping = false
+    private fun isCaptureLive() = !stopping && captionSessionActive.get()
     private var translationReleased = false
     /** Read by capture callbacks; initialized before speech starts. */
     @Volatile private var stableCaptions = true
@@ -408,6 +409,13 @@ class CaptionForegroundService : Service() {
                         if (it.sessionId == captionSessionId) retainCompletedCaptions(it) else it
                     }
                 },
+                onResync = {
+                    app.container.runtimeStore.update {
+                        if (it.sessionId == captionSessionId) it.copy(
+                            infoMessage = "최신 음성에 자막을 다시 맞추는 동안 일부 대사가 생략될 수 있습니다."
+                        ) else it
+                    }
+                },
                 onFailure = { message ->
                     serviceScope.launch {
                         if (captionSessionActive.get() && app.container.runtimeStore.state.value.sessionId == captionSessionId) {
@@ -422,6 +430,7 @@ class CaptionForegroundService : Service() {
                 audioSource = currentAudioSource,
                 mediaProjection = mediaProjection,
                 languageCode = sttLanguageCode,
+                isCaptureLive = ::isCaptureLive,
                 offlineTiming = OfflineSpeechTiming.select(BuildConfig.DEBUG && !online,
                     intent.getStringExtra(EXTRA_DEBUG_OFFLINE_TIMING)),
                 onSkippedAudio = {
@@ -489,6 +498,7 @@ class CaptionForegroundService : Service() {
     private fun startTranslationQueue(captionSessionId: Long) {
         translationQueue = CaptionTranslationQueue(
                 CoroutineScope(serviceScope.coroutineContext + Dispatchers.IO),
+                isCaptureLive = ::isCaptureLive,
                 onFinalDropped = { request ->
                     app.container.runtimeStore.update {
                         if (it.sessionId == captionSessionId && pauseController.accepts(request.captureGeneration))
