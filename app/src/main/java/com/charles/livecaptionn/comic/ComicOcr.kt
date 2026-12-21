@@ -1,7 +1,9 @@
 package com.charles.livecaptionn.comic
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
@@ -16,10 +18,10 @@ import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-private const val MAX_OCR_LINES = 192
 private val direct = Executor { it.run() }
 
 /** Reuse one bundled recognizer for the selected language across scroll stops. */
@@ -34,27 +36,61 @@ internal class ComicOcr(private val source: String) : Closeable {
     )
 
     suspend fun read(bitmap: Bitmap): List<ComicBlock> = withContext(Dispatchers.Default) {
-        ensureActive()
+        val width = bitmap.width
+        val height = bitmap.height
+        val blocks = groupComicText(source, width, height, recognize(bitmap, bitmap, null))
+        if (blocks.isNotEmpty()) return@withContext blocks
+
+        // ML Kit can miss small type even when the entire capture is enlarged. Retry only
+        // empty pages, one overlapping strip at a time, without retaining any page images.
+        val length = maxOf(width, height)
+        val count = (length + 959) / 960
+        val lines = mutableListOf<ComicBlock>()
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        for (index in 0 until count) {
+            ensureActive()
+            val start = maxOf(0, length * index / count - 64)
+            val end = minOf(length, length * (index + 1) / count + 64)
+            val area = if (height >= width) Rect(0, start, width, end) else Rect(start, 0, end, height)
+            val zoom = Bitmap.createBitmap(area.width() * 2, area.height() * 2, Bitmap.Config.ARGB_8888)
+            try {
+                Canvas(zoom).drawBitmap(bitmap, area, Rect(0, 0, zoom.width, zoom.height), paint)
+                lines += recognize(zoom, bitmap, area)
+            } finally {
+                zoom.recycle()
+            }
+        }
+        groupComicText(source, width, height, lines)
+    }
+
+    private suspend fun recognize(input: Bitmap, original: Bitmap, area: Rect?): List<ComicBlock> {
+        currentCoroutineContext().ensureActive()
         // InputImage borrows the caller's bitmap. Even on cancellation, wait for
         // ML Kit to finish using its pixels before the caller can recycle it.
         val result = suspendCoroutine<Text> { continuation ->
-            recognizer.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener(direct) { task ->
+            recognizer.process(InputImage.fromBitmap(input, 0)).addOnCompleteListener(direct) { task ->
                 if (task.isSuccessful) continuation.resume(task.result)
                 else continuation.resumeWithException(task.exception ?: CancellationException("OCR cancelled"))
             }
         }
-        ensureActive()
-        val lines = result.textBlocks.asSequence().flatMap { it.lines.asSequence() }
-            .take(MAX_OCR_LINES)
+        currentCoroutineContext().ensureActive()
+        return result.textBlocks.asSequence().flatMap { it.lines.asSequence() }
             .mapNotNull { line ->
-                val box = line.boundingBox ?: return@mapNotNull null
+                val raw = line.boundingBox ?: return@mapNotNull null
+                val box = if (area == null) raw else {
+                    // Ignore text clipped by an internal seam. The adjacent strip has the overlap.
+                    if ((area.top > 0 && raw.top <= 2) || (area.left > 0 && raw.left <= 2) ||
+                        (area.bottom < original.height && raw.bottom >= input.height - 2) ||
+                        (area.right < original.width && raw.right >= input.width - 2)) return@mapNotNull null
+                    Rect(area.left + raw.left / 2, area.top + raw.top / 2,
+                        area.left + (raw.right + 1) / 2, area.top + (raw.bottom + 1) / 2)
+                }
                 // Latin OCR can report the inset of the first glyph rather than its left edge.
                 // Include its side bearings in the backdrop without joining the adjacent bubble.
                 val bleed = if (source == "en") box.height() / 3 else 0
                 ComicBlock(line.text, box.left - bleed, box.top, box.right + bleed,
-                    box.bottom, bitmap.isDark(box))
+                    box.bottom, original.isDark(box))
             }.toList()
-        groupComicText(source, bitmap.width, bitmap.height, lines)
     }
 
     override fun close() = recognizer.close()

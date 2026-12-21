@@ -5,6 +5,7 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.media.ImageReader
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -48,7 +49,7 @@ class ComicFramesTest {
         val ocr = ComicOcr("ja")
         lateinit var overlay: ComicOverlay
         lateinit var pipeline: ComicFrames
-        fun draw(dialogue: Boolean, blink: Boolean = false) {
+        fun draw(dialogue: Boolean, blink: Boolean = false, lateText: Boolean = false) {
             val canvas = frames.surface.lockCanvas(null)
             try {
                 canvas.drawColor(Color.WHITE)
@@ -63,7 +64,15 @@ class ComicFramesTest {
                     }
                 }
                 if (!dialogue) canvas.drawRect(10f, 0f, 30f, 960f, paint)
-                if (blink) canvas.drawRect(580f, 30f, 610f, 80f, paint)
+                if (lateText) {
+                    paint.textSize = 24f
+                    canvas.drawText("またね", 295f, 520f, paint)
+                }
+                if (blink) {
+                    // Simulate both a blinking badge and the status strip above the reading area.
+                    canvas.drawRect(580f, 30f, 610f, 80f, paint)
+                    canvas.drawRect(50f, 20f, 200f, 30f, paint)
+                }
             } finally {
                 frames.surface.unlockCanvasAndPost(canvas)
             }
@@ -77,7 +86,7 @@ class ComicFramesTest {
                     complete.await()
                     text.map { "곧 도착해." }
                 }
-                pipeline = ComicFrames(scope, frames, ocr, translator, overlay, { visible.offer(it) },
+                pipeline = ComicFrames(scope, frames, ocr::read, translator, overlay, { visible.offer(it) },
                     { visible.offer("실패 " + it) })
                 pipeline.setVisible(true)
             }
@@ -98,10 +107,81 @@ class ComicFramesTest {
             assertTrue(visible.poll(6, TimeUnit.SECONDS).orEmpty().contains("확대"))
             activity.scenario.onActivity {
                 assertTrue("No dialogue must show a touch-through hint", overlay.covered.isNotEmpty())
+            }
+            // A reader can finish loading a short line after the initial, blank page.
+            draw(dialogue = false, lateText = true)
+            assertEquals("말풍선을 번역하고 있습니다.", visible.poll(6, TimeUnit.SECONDS))
+            assertEquals("스크롤을 멈추면 다음 대사를 번역합니다.", visible.poll(6, TimeUnit.SECONDS))
+            activity.scenario.onActivity {
+                assertTrue(overlay.covered.any { it.contains(320, 510) })
                 pipeline.setVisible(false)
                 assertTrue(overlay.covered.isEmpty())
             }
-            assertEquals(2, attempts.get())
+            assertEquals(3, attempts.get())
+        } finally {
+            instrumentation.runOnMainSync {
+                scope.cancel()
+                pipeline.close()
+                overlay.close()
+                frames.close()
+                ocr.close()
+            }
+        }
+    }
+    @Test fun aSingleFrameWithSmallTextIsRecoveredWhileBlankRecognitionIsStillRunning() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        assertEquals("com.hebi.livetranslate.debug", context.packageName)
+        if (!Settings.canDrawOverlays(context)) {
+            ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
+                "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow"
+            )).bufferedReader().use { it.readText() }
+        }
+        val frames = ImageReader.newInstance(640, 960, PixelFormat.RGBA_8888, 4)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val reading = CountDownLatch(1)
+        val resumeBlankRead = CompletableDeferred<Unit>()
+        val statuses = LinkedBlockingQueue<String>()
+        val painter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textLocale = Locale.JAPAN
+            textSize = 24f
+        }
+        val ocr = ComicOcr("ja")
+        lateinit var overlay: ComicOverlay
+        lateinit var pipeline: ComicFrames
+        fun draw(hasDialogue: Boolean) {
+            val canvas = frames.surface.lockCanvas(null)
+            try {
+                canvas.drawColor(Color.WHITE)
+                if (hasDialogue) canvas.drawText("またね", 295f, 520f, painter)
+            } finally {
+                frames.surface.unlockCanvasAndPost(canvas)
+            }
+        }
+        try {
+            activity.scenario.onActivity {
+                overlay = ComicOverlay(context)
+                val translator = ComicTranslation(online = true) { texts -> texts.map { "또 보자." } }
+                pipeline = ComicFrames(scope, frames, { bitmap ->
+                    reading.countDown()
+                    resumeBlankRead.await()
+                    ocr.read(bitmap)
+                }, translator, overlay, { statuses.offer(it) }, { statuses.offer("실패 " + it) })
+                pipeline.setVisible(true)
+            }
+            draw(hasDialogue = false)
+            assertTrue(reading.await(6, TimeUnit.SECONDS))
+            // Let the initial frame reach the quiet boundary while OCR is deliberately held.
+            SystemClock.sleep(ComicMotion.QUIET_MS)
+            draw(hasDialogue = true)
+            SystemClock.sleep(3 * ComicMotion.SAMPLE_MS)
+            resumeBlankRead.complete(Unit)
+            assertEquals("말풍선을 번역하고 있습니다.", statuses.poll(8, TimeUnit.SECONDS))
+            assertEquals("스크롤을 멈추면 다음 대사를 번역합니다.", statuses.poll(8, TimeUnit.SECONDS))
+            activity.scenario.onActivity {
+                assertTrue(overlay.covered.any { it.contains(320, 510) })
+            }
         } finally {
             instrumentation.runOnMainSync {
                 scope.cancel()

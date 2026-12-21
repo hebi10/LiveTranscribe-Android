@@ -14,16 +14,23 @@ internal class ComicMotion {
     private var changedAt = 0L
     private var revision = 0L
     private var claimed = false
+    private var waitingForDialogue = false
     private val reading = Mutex()
     private var interruptedPreview = false
 
     val pendingId: Long? get() = revision.takeIf { reference != null && !claimed }
 
+    fun noDialogue(id: Long) {
+        if (current(id)) waitingForDialogue = true
+    }
+
     fun update(frame: IntArray, nowMs: Long, covered: BooleanArray? = null): Boolean {
         val old = reference
         if (old != null && old.size == frame.size) {
             // Compare against the last *accepted* frame. Slow drags must not look stationary.
-            val threshold = maxOf(3, frame.size / 400)
+            // A blank loading page can gain just one short line. Give that change a
+            // fresh quiet window without cancelling a page that already has text.
+            val threshold = if (waitingForDialogue) 1 else maxOf(3, frame.size / 400)
             var count = 0
             var left = COLS
             var right = -1
@@ -31,7 +38,7 @@ internal class ComicMotion {
             var bottom = -1
             // A blinking control confined to one tiny area must not keep cancelling a still page.
             // Changes spread across the page still invalidate sparse ink immediately.
-            var localized = frame.size == COLS * ROWS
+            var localized = !waitingForDialogue && frame.size == COLS * ROWS
             for (i in frame.indices) {
                 if (covered?.get(i) == true || abs(old[i] - frame[i]) <= 24) continue
                 count++
@@ -54,6 +61,7 @@ internal class ComicMotion {
         revision++
         changedAt = nowMs
         claimed = false
+        waitingForDialogue = false
         return true
     }
 
@@ -79,6 +87,20 @@ internal class ComicMotion {
         release: (Frame) -> Unit,
     ): List<ComicBlock>? {
         val page = pendingId ?: return null
+        suspend fun retryEmpty(blocks: List<ComicBlock>, checked: Frame): List<ComicBlock>? {
+            if (!current(page)) return null
+            if (blocks.isNotEmpty()) return blocks
+
+            // A still reader may emit its small correction once while OCR owns the previous frame.
+            val newest = capture() ?: return blocks
+            return try {
+                if (samePixels(checked, newest)) blocks.takeIf { current(page) }
+                else recognize(newest).takeIf { current(page) }
+            } finally {
+                release(newest)
+            }
+        }
+
         val quietAt = changedAt + QUIET_MS
         val startAt = if (interruptedPreview) quietAt else changedAt + 2 * SAMPLE_MS
         delay((startAt - nowMs()).coerceAtLeast(1L))
@@ -88,7 +110,7 @@ internal class ComicMotion {
             try {
                 if (pendingId != page) return null
                 // A prior native read may have kept us waiting beyond the quiet window.
-                if (claim(nowMs()) == page) return recognize(image).takeIf { current(page) }
+                if (claim(nowMs()) == page) return retryEmpty(recognize(image), image)
                 supervisorScope {
                     val preview = async { recognize(image) }
                     delay(quietAt - nowMs())
@@ -97,13 +119,13 @@ internal class ComicMotion {
                     try {
                         if (pendingId != page || claim(nowMs()) != page) return@supervisorScope null
                         // A small glyph or punctuation change can be invisible to the motion grid.
-                        val blocks = if (latest == null || samePixels(image, latest)) {
-                            preview.await()
+                        val (checked, blocks) = if (latest == null || samePixels(image, latest)) {
+                            image to preview.await()
                         } else {
                             preview.cancelAndJoin()
-                            recognize(latest)
+                            latest to recognize(latest)
                         }
-                        blocks.takeIf { current(page) }
+                        retryEmpty(blocks, checked)
                     } finally {
                         if (latest != null) release(latest)
                     }
@@ -117,6 +139,7 @@ internal class ComicMotion {
     fun reset() {
         reference = null
         claimed = false
+        waitingForDialogue = false
         interruptedPreview = false
         revision++
     }

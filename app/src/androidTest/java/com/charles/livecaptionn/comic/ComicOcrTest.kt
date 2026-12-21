@@ -14,6 +14,58 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ComicOcrTest {
+    @Test fun aParagraphTallerThanOneRelayEntryStillHasDialogue() = runBlocking {
+        val page = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(page)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 38f }
+            canvas.drawColor(Color.WHITE)
+            repeat(9) { line ->
+                canvas.drawText("Tomorrow we will return to the station.", 100f, 420f + line * 46, paint)
+            }
+            val blocks = ComicOcr("en").use { it.read(page) }
+            assertTrue("The paragraph was discarded", blocks.sumOf { it.text.length } > 240)
+            assertTrue(blocks.any { it.top < 420 } && blocks.any { it.bottom > 770 })
+        } finally {
+            page.recycle()
+        }
+    }
+
+    @Test fun smallTypeOnAnOtherwiseEmptyFrameReturnsToItsOriginalLocation() = runBlocking {
+        val page = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(page)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 10f }
+            canvas.drawColor(Color.WHITE)
+            canvas.drawText("Hello again", 488f, 1260f, paint)
+            val blocks = ComicOcr("en").use { it.read(page) }
+            assertTrue("Missing small dialogue or wrong scale: $blocks", blocks.any {
+                it.text.contains("Hello", true) && it.left in 475..495 && it.top in 1238..1258 &&
+                    it.right in 525..585 && it.bottom in 1256..1266
+            })
+        } finally {
+            page.recycle()
+        }
+    }
+
+    @Test fun readsTheLastLineOfADensePage() = runBlocking {
+        val page = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(page)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 38f }
+            canvas.drawColor(Color.WHITE)
+            repeat(16) { line ->
+                canvas.drawText("Please come back soon", 118f, 150f + line * 100, paint)
+            }
+            canvas.drawText("See you tomorrow", 120f, 1770f, paint)
+            val blocks = ComicOcr("en").use { it.read(page) }
+            assertEquals(17, blocks.size)
+            assertTrue(blocks.last().text.contains("tomorrow", true) && blocks.last().top > 1700)
+        } finally {
+            page.recycle()
+        }
+    }
+
     @Test fun readsEnglishInCaptureCoordinatesWithLightAndDarkBackgrounds() = runBlocking {
         val bitmap = Bitmap.createBitmap(840, 600, Bitmap.Config.ARGB_8888)
         try {

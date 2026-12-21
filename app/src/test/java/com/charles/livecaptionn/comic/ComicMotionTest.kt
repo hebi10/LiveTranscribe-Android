@@ -213,6 +213,21 @@ class ComicMotionTest {
         assertFalse(motion.current(revision))
     }
 
+    @Test fun emptyPageRecoversFromSmallTextWithoutFollowingItsOwnHint() {
+        val motion = ComicMotion()
+        val blank = IntArray(64 * 96) { 255 }
+        val line = blank.copyOf().apply { this[2300] = 0 }
+        assertTrue(motion.update(blank, 0))
+        motion.noDialogue(requireNotNull(motion.claim(280)))
+        assertFalse(motion.update(blank, 300))
+        assertFalse(motion.update(line, 400, BooleanArray(blank.size) { it == 2300 }))
+        assertTrue(motion.update(line, 500))
+        assertNull(motion.claim(779))
+        val page = requireNotNull(motion.claim(780))
+        assertFalse(motion.update(blank, 900))
+        assertTrue(motion.current(page))
+    }
+
     @Test fun slowDriftAccumulatesRelativeToLastAcceptedImage() {
         val motion = ComicMotion()
         motion.update(frame, 1)

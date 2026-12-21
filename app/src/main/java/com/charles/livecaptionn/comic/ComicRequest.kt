@@ -6,6 +6,10 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
+internal const val COMIC_REQUEST_ITEMS = 12
+internal const val COMIC_LINE_CHARS = 180
+internal const val COMIC_REQUEST_CHARS = 1200
+
 internal val comicLanguages = linkedMapOf("ja" to "일본어", "en" to "영어", "zh" to "중국어")
 
 private fun validLine(value: String, limit: Int) = value.isNotBlank() && value.length <= limit &&
@@ -15,8 +19,8 @@ internal fun comicRequest(
     source: String, texts: List<String>, installation: String,
     nonce: String = UUID.randomUUID().toString()
 ): ByteArray {
-    require(source in comicLanguages && texts.size in 1..12)
-    require(texts.all { validLine(it, 180) } && texts.sumOf { it.length } <= 1200)
+    require(source in comicLanguages && texts.size in 1..COMIC_REQUEST_ITEMS)
+    require(texts.all { validLine(it, COMIC_LINE_CHARS) } && texts.sumOf { it.length } <= COMIC_REQUEST_CHARS)
     for (id in listOf(installation, nonce)) {
         val uuid = UUID.fromString(id)
         require(uuid.toString() == id && uuid.version() == 4 && uuid.variant() == 2)
@@ -33,7 +37,7 @@ internal fun comicHash(body: ByteArray): String {
 }
 
 internal fun readComicReply(body: String, expected: Int): List<String>? {
-    if (expected !in 1..12 || body.length > 32768) return null
+    if (expected !in 1..COMIC_REQUEST_ITEMS || body.length > 32768) return null
     return try {
         val obj = JSONObject(body)
         if (obj.length() != 1) return null
