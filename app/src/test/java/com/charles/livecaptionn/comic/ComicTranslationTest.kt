@@ -1,14 +1,67 @@
 package com.charles.livecaptionn.comic
 
-import org.junit.Assert.*
-import org.junit.Test
-
+import com.charles.livecaptionn.translation.TranslationRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
 
 class ComicTranslationTest {
     private val first = ComicBlock("Go!", 10, 40, 80, 100)
     private val second = ComicBlock("Wait!", 110, 40, 180, 100)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun offlineModelLoadsDuringRecognitionWithoutTranslatingAnyDraft() = runTest {
+        var ready = false
+        val translated = mutableListOf<String>()
+        val repository = object : TranslationRepository {
+            override suspend fun prewarm(sourceCode: String, targetCode: String) {
+                assertEquals("ja", sourceCode)
+                assertEquals("ko", targetCode)
+                delay(250)
+                ready = true
+            }
+
+            override suspend fun translate(text: String, sourceCode: String, targetCode: String,
+                                           autoDetect: Boolean): String {
+                if (!ready) prewarm(sourceCode, targetCode)
+                translated += text
+                return "안 돼!"
+            }
+        }
+        val translator = offlineComicTranslation(this, repository, "ja")
+        delay(280)
+        assertTrue(translated.isEmpty())
+        translator.run(listOf(first.copy(text = "ダメ！"))) {
+            assertEquals("안 돼!", it.single().text)
+        }
+        assertEquals(listOf("ダメ！"), translated)
+        assertEquals(280L, testScheduler.currentTime)
+    }
+
+    @Test fun failedWarmupStillLetsTheFirstConfirmedTextLoadTheModel() = runTest {
+        var attempted = false
+        val repository = object : TranslationRepository {
+            override suspend fun prewarm(sourceCode: String, targetCode: String) {
+                attempted = true
+                error("model unavailable during warmup")
+            }
+
+            override suspend fun translate(text: String, sourceCode: String, targetCode: String,
+                                           autoDetect: Boolean): String {
+                check(attempted && !autoDetect)
+                assertEquals("en" to "ko", sourceCode to targetCode)
+                return "가!"
+            }
+        }
+        val translator = offlineComicTranslation(this, repository, "en")
+        delay(280)
+        val results = mutableListOf<String>()
+        translator.run(listOf(first)) { results += it.single().text }
+        assertEquals(listOf("가!"), results)
+    }
 
     @Test fun oneBatchPerScreenDeduplicatesAndReusesTextAtNewLocations() = runTest {
         val calls = mutableListOf<List<String>>()

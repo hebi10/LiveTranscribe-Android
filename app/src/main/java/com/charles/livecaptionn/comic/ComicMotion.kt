@@ -1,6 +1,12 @@
 package com.charles.livecaptionn.comic
 
 import kotlin.math.abs
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Main-thread page ownership. A quiet page is claimed once, even if the display stops emitting frames. */
 internal class ComicMotion {
@@ -8,6 +14,10 @@ internal class ComicMotion {
     private var changedAt = 0L
     private var revision = 0L
     private var claimed = false
+    private val reading = Mutex()
+    private var interruptedPreview = false
+
+    val pendingId: Long? get() = revision.takeIf { reference != null && !claimed }
 
     fun update(frame: IntArray, nowMs: Long, covered: BooleanArray? = null): Boolean {
         val old = reference
@@ -38,6 +48,8 @@ internal class ComicMotion {
             }
             if (localized || count < threshold) return false
         }
+        // After one false start, avoid running OCR at every brief pause in a slow drag.
+        if (!claimed && reading.isLocked) interruptedPreview = true
         reference = frame
         revision++
         changedAt = nowMs
@@ -48,20 +60,71 @@ internal class ComicMotion {
     fun claim(nowMs: Long): Long? {
         if (reference == null || claimed || nowMs - changedAt < QUIET_MS) return null
         claimed = true
+        interruptedPreview = false
         return revision
     }
 
     fun current(id: Long) = id == revision && claimed
 
+    /**
+     * Read locally after two sample intervals, but withhold text until the full quiet window.
+     * A cancelled native recognizer can still own its input. Serialize reads and wait for
+     * the child to finish before recycling the image, including when the user scrolls.
+     */
+    suspend fun <Frame : Any> readPage(
+        nowMs: () -> Long,
+        capture: suspend () -> Frame?,
+        recognize: suspend (Frame) -> List<ComicBlock>,
+        samePixels: suspend (Frame, Frame) -> Boolean,
+        release: (Frame) -> Unit,
+    ): List<ComicBlock>? {
+        val page = pendingId ?: return null
+        val quietAt = changedAt + QUIET_MS
+        val startAt = if (interruptedPreview) quietAt else changedAt + 2 * SAMPLE_MS
+        delay((startAt - nowMs()).coerceAtLeast(1L))
+        return reading.withLock {
+            if (pendingId != page) return null
+            val image = capture() ?: return null
+            try {
+                if (pendingId != page) return null
+                // A prior native read may have kept us waiting beyond the quiet window.
+                if (claim(nowMs()) == page) return recognize(image).takeIf { current(page) }
+                supervisorScope {
+                    val preview = async { recognize(image) }
+                    delay(quietAt - nowMs())
+                    if (pendingId != page) return@supervisorScope null
+                    val latest = capture()
+                    try {
+                        if (pendingId != page || claim(nowMs()) != page) return@supervisorScope null
+                        // A small glyph or punctuation change can be invisible to the motion grid.
+                        val blocks = if (latest == null || samePixels(image, latest)) {
+                            preview.await()
+                        } else {
+                            preview.cancelAndJoin()
+                            recognize(latest)
+                        }
+                        blocks.takeIf { current(page) }
+                    } finally {
+                        if (latest != null) release(latest)
+                    }
+                }
+            } finally {
+                release(image)
+            }
+        }
+    }
+
     fun reset() {
         reference = null
         claimed = false
+        interruptedPreview = false
         revision++
     }
 
     companion object {
         const val COLS = 64
         const val ROWS = 96
+        const val SAMPLE_MS = 65L
         const val QUIET_MS = 280L
     }
 }

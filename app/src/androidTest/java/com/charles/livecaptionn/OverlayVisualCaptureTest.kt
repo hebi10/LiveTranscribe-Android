@@ -3,6 +3,7 @@ package com.charles.livecaptionn
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -19,6 +20,8 @@ import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.comic.ComicBlock
+import com.charles.livecaptionn.comic.ComicMotion
+import com.charles.livecaptionn.comic.ComicOcr
 import com.charles.livecaptionn.comic.ComicOverlay
 import com.charles.livecaptionn.data.SettingsRepository
 import com.charles.livecaptionn.overlay.OverlayCaptionMessage
@@ -30,12 +33,14 @@ import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.ui.l10n.KoreanUiStrings
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,6 +94,49 @@ class OverlayVisualCaptureTest {
         assertEquals("com.hebi.livetranslate.debug", context.packageName)
         val permissionOutput = readShell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
         assertTrue("Emulator overlay permission required: $permissionOutput", Settings.canDrawOverlays(context))
+    }
+
+    @Test fun earlyComicReadMatchesDirectOcrOfEachConfirmedPage() = runBlocking {
+        fun page(language: String, text: String) = Bitmap.createBitmap(840, 480, Bitmap.Config.ARGB_8888).also {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = 60f
+                textLocale = Locale.forLanguageTag(language)
+            }
+            Canvas(it).apply {
+                drawColor(Color.WHITE)
+                drawText(text, 150f, 250f, paint)
+            }
+        }
+        for ((language, text) in listOf("ja" to "こんにちは世界", "zh" to "今天天气很好", "en" to "Hello world")) {
+            ComicOcr(language).use { ocr ->
+                val sample = page(language, text)
+                val baseline = try { ocr.read(sample) } finally { sample.recycle() }
+                assertTrue(language, baseline.any { it.text.contains(text.take(3), ignoreCase = true) })
+                for (initial in listOf(text, "15")) {
+                    val first = page(language, initial)
+                    val last = page(language, text)
+                    try {
+                        val motion = ComicMotion()
+                        motion.update(intArrayOf(120), 0)
+                        var now = 0L
+                        val result = motion.readPage(
+                            nowMs = { now },
+                            capture = {
+                                if (now == 0L) first.also { now = 130L } else last.also { now = 280L }
+                            },
+                            recognize = ocr::read,
+                            samePixels = { a, b -> a.sameAs(b) },
+                            release = Bitmap::recycle,
+                        )
+                        assertEquals(language, baseline, result)
+                        assertTrue(first.isRecycled && last.isRecycled)
+                    } finally {
+                        if (!first.isRecycled) first.recycle()
+                        if (!last.isRecycled) last.recycle()
+                    }
+                }
+            }
+        }
     }
 
     @Test fun overlappingComicSourcesKeepBothKoreanTranslationsVisible() {

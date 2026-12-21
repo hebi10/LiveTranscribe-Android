@@ -9,15 +9,18 @@ import android.os.SystemClock
 import java.io.Closeable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * All mutable state lives on the main looper. Hold at most one candidate frame, never a
- * recording. Only inspect a small luma grid during a scroll. A timer also handles readers
- * that stop emitting frames the instant the page stops moving.
+ * All mutable state lives on the main looper. Keep only the newest pending image
+ * alongside the local OCR candidate. The quiet timer also handles readers that
+ * stop emitting frames the instant the page stops moving.
  */
 internal class ComicFrames(
     private val scope: CoroutineScope,
@@ -40,7 +43,6 @@ internal class ComicFrames(
         queued = false
         guard { sample() }
     }
-    private val settle = Runnable { guard { accept() } }
     private var lastHint: String? = null
     fun isReadingHint(message: String): Boolean = lastHint == message
     private val dismissHint = Runnable { if (!closed) overlay.hide() }
@@ -79,7 +81,7 @@ internal class ComicFrames(
         try {
             if (!active) return
             val now = SystemClock.uptimeMillis()
-            nextSample = now + 65L
+            nextSample = now + ComicMotion.SAMPLE_MS
             val plane = image.planes[0]
             val bytes = plane.buffer
             val mask = overlay.covered
@@ -99,29 +101,42 @@ internal class ComicFrames(
             }
             if (motion.update(luma, now, ignore)) {
                 invalidate()
-                handler.postAtTime(settle, now + ComicMotion.QUIET_MS)
-            } else if (pending == null) return
-            pending?.close()
-            pending = image
+                pending = image
+                recognize(image.width, image.height)
+            } else if (motion.pendingId != null) {
+                pending?.close()
+                pending = image
+            }
         } finally {
             if (pending !== image) image.close()
         }
     }
 
-    private fun accept() {
-        // Flush any queued motion before deciding that the page is stable.
+    private suspend fun capture(): Bitmap? {
+        // Flush queued motion before both OCR and the final quiet check. A new page
+        // cancels this job synchronously and must retain its own pending image.
         sample()
-        val page = motion.claim(SystemClock.uptimeMillis()) ?: return
-        val image = pending ?: return
+        currentCoroutineContext().ensureActive()
+        val image = pending ?: return null
         pending = null
-        val bitmap = image.use { it.toComicBitmap() }
-        val width = bitmap.width
-        val height = bitmap.height
+        return image.use { it.toComicBitmap() }
+    }
+
+    private fun recognize(width: Int, height: Int) {
+        val page = motion.pendingId ?: return
         translating = scope.launch {
             var progress: Job? = null
             var showingProgress = false
             try {
-                val blocks = try { ocr.read(bitmap) } finally { bitmap.recycle() }
+                val blocks = motion.readPage(
+                    nowMs = SystemClock::uptimeMillis,
+                    capture = ::capture,
+                    recognize = ocr::read,
+                    samePixels = { first, latest ->
+                        withContext(Dispatchers.Default) { first.sameAs(latest) }
+                    },
+                    release = Bitmap::recycle,
+                ) ?: return@launch
                 ensureActive()
                 if (!motion.current(page)) return@launch
                 if (blocks.isEmpty()) {
@@ -160,7 +175,9 @@ internal class ComicFrames(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (motion.current(page)) onFailure("만화 번역을 중지했습니다. 번역 방식을 확인하고 다시 시작해 주세요.")
+                if (motion.current(page) || motion.pendingId == page) {
+                    onFailure("만화 번역을 중지했습니다. 번역 방식을 확인하고 다시 시작해 주세요.")
+                }
             } catch (_: LinkageError) {
                 if (motion.current(page)) onFailure("이 기기에서 문자 인식 모델을 열지 못했습니다.")
             } finally {
@@ -185,7 +202,6 @@ internal class ComicFrames(
 
     private fun invalidate() {
         handler.removeCallbacks(dismissHint)
-        handler.removeCallbacks(settle)
         pending?.close()
         pending = null
         translating?.cancel()

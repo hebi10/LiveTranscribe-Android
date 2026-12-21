@@ -1,11 +1,164 @@
 package com.charles.livecaptionn.comic
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.*
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ComicMotionTest {
     private val frame = IntArray(1024) { 120 }
     private val moved = IntArray(1024) { if (it % 9 == 0) 230 else 120 }
+
+    @Test fun stillPageOverlapsLocalRecognitionWithSettlingButNeverTranslatesEarly() = runTest {
+        val motion = ComicMotion()
+        val word = ComicBlock("Go!", 10, 40, 80, 100)
+        var pending: ComicBlock? = word
+        val released = mutableListOf<ComicBlock>()
+        val requests = mutableListOf<Pair<Long, String>>()
+        val translator = ComicTranslation(online = true) {
+            requests += testScheduler.currentTime to it.single()
+            listOf("가!")
+        }
+        motion.update(frame, 0)
+        val blocks = motion.readPage(
+            nowMs = { testScheduler.currentTime },
+            capture = { pending.also { pending = null } },
+            recognize = {
+                delay(120)
+                listOf(it)
+            },
+            samePixels = { a, b -> a == b },
+            release = { released += it },
+        )
+        translator.run(requireNotNull(blocks)) { assertEquals("가!", it.single().text) }
+        assertEquals(listOf(280L to "Go!"), requests)
+        assertEquals(listOf(word), released)
+        assertNull(motion.pendingId)
+    }
+
+    @Test fun repeatedIdenticalFrameDoesNotRestartSlowRecognition() = runTest {
+        val motion = ComicMotion()
+        motion.update(frame, 0)
+        val word = ComicBlock("Wait!", 10, 40, 80, 100)
+        val images = ArrayDeque(listOf(word, word.copy()))
+        val released = mutableListOf<ComicBlock>()
+        val blocks = motion.readPage(
+            nowMs = { testScheduler.currentTime },
+            capture = { images.removeFirst() },
+            recognize = {
+                delay(210)
+                listOf(it)
+            },
+            samePixels = { a, b -> a == b },
+            release = { released += it },
+        )
+        assertEquals(listOf(word), blocks)
+        assertEquals(340L, testScheduler.currentTime)
+        assertEquals(2, released.size)
+        assertNotSame(released[0], released[1])
+    }
+
+    @Test fun smallChangeMissedByMotionGridUsesTheLatestTextAndPosition() = runTest {
+        val motion = ComicMotion()
+        motion.update(frame, 0)
+        val original = ComicBlock("15", 10, 40, 80, 100)
+        val corrected = original.copy(text = "16", left = 12)
+        val images = ArrayDeque(listOf(original, corrected))
+        val released = mutableListOf<ComicBlock>()
+        val blocks = motion.readPage(
+            nowMs = { testScheduler.currentTime },
+            capture = { images.removeFirst() },
+            recognize = { listOf(it) },
+            samePixels = { a, b -> a == b },
+            release = { released += it },
+        )
+        assertEquals(listOf(corrected), blocks)
+        assertEquals(setOf(original, corrected), released.toSet())
+    }
+
+    @Test fun interruptedPreviewWaitsOutRepeatedShortScrollPauses() = runTest {
+        val motion = ComicMotion()
+        val reads = mutableListOf<Int>()
+        fun readPage(index: Int) = async {
+            var pending: Int? = index
+            motion.readPage(
+                nowMs = { testScheduler.currentTime },
+                capture = { pending.also { pending = null } },
+                recognize = {
+                    reads += it
+                    listOf(ComicBlock(it.toString(), 10, 40, 80, 100))
+                },
+                samePixels = { a, b -> a == b },
+                release = {},
+            )
+        }
+        motion.update(frame, 0)
+        var job = readPage(0)
+        for (i in 1..8) {
+            delay(160)
+            assertTrue(motion.update(if (i % 2 == 1) moved else frame, testScheduler.currentTime))
+            job.cancel()
+            job = readPage(i)
+        }
+        assertEquals("8", job.await()?.single()?.text)
+        assertEquals(listOf(0, 8), reads)
+        assertEquals(1_560L, testScheduler.currentTime)
+    }
+
+    @Test fun motionFoundByFinalCaptureCannotClaimTheNewPage() = runTest {
+        val motion = ComicMotion()
+        motion.update(frame, 0)
+        val blocks = motion.readPage(
+            nowMs = { testScheduler.currentTime },
+            capture = {
+                if (testScheduler.currentTime >= 280) motion.update(moved, testScheduler.currentTime)
+                frame
+            },
+            recognize = { listOf(ComicBlock("Stale", 10, 40, 80, 100)) },
+            samePixels = { a, b -> a.contentEquals(b) },
+            release = {},
+        )
+        assertNull(blocks)
+        assertNull(motion.claim(559))
+        assertNotNull(motion.claim(560))
+    }
+
+    @Test fun cancellationDoesNotRecycleBorrowedPixelsOrQueueMultipleRecognitions() = runTest {
+        val motion = ComicMotion()
+        motion.update(frame, 0)
+        val releases = mutableMapOf<String, Long>()
+        val reads = mutableMapOf<String, Long>()
+        suspend fun read(text: String): List<ComicBlock>? {
+            var frame: String? = text
+            return motion.readPage(
+                nowMs = { testScheduler.currentTime },
+                capture = { frame.also { frame = null } },
+                recognize = {
+                    reads[it] = testScheduler.currentTime
+                    // Like a native task that owns the bitmap until completion.
+                    if (it == "old") withContext(NonCancellable) { delay(500) }
+                    listOf(ComicBlock(it, 10, 40, 80, 100))
+                },
+                samePixels = { a, b -> a == b },
+                release = { releases[it] = testScheduler.currentTime },
+            )
+        }
+        val old = async { read("old") }
+        delay(160)
+        motion.update(moved, testScheduler.currentTime)
+        old.cancel()
+        val fresh = read("fresh")
+        old.join()
+        assertTrue(old.isCancelled)
+        assertEquals("fresh", fresh?.single()?.text)
+        assertEquals(630L, releases["old"])
+        assertTrue(reads.getValue("fresh") >= releases.getValue("old"))
+    }
 
     @Test fun firstPageWaitsForQuietAndRunsOnlyOnceWithNoNewFrames() {
         val motion = ComicMotion()
