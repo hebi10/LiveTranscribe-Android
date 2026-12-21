@@ -91,10 +91,11 @@ internal class ComicMotion {
             var blocks = initial
             var lastRead = checked
             try {
-                while (blocks.isEmpty() && current(page)) {
+                for (attempt in 0 until EMPTY_PAGE_RETRIES) {
+                    if (blocks.isNotEmpty() || !current(page)) break
                     // Readers can emit one last small correction while local OCR is busy.
-                    // Wait before each subsequent retry so animations cannot drive rapid reads.
-                    if (lastRead !== checked) delay(QUIET_MS)
+                    // Give late text a chance without continuously reading a localized animation.
+                    if (attempt > 0) delay(QUIET_MS)
                     val newest = capture() ?: break
                     try {
                         if (samePixels(lastRead, newest) || !current(page)) break
@@ -158,6 +159,7 @@ internal class ComicMotion {
         const val ROWS = 96
         const val SAMPLE_MS = 65L
         const val QUIET_MS = 280L
+        private const val EMPTY_PAGE_RETRIES = 2
     }
 }
 

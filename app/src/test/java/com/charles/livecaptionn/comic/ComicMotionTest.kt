@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -245,6 +246,28 @@ class ComicMotionTest {
         assertEquals(listOf("first", "loading", "dialogue"), readFrames)
         assertEquals(readFrames.toSet(), released.toSet())
         assertEquals(readFrames.size, released.size)
+    }
+
+    @Test fun animatedEmptyPageReturnsWithoutUnboundedRecognition() = runTest {
+        val motion = ComicMotion()
+        motion.update(frame, 0)
+        var framesCaptured = 0
+        var reads = 0
+        val result = withTimeoutOrNull(1_500) {
+            motion.readPage(
+                nowMs = { testScheduler.currentTime },
+                capture = { (framesCaptured++ - 1).coerceAtLeast(0) },
+                recognize = {
+                    reads++
+                    delay(210)
+                    emptyList()
+                },
+                samePixels = { a, b -> a == b },
+                release = {},
+            )
+        }
+        assertEquals(emptyList<ComicBlock>(), result)
+        assertTrue("Only a few recognition attempts per still page", reads in 2..3)
     }
 
     @Test fun emptyPageRecoversFromSmallTextWithoutFollowingItsOwnHint() {
