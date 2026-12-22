@@ -38,11 +38,12 @@ class ComicPage:
             "additionalProperties": False,
         }
         return {
-            "model": "gpt-5.4-mini",
+            "model": "gpt-6-luna",
             "reasoning": {"effort": "none"},
             "max_output_tokens": 2048,
             "store": False,
-            "prompt_cache_retention": "in_memory",
+            # Explicit mode without breakpoints keeps page text out of the prompt cache.
+            "prompt_cache_options": {"mode": "explicit"},
             "safety_identifier": self.safety_id,
             "instructions": (
                 f"Translate each {self.language} comic speech bubble into concise, natural Korean. "
