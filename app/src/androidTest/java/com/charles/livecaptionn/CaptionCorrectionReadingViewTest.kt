@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.compose.ui.graphics.toArgb
@@ -31,6 +32,32 @@ import org.junit.runner.RunWith
 /** Uses test-only caption strings; no fake audio, translations or Play store evidence. */
 @RunWith(AndroidJUnit4::class)
 class CaptionCorrectionReadingViewTest {
+    @Test fun streamingWordDoesNotDetachEarlierChatRowsOrReplaceTheDraft() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val view = CaptionReadingView(instrumentation.targetContext, CaptionReadingState())
+            val history = (1L..39L).map { OverlayCaptionMessage(it, "", "앞 문장 $it", true, liveTranslation = true) }
+            fun render(text: String, final: Boolean) {
+                val tail = OverlayCaptionMessage(40L, "", text, final, liveTranslation = true)
+                view.render(history + tail, false, 19f, Color.WHITE, Color.LTGRAY, Color.GREEN, recent = false)
+            }
+            render("3.", false)
+            val column = view.getChildAt(0) as LinearLayout
+            val draft = (column.getChildAt(39) as LinearLayout).getChildAt(0) as TextView
+            var detached = 0
+            column.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
+                override fun onChildViewAdded(parent: View, child: View) = Unit
+                override fun onChildViewRemoved(parent: View, child: View) { detached++ }
+            })
+            render("3.14가", false)
+            assertEquals("3.14가", draft.text.toString())
+            render("3.14가 아닙니다.", true)
+            assertEquals("3.14가 아닙니다.", draft.text.toString())
+            assertEquals(0, detached)
+            assertSame(draft, (column.getChildAt(39) as LinearLayout).getChildAt(0))
+        }
+    }
+
     @Test fun streamedKoreanFollowsNewContentAndRespectsManualScroll() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.runOnMainSync {

@@ -12,6 +12,8 @@ import android.widget.TextView
 import com.charles.livecaptionn.overlay.OverlayCaptionMessage
 import com.charles.livecaptionn.overlay.OverlayLineBounds
 import com.charles.livecaptionn.overlay.OverlayRowBounds
+import com.charles.livecaptionn.overlay.measureCaptionDraw
+import com.charles.livecaptionn.overlay.revisesLiveTail
 
 /** Native text layouts expose character offsets, preserving the reading line across reflow. */
 internal class CaptionReadingView(context: Context, private val reader: CaptionReadingState) : ScrollView(context) {
@@ -45,12 +47,22 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
     fun render(messages: List<OverlayCaptionMessage>, showOriginal: Boolean, sizeSp: Float, foreground: Int,
         secondary: Int, correctionColor: Int, focusReading: Boolean = false, recent: Boolean = true) {
         val next = Content(messages, showOriginal, sizeSp, foreground, secondary, correctionColor, focusReading, recent)
-        if (next == content) return // Recognition/status-only emissions never move the reader.
+        val before = content
+        if (next == before) return // Recognition/status-only emissions never move the reader.
         preserve()
         // The first render after recreation must restore its saved anchor, including while following.
         reader.contentChanged(content?.let { it.messages.lastOrNull() != messages.lastOrNull() }
             ?: (reader.position == null))
         content = next
+        if (before != null && messages.revisesLiveTail(before.messages) && before.copy(messages = messages) == next) {
+            // Keep the history attached and let the next layout restore one scroll anchor.
+            val latest = rows.last().translation
+            latest.text = messages.last().translatedText
+            latest.measureCaptionDraw(messages.last())
+            pendingRestore = true
+            requestLayout()
+            return
+        }
         // Fill only short recent captions. Long text keeps its natural height and scroll anchors.
         isFillViewport = recent
         column.gravity = if (recent) Gravity.CENTER_VERTICAL else Gravity.TOP
@@ -85,6 +97,7 @@ internal class CaptionReadingView(context: Context, private val reader: CaptionR
             rows += row
             column.addView(row.container)
         }
+        rows.lastOrNull()?.translation?.measureCaptionDraw(messages.lastOrNull())
         pendingRestore = true
         requestLayout()
     }

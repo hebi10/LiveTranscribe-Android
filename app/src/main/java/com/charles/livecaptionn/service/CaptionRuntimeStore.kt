@@ -24,7 +24,9 @@ data class CaptionRuntimeLine(
     /** Links sentence captions to asynchronous language metadata from the same captured audio. */
     val audioWindowId: Long? = null,
     val correctionRanges: List<CaptionCorrectionRange> = emptyList(),
-    val correctionHighlightUntilMs: Long = 0L
+    val correctionHighlightUntilMs: Long = 0L,
+    /** In-memory timing for a debug translation frame. Absent from history and release builds. */
+    val onTranslationDrawn: (() -> Unit)? = null
 )
 
 /** Bounded in-memory timings. Never records speech or transcript content. */

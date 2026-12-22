@@ -168,7 +168,10 @@ internal class OpenAiRealtimeProtocol(
         if (pcm.isEmpty()) return
         val name = if (task == CloudCaptionTask.TRANSLATE) "session.input_audio_buffer.append"
         else "input_audio_buffer.append"
-        add(JSONObject().put("type", name).put("audio", Base64.getEncoder().encodeToString(pcm)).toString())
+        // Both event names are fixed and basic Base64 contains no quotes, backslashes or
+        // line breaks. Avoid Android JSONStringer escaping '/' in every audio frame.
+        val audio = Base64.getEncoder().encodeToString(pcm)
+        add("""{"type":"$name","audio":"$audio"}""")
     }
 
     private fun delta(message: JSONObject, id: String?): OpenAiProtocolUpdate {

@@ -400,8 +400,9 @@ class CaptionForegroundService : Service() {
                 language = if (task == CaptionTask.TRANSLATE) RecognitionLanguages.AUTO else sttLanguageCode,
                 nextId = lineIdCounter::incrementAndGet,
                 publish = { id, text, final ->
+                    val onDrawn = cloudClient.diagnostics?.onTranslationDrawn
                     app.container.runtimeStore.update {
-                        if (it.sessionId == captionSessionId) applyDirectCaption(it, id, text, final) else it
+                        if (it.sessionId == captionSessionId) applyDirectCaption(it, id, text, final, onDrawn) else it
                     }
                 },
                 discardDrafts = {

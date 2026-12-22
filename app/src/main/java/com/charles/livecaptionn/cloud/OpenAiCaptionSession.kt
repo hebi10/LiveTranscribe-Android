@@ -92,6 +92,7 @@ internal class OpenAiCaptionSession(
     override fun onOpen() {
         val failure = synchronized(lock) {
             if (state != State.CONNECTING || configurationSent) return
+            diagnostics?.opened()
             val code = sendFailureLocked(listOf(protocol.configuration()))
             if (code != null) failLocked(code)
             else {
@@ -164,12 +165,14 @@ internal class OpenAiCaptionSession(
             when (event) {
                 CloudCaptionEvent.Ready -> if (state == State.CONNECTING) {
                     state = State.READY
+                    diagnostics?.ready()
                     // This local rotation is not a provider quota. Never interrupt a final drain.
                     armDeadlineLocked(maxSessionMs, "renew", State.READY)
                     events += event
                 }
 
                 is CloudCaptionEvent.Delta, is CloudCaptionEvent.Final -> {
+                    if (event is CloudCaptionEvent.Delta && event.id == null) diagnostics?.translationReceived()
                     if (state == State.READY || state == State.FINISHING) events += event
                 }
 
@@ -186,10 +189,14 @@ internal class OpenAiCaptionSession(
     private fun sendFailureLocked(messages: List<String>): String? {
         if (messages.isEmpty()) return null
         val current = socket ?: return "connection"
-        val outgoingBytes = messages.sumOf { it.encodeToByteArray().size.toLong() }
-        if (current.queuedBytes > MAX_QUEUED_BYTES - outgoingBytes) return "backpressure"
+        // After configuration only fixed ASCII commands and standard Base64 leave the protocol.
+        val outgoingBytes = messages.sumOf {
+            if (configurationSent) it.length.toLong() else it.encodeToByteArray().size.toLong()
+        }
+        val queuedBytes = current.queuedBytes
+        if (queuedBytes > MAX_QUEUED_BYTES - outgoingBytes) return "backpressure"
         if (!messages.all(current::send)) return "connection"
-        diagnostics?.sent()
+        diagnostics?.sent(queuedBytes)
         return null
     }
 
@@ -217,6 +224,7 @@ internal class OpenAiCaptionSession(
         // before the separate WebSocket callback has reached its owner.
         failureCode = (events.lastOrNull() as? CloudCaptionEvent.Error)?.code
         failureCode?.let { diagnostics?.fail(it, socket) }
+        diagnostics?.end()
         state = State.TERMINAL
         timerScope.cancel()
         return Update(events, socket, finished).also { socket = null }

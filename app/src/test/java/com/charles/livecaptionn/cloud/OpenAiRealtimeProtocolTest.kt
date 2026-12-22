@@ -12,6 +12,20 @@ import org.junit.Test
 
 class OpenAiRealtimeProtocolTest {
     @Test
+    fun fullNegativeSamplesFitTheSameWireBudgetAsSilence() {
+        // Android's JSON encoder can escape every slash in base64. Neither the
+        // upload budget nor the decoded audio should depend on those characters.
+        for (task in CloudCaptionTask.entries) {
+            val sound = ByteArray(1280) { -1 }
+            val message = ready(task).offerPcm(sound, sound.size).outbound.single()
+            val silence = ready(task).offerPcm(ByteArray(1280), 1280).outbound.single()
+            assertEquals(silence.encodeToByteArray().size, message.encodeToByteArray().size)
+            val decoded = Base64.getDecoder().decode(JSONObject(message).getString("audio"))
+            assertArrayEquals(ByteArray(1918) { -1 }, decoded)
+        }
+    }
+
+    @Test
     fun configuresDedicatedKoreanTranslationAndTranscriptionSeparately() {
         val translation = OpenAiRealtimeProtocol(CloudCaptionTask.TRANSLATE, "ja")
         val translationAudio = JSONObject(translation.configuration())

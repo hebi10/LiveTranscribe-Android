@@ -32,9 +32,28 @@ fun overlayCaptionMessages(
         // Pausing freezes the same session. Changing this flag would look like a new row
         // and would scroll a tall final caption back to its first line.
         liveTranslation = runtime.running && !runtime.stopping &&
-            runtime.processingEngine == CaptionProcessingEngine.OPENAI && !recognitionOnly
+            runtime.processingEngine == CaptionProcessingEngine.OPENAI && !recognitionOnly,
+        onTranslationDrawn = line.onTranslationDrawn
     )
 }.takeLast(MAX_OVERLAY_MESSAGES)
+
+/** Streaming translation only changes the unfinished final row. Rebind everything on
+ * a new sentence, different history, changed controls, style change or recovery. */
+internal fun List<OverlayCaptionMessage>.revisesLiveTail(previous: List<OverlayCaptionMessage>): Boolean {
+    if (isEmpty() || size != previous.size) return false
+    val old = previous.last()
+    val next = last()
+    if (!old.liveTranslation || old.isFinal || next.translatedText.isBlank() ||
+        old.originalText.isNotEmpty() || old.correctionRanges.isNotEmpty() || next == old) return false
+    if (old.copy(translatedText = next.translatedText, isFinal = next.isFinal,
+            onTranslationDrawn = next.onTranslationDrawn) != next) return false
+    return (0 until lastIndex).all { previous[it] == this[it] }
+}
+
+internal fun OverlayUiState.onlyLiveTranslationChanged(previous: OverlayUiState?): Boolean =
+    previous != null && !stableCaptions && !minimized && !isPaused && !stopping &&
+        overlayStatusLabel(this) != RECOVERING_STATUS && messages.revisesLiveTail(previous.messages) &&
+        previous.copy(messages = messages, translatedText = translatedText, transcriptText = transcriptText) == this
 
 /** Apply the same bounds and stability rule at the UI boundary as well. */
 fun visibleOverlayMessages(ui: OverlayUiState): List<OverlayCaptionMessage> {
