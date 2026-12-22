@@ -1,23 +1,29 @@
 package com.charles.livecaptionn.comic
 
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.Settings
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import android.widget.TextView
 import androidx.core.view.descendants
+import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.charles.livecaptionn.MainActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ComicControlsTest {
+    @get:Rule val activity = ActivityScenarioRule(MainActivity::class.java)
     private val test = InstrumentationRegistry.getInstrumentation()
 
     private fun root() = WindowInspector.getGlobalWindowViews().single {
@@ -28,6 +34,7 @@ class ComicControlsTest {
 
     @Test fun onlyTheSmallToolbarAcceptsTouchesAndRetryRequiresAnActivePage() {
         val context = test.targetContext
+        assertEquals("com.hebi.livetranslate.debug", context.packageName)
         if (!Settings.canDrawOverlays(context)) {
             ParcelFileDescriptor.AutoCloseInputStream(test.uiAutomation.executeShellCommand(
                 "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow"
@@ -37,6 +44,7 @@ class ComicControlsTest {
         var toggles = 0
         var retries = 0
         var stops = 0
+        var originalTop = 0
         lateinit var controls: ComicControls
         val running = ComicControlState(240_000, 1_440_000)
         test.runOnMainSync { controls = ComicControls(context, { toggles++ }, { retries++ }, { stops++ }) }
@@ -53,6 +61,19 @@ class ComicControlsTest {
                 for (item in listOf(label("사용 04:00"), label("일시정지"))) {
                     assertTrue(item.width >= min && item.height >= min)
                 }
+                originalTop = controls.bounds(540, 960).single().top
+                val handle = label("사용 04:00")
+                val start = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)) {
+                    val y = if (action == MotionEvent.ACTION_DOWN) 4f else min.toFloat()
+                    val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, 10f, y, 0)
+                    try { handle.dispatchTouchEvent(event) } finally { event.recycle() }
+                }
+            }
+            test.waitForIdleSync()
+            test.runOnMainSync {
+                assertTrue(controls.bounds(540, 960).single().top > originalTop)
+                assertFalse(label("다시 번역").isShown)
                 label("사용 04:00").performClick()
             }
             test.waitForIdleSync()

@@ -20,9 +20,14 @@ import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.comic.ComicBlock
+import com.charles.livecaptionn.comic.ComicControlsTest
+import com.charles.livecaptionn.comic.ComicFramesTest
 import com.charles.livecaptionn.comic.ComicMotion
 import com.charles.livecaptionn.comic.ComicOcr
+import com.charles.livecaptionn.comic.ComicOcrTest
 import com.charles.livecaptionn.comic.ComicOverlay
+import com.charles.livecaptionn.comic.ComicOverlayTest
+import com.charles.livecaptionn.comic.ComicScreenTest
 import com.charles.livecaptionn.data.SettingsRepository
 import com.charles.livecaptionn.overlay.OverlayCaptionMessage
 import com.charles.livecaptionn.overlay.OverlayController
@@ -49,6 +54,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.runners.Suite
 
 /** In-app still frame below the real WindowManager views. No capture permission or media playback. */
 internal fun MainActivity.showSampleFrame(): ImageView = ImageView(this).apply {
@@ -83,9 +89,21 @@ internal fun View.visibleOverlayChildren(): Sequence<View> = sequence {
     }
 }
 
+/** Keep the API 35 overlay checks together, including real OCR and local, synthetic page changes. */
+@RunWith(Suite::class)
+@Suite.SuiteClasses(
+    OverlayWindowCaptureTest::class,
+    ComicControlsTest::class,
+    ComicFramesTest::class,
+    ComicOcrTest::class,
+    ComicOverlayTest::class,
+    ComicScreenTest::class,
+)
+class OverlayVisualCaptureTest
+
 /** Real WindowManager overlays with synthetic captions and comic text. No microphone, projection or network. */
 @RunWith(AndroidJUnit4::class)
-class OverlayVisualCaptureTest {
+class OverlayWindowCaptureTest {
     @get:Rule val activity = ActivityScenarioRule(MainActivity::class.java)
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
