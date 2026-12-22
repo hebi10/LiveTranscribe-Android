@@ -8,7 +8,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal class ComicRateLimited(val retryAllowed: Boolean = true) : java.io.IOException()
+internal class ComicRateLimited(
+    val retryAllowed: Boolean = true,
+    val retryAfterMs: Long = 0L,
+) : java.io.IOException()
 
 internal fun offlineComicTranslation(
     scope: CoroutineScope, repository: TranslationRepository, source: String
@@ -71,13 +74,15 @@ internal class ComicTranslation(
 ) {
     private val memory = ComicMemory()
 
-    suspend fun run(blocks: List<ComicBlock>, display: (List<ComicBlock>) -> Unit) {
+    suspend fun run(blocks: List<ComicBlock>, refresh: Boolean = false, display: (List<ComicBlock>) -> Unit) {
         currentCoroutineContext().ensureActive()
         val parts = blocks.map { it.text }.distinct().associateWith(::comicParts)
         val texts = parts.values.flatten().distinct()
         // The bounded session cache can evict early entries while this page is still visible.
         val page = mutableMapOf<String, String>()
-        for (text in texts) memory[text]?.let { page[text] = it }
+        if (!refresh) {
+            for (text in texts) memory[text]?.let { page[text] = it }
+        }
         var published = 0
         fun publish() {
             val visible = blocks.mapNotNull { block ->
@@ -93,6 +98,7 @@ internal class ComicTranslation(
         }
         publish()
         val missing = texts.filterNot { it in page }
+        var retried = false
         for (chunk in comicBatches(missing, online)) {
             currentCoroutineContext().ensureActive()
             val results = try {
@@ -100,7 +106,8 @@ internal class ComicTranslation(
             } catch (busy: ComicRateLimited) {
                 // A cancelled HTTP call can still occupy the relay's single slot for this installation.
                 // Retry only the current page once, with a fresh proof and nonce.
-                if (!online || !busy.retryAllowed) throw busy
+                if (!online || retried || !busy.retryAllowed || busy.retryAfterMs > 0) throw busy
+                retried = true
                 delay(1_250L)
                 translate(chunk)
             }
@@ -108,8 +115,14 @@ internal class ComicTranslation(
             check(results.size == chunk.size && results.all { it.isNotBlank() })
             chunk.forEachIndexed { i, text ->
                 page[text] = results[i]
-                memory.put(text, results[i])
+                if (!refresh) memory.put(text, results[i])
             }
+            if (!refresh) publish()
+        }
+        if (refresh) {
+            // Commit an explicit refresh only after every batch has passed validation.
+            // A failure or cancellation must not poison the previous good translation.
+            page.forEach { (text, translated) -> memory.put(text, translated) }
             publish()
         }
     }

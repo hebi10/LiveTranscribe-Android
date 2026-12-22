@@ -14,6 +14,26 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ComicOcrTest {
+    @Test fun detailedReadKeepsFourLargeBubblesAndFindsTheSmallFifth() = runBlocking {
+        val page = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(page)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 44f }
+            canvas.drawColor(Color.WHITE)
+            repeat(4) { canvas.drawText("Wait for me!", 160f, 220f + it * 268, paint) }
+            paint.textSize = 10f
+            canvas.drawText("Hello again", 488f, 1260f, paint)
+            paint.textSize = 36f
+            canvas.drawText("Menu", 150f, 1540f, paint)
+            val blocks = ComicOcr("en").use { it.readDetailed(page) }
+            assertEquals(5, blocks.size)
+            assertEquals(4, blocks.count { it.text.contains("Wait", true) })
+            assertTrue(blocks.last().text.contains("Hello", true) && blocks.last().top in 1238..1258)
+        } finally {
+            page.recycle()
+        }
+    }
+
     @Test fun aParagraphTallerThanOneRelayEntryStillHasDialogue() = runBlocking {
         val page = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
         try {
@@ -58,9 +78,12 @@ class ComicOcrTest {
                 canvas.drawText("Please come back soon", 118f, 150f + line * 100, paint)
             }
             canvas.drawText("See you tomorrow", 120f, 1770f, paint)
-            val blocks = ComicOcr("en").use { it.read(page) }
-            assertEquals(17, blocks.size)
-            assertTrue(blocks.last().text.contains("tomorrow", true) && blocks.last().top > 1700)
+            ComicOcr("en").use { reader ->
+                for (blocks in listOf(reader.read(page), reader.readDetailed(page))) {
+                    assertEquals(17, blocks.size)
+                    assertTrue(blocks.last().text.contains("tomorrow", true) && blocks.last().top > 1700)
+                }
+            }
         } finally {
             page.recycle()
         }

@@ -130,7 +130,9 @@ internal fun ComicScreen(
                         Text("만화 앱을 전체 화면으로 열어 주세요.", fontWeight = FontWeight.Bold)
                         Text("스크롤을 멈추면 한국어가 말풍선에 표시됩니다. 번역문 위에서도 페이지를 넘기거나 확대할 수 있습니다.",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("캡처가 제한된 화면은 번역할 수 없습니다. 알림이나 이 화면에서 종료할 수 있습니다.",
+                        Text("사용 시간을 누르면 다시 번역과 공유 종료가 열립니다. 시간을 끌어 조작창을 옮길 수 있습니다.",
+                            style = MaterialTheme.typography.bodyMedium)
+                        Text("일시정지 중에는 사용 시간만 멈춥니다. 공유는 30분 후 끝나며 알림이나 이 화면에서도 종료할 수 있습니다. 캡처가 제한된 화면은 번역할 수 없습니다.",
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                 }

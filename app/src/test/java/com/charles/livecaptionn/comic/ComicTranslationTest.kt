@@ -12,6 +12,64 @@ class ComicTranslationTest {
     private val first = ComicBlock("Go!", 10, 40, 80, 100)
     private val second = ComicBlock("Wait!", 110, 40, 180, 100)
 
+    @Test fun retryRefreshesOnlyThisPageWithoutLosingTheRestOfTheCache() = runTest {
+        val calls = mutableListOf<List<String>>()
+        val translator = ComicTranslation(true) { texts ->
+            calls += texts
+            texts.map { if (it == "Wait!") "잠깐!" else if (calls.size == 1) "가!" else "가자!" }
+        }
+        translator.run(listOf(first, second)) {}
+        val duplicate = first.copy(left = 220, right = 290)
+        val retried = mutableListOf<List<ComicBlock>>()
+        translator.run(listOf(first, duplicate), refresh = true) { retried += it }
+        assertEquals(listOf(first.copy(text = "가자!"), duplicate.copy(text = "가자!")), retried.single())
+        translator.run(listOf(first, second)) { assertEquals(listOf("가자!", "잠깐!"), it.map { b -> b.text }) }
+        assertEquals(listOf(listOf("Go!", "Wait!"), listOf("Go!")), calls)
+    }
+
+    @Test fun invalidSecondRetryBatchKeepsTheLastGoodTranslation() = runTest {
+        var calls = 0
+        val translator = ComicTranslation(false) {
+            when (++calls) {
+                1 -> listOf("가!")
+                2 -> listOf("기다려!")
+                3 -> listOf("가자!")
+                else -> emptyList()
+            }
+        }
+        val page = listOf(first, second)
+        translator.run(page) {}
+        val retry = runCatching { translator.run(page, refresh = true) { fail("Unverified page published") } }
+        assertTrue(retry.exceptionOrNull() is IllegalStateException)
+        translator.run(page) { assertEquals(listOf("가!", "기다려!"), it.map { b -> b.text }) }
+        assertEquals(4, calls)
+    }
+
+    @Test fun serverWaitIsNeverOverriddenByThePageBusyRetry() = runTest {
+        var calls = 0
+        val translator = ComicTranslation(true) {
+            calls++
+            throw ComicRateLimited(retryAllowed = true, retryAfterMs = 4_000)
+        }
+        val failure = runCatching { translator.run(listOf(first)) { fail() } }.exceptionOrNull()
+        assertTrue(failure is ComicRateLimited)
+        assertEquals(1, calls)
+    }
+
+    @Test fun multipleBatchesCannotEachSpendThePageBusyRetry() = runTest {
+        var calls = 0
+        val translator = ComicTranslation(true) { texts ->
+            if (++calls != 2) throw ComicRateLimited()
+            texts.map { "번역" }
+        }
+        val visible = mutableListOf<Int>()
+        val page = List(13) { i -> first.copy(text = "Go $i!") }
+        val result = runCatching { translator.run(page) { visible += it.size } }
+        assertTrue(result.exceptionOrNull() is ComicRateLimited)
+        assertEquals(3, calls)
+        assertEquals(listOf(12), visible)
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun offlineModelLoadsDuringRecognitionWithoutTranslatingAnyDraft() = runTest {
         var ready = false

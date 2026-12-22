@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 /** Main-thread page ownership. A quiet page is claimed once, even if the display stops emitting frames. */
 internal class ComicMotion {
     private var reference: IntArray? = null
+    private var previousControls: BooleanArray? = null
     private var changedAt = 0L
     private var revision = 0L
     private var claimed = false
@@ -24,8 +25,15 @@ internal class ComicMotion {
         if (current(id)) waitingForDialogue = true
     }
 
-    fun update(frame: IntArray, nowMs: Long, covered: BooleanArray? = null): Boolean {
+    fun update(
+        frame: IntArray,
+        nowMs: Long,
+        covered: BooleanArray? = null,
+        controls: BooleanArray? = null,
+    ): Boolean {
         val old = reference
+        val previous = previousControls
+        previousControls = controls
         if (old != null && old.size == frame.size) {
             // Compare against the last *accepted* frame. Slow drags must not look stationary.
             // A blank loading page can gain just one short line. Give that change a
@@ -40,6 +48,10 @@ internal class ComicMotion {
             // Changes spread across the page still invalidate sparse ink immediately.
             var localized = !waitingForDialogue && frame.size == COLS * ROWS
             for (i in frame.indices) {
+                if (controls?.get(i) == true) continue
+                // A moved or collapsed clock exposes page pixels for the first time.
+                // Remember the background, not the time that happened to be on screen.
+                if (previous?.get(i) == true) old[i] = frame[i]
                 if (covered?.get(i) == true || abs(old[i] - frame[i]) <= 24) continue
                 count++
                 if (localized) {
@@ -57,12 +69,22 @@ internal class ComicMotion {
         }
         // After one false start, avoid running OCR at every brief pause in a slow drag.
         if (!claimed && reading.isLocked) interruptedPreview = true
-        reference = frame
+        accept(frame, nowMs)
+        return true
+    }
+
+    fun refresh(frame: IntArray, nowMs: Long) {
+        // Use only the final clean frame for expensive, multi-pass recognition.
+        interruptedPreview = true
+        accept(frame, nowMs)
+    }
+
+    private fun accept(frame: IntArray, nowMs: Long) {
+        reference = frame.copyOf()
         revision++
         changedAt = nowMs
         claimed = false
         waitingForDialogue = false
-        return true
     }
 
     fun claim(nowMs: Long): Long? {
@@ -148,6 +170,7 @@ internal class ComicMotion {
 
     fun reset() {
         reference = null
+        previousControls = null
         claimed = false
         waitingForDialogue = false
         interruptedPreview = false

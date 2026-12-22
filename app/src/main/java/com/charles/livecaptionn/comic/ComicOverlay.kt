@@ -50,6 +50,14 @@ internal class ComicOverlay(context: Context) {
     /** Includes padding and any displacement, in the capture's coordinate space. */
     val covered: List<Rect> get() = mask
 
+    /** Attach below the toolbar so lettering can never cover the controls. */
+    fun prepare() {
+        if (attached || closed) return
+        layer.visibility = View.INVISIBLE
+        windows.addView(layer, parameters())
+        attached = true
+    }
+
     fun showHint(message: String, width: Int, height: Int) {
         val inset = width / 8
         val top = height / 8
@@ -71,10 +79,7 @@ internal class ComicOverlay(context: Context) {
         if (dialogue.isEmpty()) return hide()
         val letters = arrange(dialogue, padding)
 
-        if (!attached) {
-            windows.addView(layer, parameters())
-            attached = true
-        }
+        prepare()
         mask = letters.flatMap { it.backdrop.captureMasks(it.box) }.mapNotNull { box ->
             box.project(screen.x, screen.y, frameWidth, frameHeight)?.let {
                 Rect(it.left, it.top, it.right, it.bottom)

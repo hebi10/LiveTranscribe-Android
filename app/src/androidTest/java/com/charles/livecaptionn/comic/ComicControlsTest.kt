@@ -1,0 +1,84 @@
+package com.charles.livecaptionn.comic
+
+import android.os.ParcelFileDescriptor
+import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inspector.WindowInspector
+import android.widget.TextView
+import androidx.core.view.descendants
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class ComicControlsTest {
+    private val test = InstrumentationRegistry.getInstrumentation()
+
+    private fun root() = WindowInspector.getGlobalWindowViews().single {
+        (it.layoutParams as? WindowManager.LayoutParams)?.type == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+    } as ViewGroup
+
+    private fun label(text: String) = root().descendants.filterIsInstance<TextView>().single { it.text.toString() == text }
+
+    @Test fun onlyTheSmallToolbarAcceptsTouchesAndRetryRequiresAnActivePage() {
+        val context = test.targetContext
+        if (!Settings.canDrawOverlays(context)) {
+            ParcelFileDescriptor.AutoCloseInputStream(test.uiAutomation.executeShellCommand(
+                "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow"
+            )).bufferedReader().use { it.readText() }
+        }
+        assertTrue(Settings.canDrawOverlays(context))
+        var toggles = 0
+        var retries = 0
+        var stops = 0
+        lateinit var controls: ComicControls
+        val running = ComicControlState(240_000, 1_440_000)
+        test.runOnMainSync { controls = ComicControls(context, { toggles++ }, { retries++ }, { stops++ }) }
+        try {
+            test.runOnMainSync { controls.render(running) }
+            test.waitForIdleSync()
+            test.runOnMainSync {
+                val view = root()
+                val flags = (view.layoutParams as WindowManager.LayoutParams).flags
+                assertTrue(flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL != 0)
+                assertFalse(flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+                assertTrue(controls.bounds(540, 960).single().width() < 540)
+                val min = (48 * view.resources.displayMetrics.density).toInt()
+                for (item in listOf(label("사용 04:00"), label("일시정지"))) {
+                    assertTrue(item.width >= min && item.height >= min)
+                }
+                label("사용 04:00").performClick()
+            }
+            test.waitForIdleSync()
+            test.runOnMainSync {
+                assertTrue(label("공유 종료까지 24:00").isShown)
+                label("다시 번역").performClick()
+                assertEquals(1, retries)
+                controls.render(running.copy(busy = true))
+                assertFalse(label("다시 번역").isEnabled)
+                controls.render(running.copy(limited = true))
+                assertFalse(label("다시 번역").isEnabled)
+                label("일시정지").performClick()
+                controls.render(running.copy(paused = true))
+                assertFalse(label("다시 번역").isEnabled)
+                label("번역 시작").performClick()
+                assertEquals(2, toggles)
+                controls.render(running.copy(blocked = true, paused = true))
+                assertFalse(label("번역 시작").isEnabled)
+                label("공유 종료").performClick()
+                assertEquals(1, stops)
+                controls.hide()
+                assertTrue(controls.bounds(540, 960).isEmpty())
+                assertEquals(View.INVISIBLE, root().visibility)
+            }
+        } finally {
+            test.runOnMainSync { controls.close() }
+        }
+    }
+}
