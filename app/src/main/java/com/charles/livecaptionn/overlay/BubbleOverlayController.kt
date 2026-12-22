@@ -323,6 +323,8 @@ class BubbleOverlayController(
     }
 
     fun update(ui: OverlayUiState, settings: CaptionSettings) {
+        val updateTextOnly = captionVisible && !settingsOpen && !draggingBubble && settings == latestSettings &&
+            ui.onlyLiveTranslationChanged(latestUi)
         latestUi = ui
         latestSettings = settings
         if (settings.bubbleSide != storedSide || settings.bubbleY != storedY) {
@@ -332,14 +334,22 @@ class BubbleOverlayController(
             preferredY = storedY.coerceAtLeast(0)
             arrangeForSide()
         }
-        translatedView.textSize = settings.bubbleTextSizeSp
-        originalView.textSize = (settings.bubbleTextSizeSp - 2f).coerceAtLeast(12f)
         val now = SystemClock.elapsedRealtime()
         val state = presentation.reduce(ui, settings.bubbleHoldMs, now)
         captionVisible = state.visible
         val last = state.message
         val previousId = visibleMessageId
         visibleMessageId = last?.id
+        if (updateTextOnly && last != null && last.id == previousId && state.visible) {
+            // Size changes are handled by the existing root layout listener. No menu or
+            // WindowMetrics refresh is needed while a single visible sentence grows.
+            translatedView.text = last.translatedText
+            translatedView.measureCaptionDraw(last)
+            scheduleRefresh(state.expiresAtMs, now)
+            return
+        }
+        translatedView.textSize = settings.bubbleTextSizeSp
+        originalView.textSize = (settings.bubbleTextSizeSp - 2f).coerceAtLeast(12f)
         if (last != null && last.id != previousId) {
             captionScroll.post { if (attached && visibleMessageId == last.id) captionScroll.scrollTo(0, 0) }
         }
@@ -365,6 +375,7 @@ class BubbleOverlayController(
             else -> OverlayColors.MINT
         })
         refreshView()
+        translatedView.measureCaptionDraw(last)
         val highlightExpiry = last?.correctionHighlightUntilMs?.takeIf {
             ui.correctionHighlightEnabled && it > now && last.correctionRanges.isNotEmpty()
         }

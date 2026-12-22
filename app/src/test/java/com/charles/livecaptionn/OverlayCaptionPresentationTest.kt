@@ -3,6 +3,7 @@ package com.charles.livecaptionn
 import com.charles.livecaptionn.overlay.OverlayCaptionMessage
 import com.charles.livecaptionn.overlay.OverlayUiState
 import com.charles.livecaptionn.overlay.computeOverlayTextDisplay
+import com.charles.livecaptionn.overlay.onlyLiveTranslationChanged
 import com.charles.livecaptionn.overlay.overlayCaptionMessages
 import com.charles.livecaptionn.overlay.visibleOverlayMessages
 import com.charles.livecaptionn.service.CaptionRuntimeLine
@@ -18,6 +19,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayCaptionPresentationTest {
+    @Test
+    fun onlyTheLatestOnlineDraftCanUpdateInPlaceWithUnchangedControls() {
+        val previous = OverlayCaptionMessage(1, "", "시작!", true, liveTranslation = true)
+        val draft = OverlayCaptionMessage(2, "", "수치는 3.", false, liveTranslation = true)
+        val ui = OverlayUiState(messages = listOf(previous, draft), stableCaptions = false)
+        val final = draft.copy(translatedText = "수치는 3.14가 아닙니다.", isFinal = true)
+        val next = ui.copy(messages = listOf(previous, final), translatedText = final.translatedText,
+            transcriptText = "시작!\n수치는 3.14가 아닙니다.")
+        assertTrue(next.onlyLiveTranslationChanged(ui))
+        assertFalse(next.copy(controlsExpanded = true).onlyLiveTranslationChanged(ui))
+        assertFalse(next.copy(textSizeSp = 23f).onlyLiveTranslationChanged(ui))
+        assertFalse(next.copy(statusDetail = "연결 복구 중").onlyLiveTranslationChanged(ui))
+        for (other in listOf(final.copy(id = 3), final.copy(liveTranslation = false),
+            final.copy(originalText = "원문"), final.copy(translatedText = ""))) {
+            assertFalse(next.copy(messages = listOf(previous, other)).onlyLiveTranslationChanged(ui))
+        }
+        assertFalse(next.copy(messages = listOf(previous.copy(translatedText = "수정"), final))
+            .onlyLiveTranslationChanged(ui))
+        assertFalse(next.onlyLiveTranslationChanged(next))
+    }
+
     @Test
     fun stableCaptionsKeepTranslatedFinalAndItsSourceWhileFreshSpeechArrives() {
         val settings = CaptionSettings(showOriginal = true)

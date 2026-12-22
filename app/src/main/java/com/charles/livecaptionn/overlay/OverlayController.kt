@@ -432,6 +432,25 @@ class OverlayController(
         val frame = root ?: return
         val container = frame.getChildAt(0) as? LinearLayout ?: return
         val previous = latestUi
+        val rendered = lastContent
+        if (rendered != null && lastAppearance != null && ui.onlyLiveTranslationChanged(previous)) {
+            val tail = ui.messages.last()
+            val row = chatRows[tail.id]
+            if (row != null && rendered.messages.lastOrNull()?.id == tail.id) {
+                latestUi = ui
+                if (followingLatest && pendingViewport == null) {
+                    pendingViewport = PendingViewport(true, OverlayScrollPosition(null, 0, 0), revealLatest = true)
+                } else {
+                    preserveViewport()
+                    pendingViewport = pendingViewport?.let { it.copy(revealLatest = it.following) }
+                }
+                row.translated.text = tail.translatedText
+                lastContent = rendered.copy(messages = visibleOverlayMessages(ui), display = computeOverlayTextDisplay(ui))
+                restoreViewportAfterLayout()
+                row.translated.measureCaptionDraw(tail)
+                return
+            }
+        }
         val chrome = overlayChromeState(ui, followingLatest)
         val offerHelp = chrome.normalHeader && !chrome.expandedControls && overlayStatusLabel(ui) == NO_SPEECH_STATUS
         if (!offerHelp) speechHelpOpen = false
@@ -572,6 +591,7 @@ class OverlayController(
             lastContent = content
             lastAppearance = appearance
             restoreViewportAfterLayout()
+            content.messages.lastOrNull()?.let { chatRows[it.id]?.translated?.measureCaptionDraw(it) }
         }
         if (layoutChanged) {
             clampWindow()
@@ -645,10 +665,8 @@ class OverlayController(
 
     private fun restoreViewportAfterLayout() {
         val frame = root ?: return
-        if (pendingViewport == null) return
-        scrollPreDrawListener?.let {
-            if (frame.viewTreeObserver.isAlive) frame.viewTreeObserver.removeOnPreDrawListener(it)
-        }
+        // The listener reads the latest pending viewport. Bursts need just one callback per frame.
+        if (pendingViewport == null || scrollPreDrawListener != null) return
         val revision = ++scrollRevision
         val listener = object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
@@ -658,8 +676,11 @@ class OverlayController(
                 val viewport = pendingViewport ?: return true
                 val scroll = body ?: return true
                 if (latestUi?.minimized == true) return true // Keep the anchor until restoration.
-                val target = if (viewport.revealLatest) latestOverlayScrollY(rowBounds(), maximumScrollY())
-                else restoreOverlayScrollY(viewport.position, rowBounds(), maximumScrollY())
+                val target = when {
+                    !viewport.revealLatest -> restoreOverlayScrollY(viewport.position, rowBounds(), maximumScrollY())
+                    lastContent?.messages?.lastOrNull()?.liveTranslation == true -> maximumScrollY()
+                    else -> latestOverlayScrollY(rowBounds(), maximumScrollY())
+                }
                 scroll.scrollTo(0, target)
                 // Manual reading owns its anchor even when new translations arrive.
                 followingLatest = shouldFollowOverlayAfterRestore(viewport.following, isAtBottom())

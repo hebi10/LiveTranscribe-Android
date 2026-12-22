@@ -25,7 +25,7 @@ internal class OpenAiPcm16Resampler {
             lastSample = sample
             inputTick += 3
         }
-        return output.array().copyOf(output.position())
+        return if (output.hasRemaining()) output.array().copyOf(output.position()) else output.array()
     }
 
     fun finish(): ByteArray {

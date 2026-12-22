@@ -16,6 +16,78 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class OpenAiCaptionSessionTest {
     @Test
+    fun debugTimingSeparatesConnectionQueueAndDrawAndRejectsStaleFrames() {
+        var now = 10_000L
+        val diagnostic = CaptionConnectionDiagnostics { now }
+        val provider = FakeProvider(diagnostics = diagnostic)
+        provider.session.start()
+        now += 180
+        provider.open()
+        now += 120
+        provider.acceptConfiguration()
+        now += 500
+        provider.queuedBytes = 1600
+        diagnostic.captureRead(1280)
+        now += 5
+        assertTrue(provider.session.offerPcm(ByteArray(1280) { 3 }))
+        diagnostic.signalSent()
+        now += 320
+        provider.message("""{"type":"session.output_transcript.delta","delta":"비공개"}""")
+        val first = requireNotNull(diagnostic.onTranslationDrawn)
+        now += 12
+        first()
+        first()
+        now += 10
+        provider.message("""{"type":"session.output_transcript.delta","delta":"두 번째"}""")
+        val second = requireNotNull(diagnostic.onTranslationDrawn)
+        now += 16
+        second()
+        val timing = diagnostic.timing
+        assertEquals(180L, timing.connectMs)
+        assertEquals(120L, timing.configurationMs)
+        assertEquals(5L, timing.maxReadToQueueMs)
+        assertEquals(1600L, timing.maxQueuedBytes)
+        assertEquals(320L, timing.firstSignalToDeltaMs)
+        assertEquals(listOf(12L, 16L), timing.renderMs)
+        assertFalse(timing.toString().contains("비공개"))
+        provider.message("""{"type":"session.output_transcript.delta","delta":"폐기"}""")
+        val stale = requireNotNull(diagnostic.onTranslationDrawn)
+        provider.session.abort()
+        stale()
+        assertEquals(timing, diagnostic.timing)
+        diagnostic.begin()
+        stale()
+        assertTrue(diagnostic.timing.renderMs.isEmpty())
+        assertEquals(null, diagnostic.timing.firstSignalToDeltaMs)
+    }
+
+    @Test
+    fun onlyVisibleUpdatesAreCountedAndTheDebugWindowIsBounded() {
+        var now = 0L
+        val diagnostic = CaptionConnectionDiagnostics { now }
+        val provider = FakeProvider(diagnostics = diagnostic)
+        provider.ready()
+        fun next(): () -> Unit {
+            provider.message("""{"type":"session.output_transcript.delta","delta":"조각"}""")
+            return requireNotNull(diagnostic.onTranslationDrawn)
+        }
+        val superseded = next()
+        val rendered = next()
+        superseded()
+        now += 20
+        rendered()
+        assertEquals(listOf(20L), diagnostic.timing.renderMs)
+        repeat(256) {
+            val draw = next()
+            now += 8
+            draw()
+        }
+        assertEquals(List(256) { 8L }, diagnostic.timing.renderMs)
+        assertEquals(null, diagnostic.timing.firstSignalToDeltaMs)
+        provider.session.abort()
+    }
+
+    @Test
     fun audioIsSentOnlyAfterSessionConfigurationIsAcknowledged() {
         val provider = FakeProvider()
         assertTrue(provider.session.start())

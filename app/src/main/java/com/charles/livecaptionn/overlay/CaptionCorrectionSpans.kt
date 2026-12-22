@@ -1,10 +1,19 @@
 package com.charles.livecaptionn.overlay
 
+import android.graphics.Rect
 import android.os.SystemClock
 import android.text.Spannable
 import android.text.SpannableString
 import android.text.style.ForegroundColorSpan
+import android.view.View
+import androidx.core.view.doOnPreDraw
 import com.charles.livecaptionn.service.CaptionCorrectionRange
+
+/** No listener or timing state in release builds. Ignore hidden and scrolled-out rows. */
+internal fun View.measureCaptionDraw(message: OverlayCaptionMessage?) {
+    val drawn = message?.onTranslationDrawn ?: return
+    if (message.liveTranslation) doOnPreDraw { if (it.isShown && it.getLocalVisibleRect(Rect())) drawn() }
+}
 
 /** Color only revised tokens. The rest of the TextView retains the active theme color. */
 internal fun correctionStyledCaption(

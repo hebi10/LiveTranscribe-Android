@@ -272,7 +272,10 @@ internal class StreamingSttEngine(
             silentChunkStreak = if (isSilent) silentChunkStreak + 1 else 0
 
             if (cloud != null) {
-                if (cloud.offerPcm(buffer, read)) signals.listening()
+                if (cloud.offerPcm(buffer, read)) {
+                    if (!isSilent) cloud.diagnostics?.signalSent()
+                    signals.listening()
+                }
                 continue
             }
 

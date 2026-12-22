@@ -143,7 +143,8 @@ internal fun applyDirectCaption(
     runtime: CaptionRuntimeState,
     lineId: Long,
     text: String,
-    isFinal: Boolean
+    isFinal: Boolean,
+    onTranslationDrawn: (() -> Unit)? = null
 ): CaptionRuntimeState {
     val existing = runtime.transcriptLines.firstOrNull { it.id == lineId }
     if (existing?.isFinal == true) return runtime
@@ -153,7 +154,8 @@ internal fun applyDirectCaption(
         id = lineId,
         originalText = if (recognized) text else "",
         translatedText = if (recognized) "" else text,
-        isFinal = isFinal
+        isFinal = isFinal,
+        onTranslationDrawn = if (recognized) null else onTranslationDrawn
     )).sortedBy { it.id }
     val retained = (ordered.filter { it.isFinal }.takeLast(MAX_OVERLAY_MESSAGES) +
         ordered.filterNot { it.isFinal }.takeLast(8)).sortedBy { it.id }
