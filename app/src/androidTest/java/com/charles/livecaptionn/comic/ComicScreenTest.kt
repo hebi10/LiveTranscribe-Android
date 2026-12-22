@@ -26,6 +26,9 @@ class ComicScreenTest {
             compose.onAllNodes(entry).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(entry).performClick()
+        compose.onNodeWithText("사용 시간을 누르면", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("일시정지 중에는 사용 시간만 멈춥니다", substring = true)
+            .performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("일본어").performScrollTo().assertIsSelected()
         for ((label, sample) in listOf("영어" to "Almost there.", "중국어" to "快到了。")) {
             compose.onNodeWithText(label).performScrollTo().performClick()

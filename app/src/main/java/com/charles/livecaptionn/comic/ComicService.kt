@@ -23,6 +23,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
@@ -40,11 +41,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+internal enum class ComicStopReason {
+    APP, TOOLBAR, NOTIFICATION, PROJECTION_STOPPED, SCREEN_OFF, RESIZED, TIMEOUT, SERVICE_DESTROYED, ERROR
+}
+
+internal data class ComicStop(val reason: ComicStopReason, val elapsedMs: Long = SystemClock.elapsedRealtime())
+
 internal data class ComicStatus(
     val active: Boolean = false,
     val source: String = "ja",
     val online: Boolean = false,
     val message: String = "",
+    val stop: ComicStop? = null,
 )
 
 /** Ephemeral state. Never store a projection token or consent across sessions. */
@@ -66,7 +74,9 @@ internal object ComicSession {
     }
 
     fun stop(context: Context) {
-        context.stopService(Intent(context, ComicService::class.java))
+        if (active && context.stopService(Intent(context, ComicService::class.java))) {
+            status.value = status.value.copy(stop = ComicStop(ComicStopReason.APP))
+        }
     }
 }
 
@@ -80,6 +90,14 @@ internal class ComicService : Service() {
     private var virtual: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var layer: ComicOverlay? = null
+    private var controls: ComicControls? = null
+    private var time: ComicReadingTime? = null
+    private var busy = false
+    private var limited = false
+    private var failed = false
+    private var authBlocked = false
+    private var retryCapture = false
+    private val visible get() = sourceVisible && !ComicSession.appVisible.value
     private var frames: ComicFrames? = null
     private var ocr: ComicOcr? = null
     private var local = false
@@ -89,12 +107,15 @@ internal class ComicService : Service() {
     private val screen = Point()
     private val stopReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) end()
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                end("화면이 꺼져 공유를 종료했습니다. 다시 시작해 주세요.", ComicStopReason.SCREEN_OFF)
+            }
         }
     }
 
     private val callback = object : MediaProjection.Callback() {
-        override fun onStop() = end()
+        override fun onStop() = end("화면 공유가 중지됐습니다. 만화 앱을 다시 선택해 주세요.",
+            ComicStopReason.PROJECTION_STOPPED)
 
         override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
             sourceVisible = isVisible
@@ -104,7 +125,7 @@ internal class ComicService : Service() {
         override fun onCapturedContentResize(width: Int, height: Int) {
             // A cropped / split window has no reliable absolute position in another app.
             if (width != screen.x || height != screen.y) {
-                end("전체 화면으로 만화를 열고 다시 시작해 주세요.")
+                end("전체 화면으로 만화를 열고 다시 시작해 주세요.", ComicStopReason.RESIZED)
             }
         }
     }
@@ -112,31 +133,116 @@ internal class ComicService : Service() {
     private fun visibility() {
         if (ending) return
         val display = virtual ?: return
-        val visible = sourceVisible && !ComicSession.appVisible.value
+        val clock = time ?: return
+        clock.visible(visible, SystemClock.elapsedRealtime())
+        if (!clock.reading) cancelRetryCapture()
         // A still reader may produce just one frame before our own activity stops.
         // Arm the consumer before attaching the surface so that frame cannot be drained
         // while hidden. Reattaching also requests a fresh page after switching apps.
-        frames?.setVisible(visible)
+        frames?.setVisible(clock.reading)
         if (ending) return
         try {
-            val target = if (visible) reader?.surface else null
-            if (display.surface !== target) display.surface = target
+            if (!retryCapture) {
+                val target = if (clock.reading) reader?.surface else null
+                if (display.surface !== target) display.surface = target
+            }
         } catch (_: RuntimeException) {
             end("화면을 읽지 못했습니다. 만화 앱을 다시 선택해 주세요.")
             return
         }
-        if (visible) {
-            status("스크롤을 멈추면 말풍선을 번역합니다.")
-        } else if (frames?.isReadingHint(ComicSession.status.value.message) != true) {
-            status("만화 앱으로 돌아가면 번역을 계속합니다.")
+        renderControls()
+        when {
+            authBlocked -> status("공유를 종료하고 앱에서 인증과 온라인 번역 설정을 확인해 주세요.")
+            clock.paused -> status("번역을 일시정지했습니다. 화면 공유는 유지됩니다.")
+            visible -> status("스크롤을 멈추면 말풍선을 번역합니다.")
+            frames?.isReadingHint(ComicSession.status.value.message) != true ->
+                status("만화 앱으로 돌아가면 번역을 계속합니다.")
         }
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (ending) return
+            val remaining = time?.remaining(SystemClock.elapsedRealtime()) ?: return
+            if (remaining == 0L) {
+                end("30분이 지나 화면 공유를 종료했습니다. 다시 시작해 주세요.", ComicStopReason.TIMEOUT)
+                return
+            }
+            renderControls()
+            if (!ending) handler.postDelayed(this, minOf(1_000L, remaining))
+        }
+    }
+
+    private fun renderControls() {
+        val clock = time ?: return
+        if (ending) return
+        try {
+            if (!visible || retryCapture) {
+                controls?.hide()
+                return
+            }
+            val now = SystemClock.elapsedRealtime()
+            controls?.render(ComicControlState(clock.used(now), clock.remaining(now), clock.paused,
+                busy, limited, failed, authBlocked))
+        } catch (_: RuntimeException) {
+            end("다른 앱 위에 표시 권한을 확인하고 다시 시작해 주세요.")
+        }
+    }
+
+    private fun togglePause() {
+        val clock = time ?: return
+        if (ending || !visible || authBlocked) return
+        clock.pause(!clock.paused, SystemClock.elapsedRealtime())
+        visibility()
+    }
+
+    private fun pageFailed(value: Boolean) {
+        failed = value
+        time?.failed(value, SystemClock.elapsedRealtime())
+        renderControls()
+    }
+
+    // Reuse the consented display. Never request a second projection or reuse its token.
+    private fun retry() {
+        if (ending || retryCapture || time?.reading != true || !visible) return
+        if (frames?.retryCurrentPage(waitForSurface = true) != true || ending) return
+        retryCapture = true
+        controls?.hide()
+        try {
+            virtual?.surface = null
+            handler.postDelayed(attachForRetry, 90L)
+        } catch (_: RuntimeException) {
+            end("화면을 읽지 못했습니다. 만화 앱을 다시 선택해 주세요.")
+        }
+    }
+
+    private val attachForRetry = Runnable {
+        if (!ending && retryCapture && visible && time?.reading == true) {
+            try {
+                if (frames?.resumeRetryCapture() == true) virtual?.surface = reader?.surface
+                handler.postDelayed(restoreControls, ComicMotion.QUIET_MS + 120L)
+            } catch (_: RuntimeException) {
+                end("화면을 읽지 못했습니다. 만화 앱을 다시 선택해 주세요.")
+            }
+        }
+    }
+
+    private val restoreControls = Runnable {
+        retryCapture = false
+        renderControls()
+    }
+
+    private fun cancelRetryCapture() {
+        handler.removeCallbacks(attachForRetry)
+        handler.removeCallbacks(restoreControls)
+        retryCapture = false
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null || intent.action == STOP || ending) {
-            end()
+            end(reason = if (intent?.action == STOP) ComicStopReason.NOTIFICATION else ComicStopReason.SERVICE_DESTROYED)
             return START_NOT_STICKY
         }
         if (projection != null) return START_NOT_STICKY
@@ -172,6 +278,7 @@ internal class ComicService : Service() {
     }
 
     private fun begin(capture: MediaProjection, session: ComicStatus) {
+        time = ComicReadingTime(SystemClock.elapsedRealtime())
         screenSize(screen)
         // Cap capture bandwidth on high-resolution phones without cropping the display.
         val scale = minOf(1f, 2240f / maxOf(screen.x, screen.y), 1200f / minOf(screen.x, screen.y))
@@ -180,6 +287,9 @@ internal class ComicService : Service() {
         val input = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4)
         reader = input
         val overlay = ComicOverlay(this).also { layer = it }
+        overlay.prepare()
+        val toolbar = ComicControls(this, ::togglePause, ::retry) { end(reason = ComicStopReason.TOOLBAR) }
+        controls = toolbar
         val recognizer = ComicOcr(session.source).also { ocr = it }
         local = !session.online
         val translator = if (session.online) {
@@ -187,11 +297,27 @@ internal class ComicService : Service() {
         } else {
             offlineComicTranslation(scope, app.translationRepository, session.source)
         }
-        frames = ComicFrames(scope, input, recognizer::read, translator, overlay, ::status, ::end)
+        frames = ComicFrames(scope, input, recognizer::read, translator, overlay, ::status, { end(it) },
+            controlBounds = toolbar::bounds,
+            onAuthBlocked = {
+                authBlocked = true
+                time?.pause(true, SystemClock.elapsedRealtime())
+                visibility()
+            },
+            onBusyChanged = {
+                busy = it
+                if (it && !limited) pageFailed(false) else renderControls()
+            },
+            onRetryBlocked = {
+                limited = it
+                if (it) pageFailed(true) else renderControls()
+            },
+            readDetailed = recognizer::readDetailed,
+            onPageFailed = { pageFailed(true) })
         virtual = checkNotNull(capture.createVirtualDisplay("Comic", w, h, resources.displayMetrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, null, null, handler))
         scope.launch { ComicSession.appVisible.collect { visibility() } }
-        handler.postDelayed({ end("30분이 지나 화면 공유를 종료했습니다.") }, 30 * 60_000L)
+        if (!ending) handler.post(tick)
     }
 
     private fun screenSize(size: Point) {
@@ -207,14 +333,14 @@ internal class ComicService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (projection != null && Point().also(::screenSize) != screen) {
-            end("화면 크기가 바뀌었습니다. 만화 번역을 다시 시작해 주세요.")
+            end("화면 크기가 바뀌었습니다. 만화 번역을 다시 시작해 주세요.", ComicStopReason.RESIZED)
         }
     }
 
     private fun status(message: String) {
         if (ending || ComicSession.status.value.message == message) return
         ComicSession.status.value = ComicSession.status.value.copy(message = message)
-        // No overlay buttons and no recognized text on the lock screen.
+        // The lock screen never shows recognized text.
         if (notifications.areNotificationsEnabled()) {
             try { notifications.notify(NOTIFICATION, notification(message)) } catch (_: SecurityException) { }
         }
@@ -225,18 +351,21 @@ internal class ComicService : Service() {
         val home = PendingIntent.getActivity(this, 42, Intent(this, MainActivity::class.java), flags)
         val stop = PendingIntent.getService(this, 43, Intent(this, ComicService::class.java).setAction(STOP), flags)
         return NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_overlay_captions)
-            .setContentTitle("만화 번역 중").setContentText(message).setOngoing(true)
+            .setContentTitle(if (time?.paused == true) "만화 번역 일시정지" else "만화 번역 중")
+            .setContentText(message).setOngoing(true)
             .setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setContentIntent(home).addAction(R.drawable.overlay_stop, "번역 종료", stop).build()
+            .setContentIntent(home).addAction(R.drawable.overlay_stop, "공유 종료", stop).build()
     }
 
-    private fun end(message: String = "") {
+    private fun end(message: String = "", reason: ComicStopReason = ComicStopReason.ERROR) {
         if (ending) return
         ending = true
+        val stopped = ComicSession.status.value.stop ?: ComicStop(reason)
         handler.removeCallbacksAndMessages(null)
         scope.cancel()
         frames?.close()
+        runCatching { controls?.close() }
         runCatching { layer?.close() }
         runCatching { virtual?.release() }
         runCatching { reader?.close() }
@@ -248,13 +377,14 @@ internal class ComicService : Service() {
         projection = null
         if (registered) unregisterReceiver(stopReceiver)
         if (local) app.translationRepository.close()
-        ComicSession.status.value = ComicSession.status.value.copy(active = false, message = message)
+        val detail = if (stopped.reason == ComicStopReason.APP) "" else message
+        ComicSession.status.value = ComicSession.status.value.copy(active = false, message = detail, stop = stopped)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
-        end()
+        end("공유 서비스가 종료됐습니다. 만화 번역을 다시 시작해 주세요.", ComicStopReason.SERVICE_DESTROYED)
         super.onDestroy()
     }
 

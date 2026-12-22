@@ -15,6 +15,62 @@ class ComicMotionTest {
     private val frame = IntArray(1024) { 120 }
     private val moved = IntArray(1024) { if (it % 9 == 0) 230 else 120 }
 
+    @Test fun hidingOrMovingTheClockCannotCreateANewPage() {
+        val motion = ComicMotion()
+        val mask = BooleanArray(1024) { it % 9 == 0 }
+        motion.update(moved, 0, controls = mask)
+        val page = requireNotNull(motion.claim(280))
+        assertFalse(motion.update(frame, 500))
+        assertFalse(motion.update(frame, 650))
+        assertFalse(motion.update(moved, 1000, controls = mask))
+        assertFalse(motion.update(frame, 1500))
+        assertTrue(motion.current(page))
+        assertTrue(motion.update(IntArray(1024) { 220 }, 1650, controls = mask))
+    }
+
+    @Test fun refreshClaimsOneNewRevisionOnlyAfterTheFreshPageSettles() {
+        val motion = ComicMotion()
+        motion.update(frame, 0)
+        val old = requireNotNull(motion.claim(280))
+        motion.refresh(frame, 400)
+        assertFalse(motion.current(old))
+        assertNull(motion.claim(679))
+        val fresh = requireNotNull(motion.claim(680))
+        assertNotEquals(old, fresh)
+        assertTrue(motion.update(moved, 690))
+        assertFalse(motion.current(fresh))
+    }
+
+    @Test fun twentyRapidPagesPublishOnlyTheLastOnceItSettles() = runTest {
+        for (period in listOf(150L, 400L)) {
+            val motion = ComicMotion()
+            val rendered = mutableListOf<String>()
+            val translator = ComicTranslation(true) { words ->
+                withContext(NonCancellable) { delay(500) }
+                words.map { "번역 $it" }
+            }
+            var job: kotlinx.coroutines.Job? = null
+            for (i in 1..20) {
+                assertTrue(motion.update(if (i % 2 == 1) frame else moved, testScheduler.currentTime))
+                job?.cancel()
+                job = async {
+                    var fresh: Int? = i
+                    val blocks = motion.readPage(
+                        nowMs = { testScheduler.currentTime },
+                        capture = { fresh.also { fresh = null } },
+                        recognize = { listOf(ComicBlock("Page $it", 10, 40, 80, 100)) },
+                        samePixels = { a, b -> a == b },
+                        release = {},
+                    ) ?: return@async
+                    translator.run(blocks) { rendered += it.single().text }
+                }
+                delay(period)
+            }
+            job?.join()
+            assertEquals(listOf("번역 Page 20"), rendered)
+        }
+    }
+
     @Test fun stillPageOverlapsLocalRecognitionWithSettlingButNeverTranslatesEarly() = runTest {
         val motion = ComicMotion()
         val word = ComicBlock("Go!", 10, 40, 80, 100)

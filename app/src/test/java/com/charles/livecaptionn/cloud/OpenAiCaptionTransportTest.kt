@@ -26,6 +26,22 @@ class OpenAiCaptionTransportTest {
         assertFalse(canRetryComic("quota", null))
     }
 
+    @Test fun comicFailuresRespectServerWaitAndKeepTransientErrorsRecoverable() {
+        val now = 1_700_000_000_000L
+        assertEquals(30_000L, comicRetryDelay("30", now))
+        assertEquals(10_000L, comicRetryDelay("Tue, 14 Nov 2023 22:13:30 GMT", now))
+        assertEquals(0L, comicRetryDelay(null, now))
+        assertEquals(0L, comicRetryDelay("invalid", now))
+        assertEquals(1_800_000L, comicRetryDelay("99999999999999", now))
+        for (status in listOf(401, 403, 424)) {
+            assertTrue(comicHttpFailure(status, null, null) is com.charles.livecaptionn.comic.ComicAuthBlocked)
+        }
+        assertEquals(IOException::class.java, comicHttpFailure(502, null, null).javaClass)
+        val limited = comicHttpFailure(503, null, "12") as com.charles.livecaptionn.comic.ComicRateLimited
+        assertEquals(12_000L, limited.retryAfterMs)
+        assertFalse(limited.retryAllowed)
+    }
+
     @Test fun handshakeFailuresSeparateTransientFromPermanentErrors() {
         assertEquals("auth", captionHandshakeError(401))
         assertEquals("auth", captionHandshakeError(403))

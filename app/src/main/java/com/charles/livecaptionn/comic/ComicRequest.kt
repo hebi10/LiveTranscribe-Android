@@ -10,6 +10,8 @@ internal const val COMIC_REQUEST_ITEMS = 12
 internal const val COMIC_LINE_CHARS = 180
 internal const val COMIC_REQUEST_CHARS = 1200
 
+internal class ComicAuthBlocked : java.io.IOException()
+
 internal val comicLanguages = linkedMapOf("ja" to "일본어", "en" to "영어", "zh" to "중국어")
 
 private fun validLine(value: String, limit: Int) = value.isNotBlank() && value.length <= limit &&

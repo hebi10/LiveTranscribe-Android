@@ -16,11 +16,15 @@ internal fun groupComicText(
     source: String,
     width: Int,
     height: Int,
-    lines: List<ComicBlock>
+    lines: List<ComicBlock>,
+    extraLines: List<ComicBlock> = emptyList(),
 ): List<ComicBlock> {
     if (width <= 0 || height <= 0) return emptyList()
-    val candidates = lines.mapNotNull { it.cleaned(source, width, height) }
-        .sortedByDescending { it.text.length }
+    // Merge scales before building paragraphs so a newly detected second line of an
+    // existing bubble survives. Exclude viewer controls before matching locations.
+    val regular = lines.mapNotNull { it.cleaned(source, width, height) }
+    val extra = extraLines.mapNotNull { it.cleaned(source, width, height) }.sortedByDescending { it.text.length }
+    val candidates = mergeComicReadings(regular, extra).sortedByDescending { it.text.length }
     val distinct = mutableListOf<ComicBlock>()
     for (line in candidates) {
         if (distinct.none { it.containsReading(line) }) distinct += line
@@ -77,12 +81,24 @@ private fun ComicBlock.cleaned(source: String, frameWidth: Int, frameHeight: Int
     return box.copy(text = clean)
 }
 
-private fun ComicBlock.containsReading(other: ComicBlock): Boolean {
+/** Two reads can disagree on spelling. Match by location, never text alone. */
+internal fun mergeComicReadings(primary: List<ComicBlock>, extra: List<ComicBlock>): List<ComicBlock> {
+    if (extra.isEmpty()) return primary
+    val combined = primary.toMutableList()
+    for (block in extra) {
+        if (combined.none { it.overlapsReading(block) }) combined.add(block)
+    }
+    return combined.sortedBy { it.top }
+}
+
+private fun ComicBlock.overlapsReading(other: ComicBlock): Boolean {
     val w = minOf(right, other.right) - maxOf(left, other.left)
     val h = minOf(bottom, other.bottom) - maxOf(top, other.top)
-    return w > 0 && h > 0 && w * h >= .75f * minOf(width * height, other.width * other.height) &&
-        text.contains(other.text, ignoreCase = true)
+    return w > 0 && h > 0 && w * h >= .75f * minOf(width * height, other.width * other.height)
 }
+
+private fun ComicBlock.containsReading(other: ComicBlock) =
+    overlapsReading(other) && text.contains(other.text, ignoreCase = true)
 
 // Distances scale with the shorter font dimension. Compare consecutive lines,
 // never the accumulated union, so a long row cannot pull in another balloon.

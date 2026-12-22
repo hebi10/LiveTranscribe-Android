@@ -5,6 +5,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComicTextGroupingTest {
+    @Test fun detailedReadCombinesByPositionKeepingIdenticalSpeechAtDifferentPositions() {
+        val normal = listOf(ComicBlock("行こう！", 490, 200, 519, 316),
+            ComicBlock("行こう！", 40, 410, 69, 526))
+        val small = ComicBlock("え？", 200, 350, 214, 377)
+        val zoom = listOf(ComicBlock("行こぅ！", 492, 202, 518, 316), small, small.copy(top = 351))
+        assertEquals(listOf(normal[0], small, normal[1]), mergeComicReadings(normal, zoom))
+    }
+
+    @Test fun aSuccessfulReplacementKeepsEarlierUnmatchedBubbles() {
+        val first = ComicBlock("기다려", 160, 170, 270, 204)
+        val second = ComicBlock("그만!", 520, 290, 632, 324)
+        val refreshed = first.copy(text = "잠깐!", top = 172)
+        assertEquals(listOf(refreshed, second), mergeComicReadings(listOf(refreshed), listOf(first, second)))
+    }
+
+    @Test fun detailedReadRestoresAMissingLineInsideAnExistingBubbleWithoutAddingMenus() {
+        val first = ComicBlock("I heard", 110, 300, 215, 327)
+        val zoom = listOf(
+            first.copy(text = "I heord", top = 301),
+            ComicBlock("a voice.", 112, 335, 216, 360),
+            ComicBlock("Menu", 90, 410, 159, 439),
+            ComicBlock("1/12", 90, 1430, 159, 1450),
+        )
+        assertEquals(listOf(ComicBlock("I heard a voice.", 110, 300, 216, 360)),
+            groupComicText("en", 720, 1600, listOf(first), zoom))
+    }
+
     @Test fun bottomControlStripAndPartialCaptionAtTopAreNotDialogue() {
         val lines = listOf(
             ComicBlock("着くよ", 792, 11, 838, 206),

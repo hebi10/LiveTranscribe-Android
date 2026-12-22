@@ -1,5 +1,7 @@
 package com.charles.livecaptionn.cloud
 
+import com.charles.livecaptionn.comic.COMIC_SHARE_MS
+import com.charles.livecaptionn.comic.ComicAuthBlocked
 import com.charles.livecaptionn.comic.ComicRateLimited
 import com.charles.livecaptionn.comic.comicHash
 import com.charles.livecaptionn.comic.comicRequest
@@ -41,6 +43,30 @@ internal fun captionHandshakeError(httpCode: Int?, retryAfter: Boolean = false):
 internal fun canRetryComic(action: String?, retryAfter: String?): Boolean =
     action == "page_busy" && retryAfter == null
 
+internal fun comicRetryDelay(header: String?, now: Long): Long {
+    val value = header?.trim() ?: return 0L
+    if (value.isNotEmpty() && value.all { it in '0'..'9' }) {
+        return (value.toLongOrNull() ?: Long.MAX_VALUE).coerceAtMost(COMIC_SHARE_MS / 1_000) * 1_000
+    }
+    return try {
+        val date = java.time.ZonedDateTime.parse(value, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+        (date.toInstant().toEpochMilli() - now).coerceIn(0L, COMIC_SHARE_MS)
+    } catch (_: java.time.DateTimeException) {
+        0L
+    } catch (_: ArithmeticException) {
+        0L
+    }
+}
+
+internal fun comicHttpFailure(code: Int, recovery: String?, retryAfter: String?): IOException = when {
+    code == 401 || code == 403 || code == 424 -> ComicAuthBlocked()
+    code == 429 || (code in 500..599 && retryAfter != null) -> ComicRateLimited(
+        code == 429 && canRetryComic(recovery, retryAfter),
+        comicRetryDelay(retryAfter, System.currentTimeMillis())
+    )
+    else -> IOException(captionHandshakeError(code))
+}
+
 /** Each ticket attempt uses a new proof. Only an accepted ticket opens a WebSocket. Only the build-configured TLS origin is used. */
 internal class OpenAiCaptionTransport(
     private val origin: String,
@@ -74,7 +100,7 @@ internal class OpenAiCaptionTransport(
 
     suspend fun translateComic(source: String, texts: List<String>, installation: String): List<String> {
         val body = comicRequest(source, texts, installation)
-        val token = proof(comicHash(body))?.token ?: throw IOException("auth")
+        val token = proof(comicHash(body))?.token ?: throw ComicAuthBlocked()
         currentCoroutineContext().ensureActive()
         val request = Request.Builder().url("$origin/v1/free/comic")
             .header("Cache-Control", "no-store")
@@ -91,10 +117,9 @@ internal class OpenAiCaptionTransport(
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val lines = response.use {
-                            if (it.code == 429) throw ComicRateLimited(
-                                canRetryComic(it.header("X-Relay-Recovery"), it.header("Retry-After"))
+                            if (!it.isSuccessful) throw comicHttpFailure(
+                                it.code, it.header("X-Relay-Recovery"), it.header("Retry-After")
                             )
-                            if (!it.isSuccessful) throw IOException(captionHandshakeError(it.code))
                             val stream = it.body.source()
                             if (stream.request(32769)) throw IOException("oversize")
                             readComicReply(stream.readUtf8(), texts.size) ?: throw IOException("invalid")

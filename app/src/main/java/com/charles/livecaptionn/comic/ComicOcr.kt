@@ -35,14 +35,18 @@ internal class ComicOcr(private val source: String) : Closeable {
         }
     )
 
-    suspend fun read(bitmap: Bitmap): List<ComicBlock> = withContext(Dispatchers.Default) {
+    suspend fun read(bitmap: Bitmap) = readPage(bitmap, detailed = false)
+    suspend fun readDetailed(bitmap: Bitmap) = readPage(bitmap, detailed = true)
+
+    private suspend fun readPage(bitmap: Bitmap, detailed: Boolean): List<ComicBlock> = withContext(Dispatchers.Default) {
         val width = bitmap.width
         val height = bitmap.height
-        val blocks = groupComicText(source, width, height, recognize(bitmap, bitmap, null))
-        if (blocks.isNotEmpty()) return@withContext blocks
+        val regular = recognize(bitmap, bitmap, null)
+        val blocks = groupComicText(source, width, height, regular)
+        if (blocks.isNotEmpty() && !detailed) return@withContext blocks
 
-        // ML Kit can miss small type even when the entire capture is enlarged. Retry only
-        // empty pages, one overlapping strip at a time, without retaining any page images.
+        // A manual retry also looks for small lettering on partially successful pages.
+        // Only one enlarged, overlapping strip is kept in memory at a time.
         val length = maxOf(width, height)
         val count = (length + 959) / 960
         val lines = mutableListOf<ComicBlock>()
@@ -60,7 +64,8 @@ internal class ComicOcr(private val source: String) : Closeable {
                 zoom.recycle()
             }
         }
-        groupComicText(source, width, height, lines)
+        if (blocks.isEmpty()) groupComicText(source, width, height, lines)
+        else groupComicText(source, width, height, regular, lines)
     }
 
     private suspend fun recognize(input: Bitmap, original: Bitmap, area: Rect?): List<ComicBlock> {
