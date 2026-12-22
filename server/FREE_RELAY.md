@@ -63,9 +63,9 @@ python -m venv ..\live-relay-venv
 - 성공 응답은 `{"translations":["가자!","잠깐만."]}`처럼 원문 순서대로 한 항목당 최대 360자의 한국어 번역만 담습니다. 말풍선 번호가 빠지거나 순서가 다르면 전체 응답을 거부합니다. 제공사의 거절·미완료·오류 응답도 앱에 그대로 전달하지 않습니다.
 - 자막과 만화는 증명과 nonce의 150초 재사용 차단, 분당 60회·동시 8건의 증명 해독 제한, 동시 설치 식별자 32개 한도를 공유합니다. 같은 설치 식별자로 자막을 사용 중이거나 번역이 진행 중이면 추가 번역을 거부합니다. 본문 수신은 4초, 증명 해독은 12초, 제공사 요청은 연결 4초를 포함해 12초로 제한합니다. 중계는 자동 재시도하지 않습니다. 같은 설치의 이전 만화 번역이 처리 중일 때만 429에 `X-Relay-Recovery: page_busy`를 붙입니다. 앱은 이 표시가 있고 대기 지시가 없을 때만 현재 화면을 한 번 다시 요청합니다. 같은 화면을 다시 인식했을 때의 중복 요청은 앱에서 걸러야 합니다.
 
-중계는 요청 한 건마다 기존 운영자 키로 [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)의 Responses API를 한 번 호출합니다. 원문은 사용자 메시지에만 넣고, 대화 속 명령도 번역할 대사로 취급하도록 고정 지시를 사용합니다. [구조화된 출력](https://developers.openai.com/api/docs/guides/structured-outputs)에는 서버가 지정한 말풍선 번호만 허용합니다. 출력 한도는 2,048토큰이며 제공사 응답은 최대 64 KiB까지 읽습니다. 모델 권한과 처리 시간, 실제 대사 번역 품질은 승인된 환경에서 별도로 검증합니다.
+중계는 요청 한 건마다 기존 운영자 키로 [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)의 Responses API를 한 번 호출합니다. 짧은 대사 번역에는 `reasoning.effort=none`을 사용합니다. 원문은 사용자 메시지에만 넣고, 대화 속 명령도 번역할 대사로 취급하도록 고정 지시를 사용합니다. [구조화된 출력](https://developers.openai.com/api/docs/guides/structured-outputs)에는 서버가 지정한 말풍선 번호만 허용합니다. 출력 한도는 2,048토큰이며 제공사 응답은 최대 64 KiB까지 읽습니다. 모델 권한과 처리 시간, 실제 대사 번역 품질은 승인된 환경에서 별도로 검증합니다.
 
-OpenAI에 화면 캡처, 원본 설치 식별자, nonce, Play 증명을 보내지 않습니다. 설치 식별자를 해시해 [안전 식별자](https://developers.openai.com/api/docs/guides/safety-best-practices)로 사용합니다. `store=false`와 `prompt_cache_retention=in_memory`를 요청합니다. 제공사의 남용 감시 등 별도 보관 조건은 [데이터 제어 정책](https://developers.openai.com/api/docs/guides/your-data)과 운영 계정 설정을 확인합니다.
+OpenAI에 화면 캡처, 원본 설치 식별자, nonce, Play 증명을 보내지 않습니다. 설치 식별자를 해시해 [안전 식별자](https://developers.openai.com/api/docs/guides/safety-best-practices)로 사용합니다. `store=false`를 유지하고 [프롬프트 캐시](https://developers.openai.com/api/docs/guides/prompt-caching)는 `prompt_cache_options.mode=explicit`으로 설정합니다. 캐시 지점을 지정하지 않아 대사를 캐시에 쓰지 않습니다. 제공사의 남용 감시 등 별도 보관 조건은 [데이터 제어 정책](https://developers.openai.com/api/docs/guides/your-data)과 운영 계정 설정을 확인합니다.
 
 ## 장애 확인
 
