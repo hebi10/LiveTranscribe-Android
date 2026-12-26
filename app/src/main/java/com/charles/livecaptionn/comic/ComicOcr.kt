@@ -8,6 +8,7 @@ import android.graphics.Rect
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -24,26 +25,36 @@ import kotlinx.coroutines.withContext
 
 private val direct = Executor { it.run() }
 
-/** Reuse one bundled recognizer for the selected language across scroll stops. */
+/** Create only the bundled recognizers needed during this screen-sharing session. */
 internal class ComicOcr(private val source: String) : Closeable {
-    private val recognizer = TextRecognition.getClient(
-        when (source) {
-            "ja" -> JapaneseTextRecognizerOptions.Builder().build()
-            "zh" -> ChineseTextRecognizerOptions.Builder().build()
-            "en" -> TextRecognizerOptions.DEFAULT_OPTIONS
-            else -> throw IllegalArgumentException("지원하지 않는 만화 언어입니다.")
+    private val recognizers = mutableMapOf<String, TextRecognizer>()
+    private var closed = false
+
+    @Synchronized
+    private fun recognizer(language: String): TextRecognizer {
+        check(!closed)
+        return recognizers.getOrPut(language) {
+            TextRecognition.getClient(when (language) {
+                "ja" -> JapaneseTextRecognizerOptions.Builder().build()
+                "zh" -> ChineseTextRecognizerOptions.Builder().build()
+                "en" -> TextRecognizerOptions.DEFAULT_OPTIONS
+                else -> throw IllegalArgumentException("지원하지 않는 만화 언어입니다.")
+            })
         }
-    )
+    }
 
     suspend fun read(bitmap: Bitmap) = readPage(bitmap, detailed = false)
     suspend fun readDetailed(bitmap: Bitmap) = readPage(bitmap, detailed = true)
 
     private suspend fun readPage(bitmap: Bitmap, detailed: Boolean): List<ComicBlock> = withContext(Dispatchers.Default) {
+        readComicPage(source, bitmap.width, bitmap.height, detailed) { language, enlarged ->
+            if (enlarged) readStrips(bitmap, language) else recognize(bitmap, bitmap, null, language)
+        }
+    }
+
+    private suspend fun readStrips(bitmap: Bitmap, language: String): List<ComicBlock> {
         val width = bitmap.width
         val height = bitmap.height
-        val regular = recognize(bitmap, bitmap, null)
-        val blocks = groupComicText(source, width, height, regular)
-        if (blocks.isNotEmpty() && !detailed) return@withContext blocks
 
         // A manual retry also looks for small lettering on partially successful pages.
         // Only one enlarged, overlapping strip is kept in memory at a time.
@@ -52,23 +63,24 @@ internal class ComicOcr(private val source: String) : Closeable {
         val lines = mutableListOf<ComicBlock>()
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
         for (index in 0 until count) {
-            ensureActive()
+            currentCoroutineContext().ensureActive()
             val start = maxOf(0, length * index / count - 64)
             val end = minOf(length, length * (index + 1) / count + 64)
             val area = if (height >= width) Rect(0, start, width, end) else Rect(start, 0, end, height)
             val zoom = Bitmap.createBitmap(area.width() * 2, area.height() * 2, Bitmap.Config.ARGB_8888)
             try {
                 Canvas(zoom).drawBitmap(bitmap, area, Rect(0, 0, zoom.width, zoom.height), paint)
-                lines += recognize(zoom, bitmap, area)
+                lines += recognize(zoom, bitmap, area, language)
             } finally {
                 zoom.recycle()
             }
         }
-        if (blocks.isEmpty()) groupComicText(source, width, height, lines)
-        else groupComicText(source, width, height, regular, lines)
+        return lines
     }
 
-    private suspend fun recognize(input: Bitmap, original: Bitmap, area: Rect?): List<ComicBlock> {
+    private suspend fun recognize(input: Bitmap, original: Bitmap, area: Rect?, language: String): List<ComicBlock> {
+        currentCoroutineContext().ensureActive()
+        val recognizer = recognizer(language)
         currentCoroutineContext().ensureActive()
         // InputImage borrows the caller's bitmap. Even on cancellation, wait for
         // ML Kit to finish using its pixels before the caller can recycle it.
@@ -92,13 +104,18 @@ internal class ComicOcr(private val source: String) : Closeable {
                 }
                 // Latin OCR can report the inset of the first glyph rather than its left edge.
                 // Include its side bearings in the backdrop without joining the adjacent bubble.
-                val bleed = if (source == "en") box.height() / 3 else 0
+                val bleed = if (language == "en") box.height() / 3 else 0
                 ComicBlock(line.text, box.left - bleed, box.top, box.right + bleed,
                     box.bottom, original.isDark(box))
             }.toList()
     }
 
-    override fun close() = recognizer.close()
+    @Synchronized
+    override fun close() {
+        closed = true
+        recognizers.values.forEach { it.close() }
+        recognizers.clear()
+    }
 }
 
 /** Sample the majority tone, including the gaps around the glyphs, without copying the frame. */

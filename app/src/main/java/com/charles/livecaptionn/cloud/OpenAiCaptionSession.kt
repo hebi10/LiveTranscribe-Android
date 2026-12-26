@@ -44,6 +44,7 @@ internal class OpenAiCaptionSession(
     private val finishTimeoutMs: Long = if (task == CloudCaptionTask.TRANSLATE) 4_000 else 10_000,
     private val maxSessionMs: Long = 30 * 60_000L,
     timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val personalKey: Boolean = false,
 ) : CloudCaptionSession, OpenAiSocketListener {
     private enum class State { NEW, CONNECTING, READY, FINISHING, TERMINAL }
 
@@ -54,7 +55,7 @@ internal class OpenAiCaptionSession(
     )
 
     private val lock = Any()
-    private val protocol = OpenAiRealtimeProtocol(task, language)
+    private val protocol = OpenAiRealtimeProtocol(task, language, personalKey)
     private val timerScope = CoroutineScope(timerDispatcher + SupervisorJob())
     private val completion = CompletableDeferred<Boolean>()
     private var socket: OpenAiSocket? = null
@@ -78,7 +79,8 @@ internal class OpenAiCaptionSession(
             when (connection) {
                 is OpenAiConnection.Connected -> {
                     socket = connection.socket
-                    armDeadlineLocked(RELAY_STARTUP_TIMEOUT_MS, "connection", State.CONNECTING)
+                    armDeadlineLocked(if (personalKey) readyTimeoutMs else RELAY_STARTUP_TIMEOUT_MS,
+                        "connection", State.CONNECTING)
                     return true
                 }
 
@@ -215,7 +217,8 @@ internal class OpenAiCaptionSession(
 
     private fun stableError(code: String) = CloudCaptionEvent.Error(when (code) {
         in PLAY_TICKET_ERRORS -> code
-        "auth", "config", "connection", "quota", "upstream", "backpressure", "server", "renew" -> code
+        "auth" -> if (personalKey) "personal_key" else code
+        "personal_key", "config", "connection", "quota", "upstream", "backpressure", "server", "renew" -> code
         else -> "upstream"
     })
 

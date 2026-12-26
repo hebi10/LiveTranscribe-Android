@@ -64,7 +64,7 @@ internal fun MainUiState.setupState(
         },
         overlayPermissionNeeded = overlayPermissionRequired && !overlayPermissionGranted,
         overlayPermissionRequired = overlayPermissionRequired,
-        cloudRelayAvailable = cloudRelayAvailable.takeIf { usesOpenAi },
+        cloudRelayAvailable = onlineAvailable.takeIf { usesOpenAi },
         modelTask = settings.task
     )
 }

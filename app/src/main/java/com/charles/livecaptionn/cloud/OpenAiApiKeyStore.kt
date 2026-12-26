@@ -1,5 +1,7 @@
 package com.charles.livecaptionn.cloud
 
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.File
 import java.io.IOException
@@ -7,18 +9,50 @@ import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
 import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+private val credentialPattern = Regex("sk-[A-Za-z0-9_-]{16,512}")
+internal fun validPersonalCredential(value: String) = credentialPattern.matches(value)
 
 /** The API credential record contains only authenticated ciphertext and its random IV. */
 internal class OpenAiApiKeyStore(noBackupDirectory: File) {
     private val credentialFile = AtomicFile(File(noBackupDirectory, "openai-caption-key.bin"))
 
-    fun hasStoredKey(): Boolean = storageOrNull {
+    @Synchronized fun hasStoredKey(): Boolean = storageOrNull {
         OpenAiKeyCipher.isRecord(credentialFile.readFully()) && androidKeyStore().containsAlias(KEY_ALIAS)
     } == true
 
-    fun removeKey(): Boolean = storageOrNull {
+    @Synchronized fun savePersonalCredential(value: String): Boolean = storageOrNull {
+        if (!validPersonalCredential(value)) return@storageOrNull false
+        val key = (androidKeyStore().getKey(KEY_ALIAS, null) as? SecretKey)
+            ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE).run {
+                init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256).build())
+                generateKey()
+            }
+        val bytes = value.encodeToByteArray()
+        try {
+            credentialFile.writeAndVerify(OpenAiKeyCipher.seal(key, bytes))
+        } finally {
+            bytes.fill(0)
+        }
+    } == true
+
+    @Synchronized fun personalCredential(): String? = storageOrNull {
+        val key = androidKeyStore().getKey(KEY_ALIAS, null) as? SecretKey ?: return@storageOrNull null
+        val bytes = OpenAiKeyCipher.open(key, credentialFile.readFully())
+        try {
+            bytes.decodeToString().takeIf(::validPersonalCredential)
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    @Synchronized fun removeKey(): Boolean = storageOrNull {
         if (!credentialFile.writeAndVerify(ByteArray(0))) return@storageOrNull false
         val store = androidKeyStore()
         if (store.containsAlias(KEY_ALIAS)) store.deleteEntry(KEY_ALIAS)

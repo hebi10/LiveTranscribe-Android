@@ -53,7 +53,8 @@ internal class StreamingSttEngine(
     private val onRevisionConflict: () -> Unit = {},
     private val cloud: CloudSpeechPipeline? = null,
     private val isCaptureLive: () -> Boolean = { true },
-    private val offlineTiming: OfflineSpeechTiming = OfflineSpeechTiming.BASELINE
+    private val offlineTiming: OfflineSpeechTiming = OfflineSpeechTiming.BASELINE,
+    private val translateOfflineVideo: Boolean = false
 ) : SpeechEngine {
 
     private val statusMutable = MutableStateFlow(RecognitionStatus.IDLE)
@@ -123,6 +124,7 @@ internal class StreamingSttEngine(
                     capture = signals,
                     isCaptureLive = { ownerContext.isActive && isCaptureLive() },
                     timing = offlineTiming,
+                    translateOfflineVideo = translateOfflineVideo,
                     onResult = onResult,
                     onSkippedAudio = onSkippedAudio,
                     onProcessing = onRecognitionProcessing,
@@ -209,7 +211,7 @@ internal class StreamingSttEngine(
         pipeline: OfflineSpeechPipeline?,
         resumeGenerationAtStart: Long
     ) {
-        val buffer = ByteArray(cloud?.captureBytes ?: CHUNK_BYTES)
+        val buffer = ByteArray(cloud?.captureBytes(audioSource) ?: CHUNK_BYTES)
         var silentChunkStreak = 0
         val playbackSignal = if (audioSource == AudioSource.SYSTEM) PlaybackSignalWatchdog(signals::hint) else null
         val intervalPcm = ByteArrayOutputStream()

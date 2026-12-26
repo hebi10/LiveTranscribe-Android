@@ -210,7 +210,7 @@ class OverlayWindowCaptureTest {
         val output = File(context.getExternalFilesDir(null), "overlay-captures")
         assertTrue(output.isDirectory || output.mkdirs())
 
-        val defaults = CaptionSettings()
+        val defaults = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE)
         val prefs = MutableStateFlow(defaults)
         val settings = object : SettingsRepository {
             override val settingsFlow: Flow<CaptionSettings> = prefs

@@ -33,6 +33,7 @@ import com.charles.livecaptionn.LiveCaptionApp
 import com.charles.livecaptionn.MainActivity
 import com.charles.livecaptionn.R
 import com.charles.livecaptionn.models.OfflineModelPack
+import com.charles.livecaptionn.settings.RecognitionLanguages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,10 +48,14 @@ internal enum class ComicStopReason {
 
 internal data class ComicStop(val reason: ComicStopReason, val elapsedMs: Long = SystemClock.elapsedRealtime())
 
+// "auto" is a local selection only. The translation API accepts concrete languages.
+internal val comicSourceChoices = linkedMapOf(RecognitionLanguages.AUTO to "자동") + comicLanguages
+
 internal data class ComicStatus(
     val active: Boolean = false,
-    val source: String = "ja",
+    val source: String = RecognitionLanguages.AUTO,
     val online: Boolean = false,
+    val personalKey: Boolean = false,
     val message: String = "",
     val stop: ComicStop? = null,
 )
@@ -61,13 +66,15 @@ internal object ComicSession {
     val appVisible = MutableStateFlow(false)
     val active get() = status.value.active
 
-    fun start(context: Context, source: String, online: Boolean, permission: Intent) {
+    fun start(context: Context, source: String, online: Boolean, personalKey: Boolean, permission: Intent) {
         if (active) return
-        val selected = ComicStatus(true, source, online, "만화 앱으로 이동해 주세요.")
+        val selected = ComicStatus(active = true, source = source, online = online,
+            personalKey = personalKey, message = "만화 앱으로 이동해 주세요.")
         status.value = selected
         try {
             ContextCompat.startForegroundService(context, Intent(context, ComicService::class.java)
-                .putExtra("language", source).putExtra("online", online).putExtra("projection", permission))
+                .putExtra("language", source).putExtra("online", online)
+                .putExtra("personalKey", personalKey).putExtra("projection", permission))
         } catch (_: RuntimeException) {
             status.value = selected.copy(active = false, message = "화면 공유를 시작하지 못했습니다. 다시 시도해 주세요.")
         }
@@ -254,10 +261,15 @@ internal class ComicService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             val session = ComicSession.status.value
             val runtime = app.runtimeStore.state.value
-            check(session.active && session.source in comicLanguages && session.source == intent.getStringExtra("language"))
+            check(session.active && session.source in comicSourceChoices && session.source == intent.getStringExtra("language"))
             check(session.online == intent.getBooleanExtra("online", false))
+            check(session.personalKey == intent.getBooleanExtra("personalKey", false))
             check(!runtime.running && !runtime.stopping && Settings.canDrawOverlays(this))
-            check(if (session.online) app.cloudCaptionClient.isAvailable else app.offlineModels.isReady(OfflineModelPack.COMIC))
+            if (session.online && !app.cloudCaptionClient.accepts(session.personalKey)) {
+                end("온라인 번역 설정이 바뀌었습니다. 다시 동의해 주세요.")
+                return START_NOT_STICKY
+            }
+            check(session.online || (!session.personalKey && app.offlineModels.isReady(OfflineModelPack.COMIC)))
             check(getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true)
             val token = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("projection", Intent::class.java)
                 else @Suppress("DEPRECATION") intent.getParcelableExtra<Intent>("projection")
@@ -293,7 +305,9 @@ internal class ComicService : Service() {
         val recognizer = ComicOcr(session.source).also { ocr = it }
         local = !session.online
         val translator = if (session.online) {
-            ComicTranslation(online = true) { texts -> app.cloudCaptionClient.translateComic(session.source, texts) }
+            ComicTranslation(online = true, source = session.source) { language, texts ->
+                app.cloudCaptionClient.translateComic(language, texts, session.personalKey)
+            }
         } else {
             offlineComicTranslation(scope, app.translationRepository, session.source)
         }

@@ -1,6 +1,7 @@
 package com.charles.livecaptionn.cloud
 
 import java.util.Base64
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -13,6 +14,7 @@ internal data class OpenAiProtocolUpdate(
 internal class OpenAiRealtimeProtocol(
     private val task: CloudCaptionTask,
     private val language: String,
+    private val personalKey: Boolean = false,
 ) {
     private enum class Phase { CONNECTING, READY, FINISHING, TERMINAL }
 
@@ -30,7 +32,13 @@ internal class OpenAiRealtimeProtocol(
             JSONObject().put("output", JSONObject().put("language", "ko"))
         } else {
             val transcription = JSONObject().put("model", "gpt-live-transcribe")
-            if (language != "auto") transcription.put("language", language)
+            if (personalKey) {
+                transcription.put("delay", "low")
+                if (language != "auto") transcription.put("languages", JSONArray().put(language))
+            } else if (language != "auto") {
+                // The relay converts its existing singular hint to the provider's array.
+                transcription.put("language", language)
+            }
             JSONObject().put("input", JSONObject()
                 .put("format", JSONObject().put("type", "audio/pcm").put("rate", 24_000))
                 .put("transcription", transcription)
@@ -213,6 +221,7 @@ internal class OpenAiRealtimeProtocol(
             (message.opt(key) as? String)?.takeIf { it.length <= MAX_CAPTION_LENGTH }
 
         fun providerErrorCode(error: JSONObject?): String = when (error?.opt("code")) {
+            "model_not_found", "invalid_model", "permission_denied" -> "auth"
             "relay_auth" -> "auth"
             "relay_quota" -> "quota"
             "relay_config" -> "config"

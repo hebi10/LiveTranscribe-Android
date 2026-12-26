@@ -112,7 +112,7 @@ internal class CaptionConnectionDiagnostics(
         val safe = when (code) {
             in PLAY_TICKET_ERRORS -> code
             "server", "connection", "backpressure", "network_change", "capture", "auth", "quota",
-            "upstream", "permission", "config" -> code
+            "upstream", "permission", "config", "personal_key" -> code
             else -> return
         }
         lastFailure = Failure(safe, now - started, sent?.let { now - it }, received?.let { now - it },

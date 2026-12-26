@@ -29,6 +29,7 @@ class ComicRequestTest {
             assertThrows(IllegalArgumentException::class.java) { comicRequest("en", texts, install, nonce) }
         }
         assertThrows(IllegalArgumentException::class.java) { comicRequest("ko", listOf("a"), install, nonce) }
+        assertThrows(IllegalArgumentException::class.java) { comicRequest("auto", listOf("Hi"), install, nonce) }
     }
 
     @Test fun translatedBubblesMustBeAnExactOrderedResponse() {

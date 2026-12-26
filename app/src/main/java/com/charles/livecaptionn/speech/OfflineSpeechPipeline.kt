@@ -30,7 +30,8 @@ internal class OfflineSpeechPipeline(
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val capture: CaptureSignalState = CaptureSignalState({}, {}),
     private val isCaptureLive: () -> Boolean = { true },
-    private val timing: OfflineSpeechTiming = OfflineSpeechTiming.BASELINE
+    private val timing: OfflineSpeechTiming = OfflineSpeechTiming.BASELINE,
+    private val translateOfflineVideo: Boolean = false
 ) {
     private val lock = Any()
     private val finishMutex = Mutex()
@@ -41,6 +42,7 @@ internal class OfflineSpeechPipeline(
     @Volatile private var finishing = false
     private var finished = false
     @Volatile private var previewIntervalBytes = previewBytes(0L)
+    @Volatile private var confirmWindowId: Long? = null
 
     private fun previewBytes(elapsedMs: Long) = timing.previewMillis(elapsedMs) * 32 // 16 kHz PCM16 mono
     @Volatile var failureMessage: String? = null
@@ -84,7 +86,7 @@ internal class OfflineSpeechPipeline(
         // The segmenter already throttles by newly captured audio. Skip previews close
         // to the earliest final boundary instead of delaying each eligible preview.
         val preview = if (queue.pendingFinalCount == 0) {
-            segmenter.previewSegment(previewIntervalBytes, minFinalLeadMillis = DEFAULT_PARTIAL_INTERVAL_MILLIS)
+            segmenter.previewSegment(previewIntervalBytes, DEFAULT_PARTIAL_INTERVAL_MILLIS, confirmWindowId)
         } else null
         if (preview != null) queue.submitPartial(RecognitionWork(preview, nowMs(), generation))
         segments.isNotEmpty()
@@ -134,6 +136,11 @@ internal class OfflineSpeechPipeline(
             if (text.isNotBlank()) {
                 capture.publishIfCurrent(work.generation) {
                     val committed = sentences.accept(window.id, text, window.isFinal)
+                    // Reserve half the new 1 s interval for headroom, including any queue wait.
+                    if (translateOfflineVideo && timing == OfflineSpeechTiming.BASELINE && committed.pendingSentence &&
+                        nowMs() - work.submittedAtMs in 0L..500L) {
+                        confirmWindowId = window.id
+                    }
                     if (committed.revisionConflict) onRevisionConflict()
                     if (committed.sentences.isNotEmpty()) onResult(SpeechResult(
                         committed.sentences.joinToString("\n"), isFinal = true,

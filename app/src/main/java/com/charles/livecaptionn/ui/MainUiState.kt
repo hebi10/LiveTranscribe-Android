@@ -16,8 +16,8 @@ data class MainUiState(
     val overlayPermissionGranted: Boolean = false,
     val translationModel: TranslationModelState = TranslationModelState(),
     val cloudRelayAvailable: Boolean = false,
-    /** A legacy local credential is visible only for user-requested deletion. */
     val hasOpenAiApiKey: Boolean = false,
+    val usesPersonalKey: Boolean = false,
     val openAiKeyBusy: Boolean = false,
     val openAiKeyError: String? = null,
     val recognitionModel: TranslationModelState = TranslationModelState()
@@ -35,10 +35,12 @@ data class MainUiState(
         translationModel.stage == ModelSetupStage.READY
     val hasLastCaptions: Boolean get() = !runtime.running && !runtime.stopping && runtime.transcriptLines.isNotEmpty()
     val usesOpenAi: Boolean get() = settings.processingEngine == CaptionProcessingEngine.OPENAI
+    val onlineAvailable: Boolean get() = !openAiKeyBusy &&
+        if (usesPersonalKey) hasOpenAiApiKey else cloudRelayAvailable
     val overlayPermissionRequired: Boolean get() = settings.captionPlacement != CaptionPlacement.SPLIT_SCREEN
     val placementSelectionEnabled: Boolean get() = !runtime.running && !runtime.stopping
     val canStart: Boolean get() =
-        (if (usesOpenAi) cloudRelayAvailable else modelReady) &&
+        (if (usesOpenAi) onlineAvailable else modelReady) &&
             (!overlayPermissionRequired || overlayPermissionGranted) && micPermissionGranted
 }
 

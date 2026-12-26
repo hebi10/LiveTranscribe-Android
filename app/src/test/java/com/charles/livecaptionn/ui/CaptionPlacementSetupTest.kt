@@ -3,6 +3,8 @@ package com.charles.livecaptionn.ui
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.CaptionPlacement
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.translation.ModelSetupStage
 import com.charles.livecaptionn.translation.TranslationModelState
 import org.junit.Assert.*
@@ -10,6 +12,7 @@ import org.junit.Test
 
 class CaptionPlacementSetupTest {
     private val ready = MainUiState(micPermissionGranted = true, overlayPermissionGranted = false,
+        settings = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE),
         translationModel = TranslationModelState("auto", ModelSetupStage.READY))
 
     @Test fun splitNeedsAudioAndModelsButNeverOverlayPermission() {

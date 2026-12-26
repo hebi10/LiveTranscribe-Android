@@ -73,6 +73,14 @@ bad_patterns = (
 )
 transport = app / "src/main/java/com/charles/livecaptionn/models/ModelDownloadTransport.kt"
 caption_transport = app / "src/main/java/com/charles/livecaptionn/cloud/OpenAiCaptionTransport.kt"
+personal_transport = caption_transport.with_name("PersonalOpenAiTransport.kt")
+personal_store = caption_transport.with_name("OpenAiApiKeyStore.kt")
+caption_client = caption_transport.with_name("CloudCaptionClient.kt")
+personal_endpoints = {
+    '"wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate"',
+    '"wss://api.openai.com/v1/realtime?intent=transcription"',
+    '"https://api.openai.com/v1/responses"',
+}
 caption_endpoints = {'"$origin/v1/free/ticket"', '"$origin/v1/free/stream"', '"$origin/v1/free/comic"'}
 if "OPENAI_API_KEY" in build or "CAPTION_RELAY_ORIGIN" not in build:
     raise SystemExit("Caption relay requires a public origin and no operator credential in the app build")
@@ -92,6 +100,9 @@ for path in (app / "src/main/java").rglob("*.kt"):
     text = path.read_text(encoding="utf-8")
     if any(marker in text for marker in ("OPENAI_API_KEY", ".readKey(", ".storeKey(", ".saveApiKey(")):
         raise SystemExit(f"Personal or operator credential access forbidden in app: {path.relative_to(root)}")
+    if (path not in (personal_store, personal_transport) and "personalCredential" in text
+            or path not in (personal_store, caption_client) and "savePersonalCredential" in text):
+        raise SystemExit(f"Personal key escaped the credential boundary: {path.relative_to(root)}")
     if "com.google.mlkit" in text and path != caption_transport.parent.parent / "comic/ComicOcr.kt":
         raise SystemExit("Only the comic OCR component may import ML Kit")
     if path == caption_transport:
@@ -107,6 +118,18 @@ for path in (app / "src/main/java").rglob("*.kt"):
                        '"X-Play-Integrity"', '"X-Installation-Id"', '"Bearer $ticket"'):
             if policy not in text:
                 raise SystemExit(f"Caption relay must enforce {policy}")
+    elif path == personal_transport:
+        urls = re.findall(r"\.url\s*\(([^)]*)\)", text)
+        if (set(urls) != personal_endpoints or len(urls) != 3
+                or len(re.findall(r'(?:https?|wss?)://|api\.openai\.com', text, flags=re.IGNORECASE)) != 6
+                or any(x in text for x in ("Bitmap", "ImageReader", "MediaProjection", "android.media.Image",
+                                           "CAPTION_RELAY_ORIGIN", "X-Play-Integrity", "X-Installation-Id",
+                                           "OkHttpClient", "Log.", "println(", "addInterceptor("))):
+            raise SystemExit("Personal transport must use only the fixed OpenAI endpoints and the shared TLS client")
+        for policy in (': CaptionTransport()', 'header("Authorization", "Bearer $credential")',
+                       'validateComicInput(source, texts)', 'put("store", false)', 'validPersonalCredential(credential)'):
+            if policy not in text:
+                raise SystemExit(f"Personal transport must enforce {policy}")
     else:
         if re.search(r'\bokhttp3\.', text):
             raise SystemExit(f"Forbidden behavior in {path.relative_to(root)}: OpenAI caption transport must stay isolated")
@@ -149,6 +172,6 @@ assert (root / "scripts/prepare_language_id.py").exists(), "Language ID model in
 assert (root / "app/src/main/java/com/charles/livecaptionn/speech/OfflineSpokenLanguageIdentifier.kt").exists()
 assert (root / "app/src/main/java/com/charles/livecaptionn/translation/TranslationModelSetup.kt").exists()
 assert (root / "app/src/main/java/com/charles/livecaptionn/speech/LanguageRecommendationTracker.kt").exists()
-print("OK: isolated model GET, billing and consented ticket/stream relay network boundaries; backup exclusions checked")
+print("OK: model GET, billing, scoped relay and personal OpenAI transports, backup exclusions checked")
 print("Static source audit only: SDK internals/telemetry, merged manifest and device traffic unverified")
 

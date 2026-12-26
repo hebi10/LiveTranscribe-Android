@@ -4,12 +4,15 @@ import com.charles.livecaptionn.ui.MainUiState
 import com.charles.livecaptionn.translation.ModelSetupStage
 import com.charles.livecaptionn.translation.TranslationModelState
 import com.charles.livecaptionn.settings.AudioSource
+import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionSettings
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MainUiStateFilterTest {
     private val ready = MainUiState(
+        settings = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE),
         micPermissionGranted = true,
         overlayPermissionGranted = true,
         translationModel = TranslationModelState("en", ModelSetupStage.READY)

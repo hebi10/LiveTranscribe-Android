@@ -51,7 +51,8 @@ class LiveSetupMatrixTest {
     @Test fun inactiveModelDoesNotClaimThatUnverifiedFilesAreMissing() {
         val partial = TranslationModelState(stage = ModelSetupStage.NOT_DOWNLOADED,
             downloadedBytes = 900_000_000, totalBytes = 2_100_000_000)
-        val speech = MainUiState(settings = CaptionSettings(task = CaptionTask.TRANSCRIBE),
+        val speech = MainUiState(settings = CaptionSettings(task = CaptionTask.TRANSCRIBE,
+            processingEngine = CaptionProcessingEngine.OFFLINE),
             translationModel = partial)
         assertNull(speech.modelDetails(CaptionTask.TRANSLATE))
         assertNotNull(speech.modelDetails(CaptionTask.TRANSCRIBE))
@@ -65,7 +66,7 @@ class LiveSetupMatrixTest {
     }
 
     @Test fun focusPreviewPreservesListOriginalsAndUsesTheActualPopupOpacity() {
-        val focus = CaptionSettings(readingFocusMode = true, showOriginal = true,
+        val focus = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE, readingFocusMode = true, showOriginal = true,
             bubbleShowOriginal = true, overlayOpacity = 0.2f)
         val list = focus.copy(captionDisplayMode = CaptionDisplayMode.CHAT)
         for (placement in listOf(CaptionPlacement.POPUP, CaptionPlacement.SPLIT_SCREEN)) {
@@ -80,7 +81,7 @@ class LiveSetupMatrixTest {
     }
 
     @Test fun exampleRespectsEnginePlacementAndOriginalPreference() {
-        val settings = CaptionSettings(showOriginal = true, textSizeSp = 32f)
+        val settings = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE, showOriginal = true, textSizeSp = 32f)
         val popup = settings.previewText(CaptionPlacement.POPUP)
         assertEquals(32f, popup.sizeSp)
         assertEquals(0.92f, popup.opacity, 0f)

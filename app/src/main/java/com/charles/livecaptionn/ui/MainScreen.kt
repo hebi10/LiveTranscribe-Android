@@ -184,7 +184,7 @@ fun MainScreen(
         HomeActionKind.PAUSE_DOWNLOAD -> onCancelModelPreparation
         HomeActionKind.BLOCKED -> { {} }
     }
-    val canRemoveOpenAiKey = !ui.openAiKeyBusy && !startPending
+    val canChangeKey = !ui.openAiKeyBusy && !sessionBusy && !comic.active
     val window = LocalWindowInfo.current.containerSize
     val density = LocalDensity.current
     val lowHeight = with(density) { window.height.toDp() <= 460.dp }
@@ -193,7 +193,7 @@ fun MainScreen(
     val titleWidth = rememberTextMeasurer().measure(page.title, style = titleStyle, softWrap = false).size.width
     val labelWidth = with(LocalDensity.current) { titleWidth.toDp() }
 
-    if (showOpenAiKeyRemoval && ui.hasOpenAiApiKey && canRemoveOpenAiKey) {
+    if (showOpenAiKeyRemoval && ui.hasOpenAiApiKey && canChangeKey) {
         RemoveOpenAiApiKeyDialog(
             onRemove = {
                 showOpenAiKeyRemoval = false
@@ -213,13 +213,17 @@ fun MainScreen(
                 primaryAction()
             },
             onSplit = { viewModel.updateCaptionPlacement(CaptionPlacement.SPLIT_SCREEN) },
+            onPersonalKey = {
+                showPreparation = false
+                page = HomePage.ENGINE
+            },
             onPreview = {
                 showPreparation = false
                 page = HomePage.PREVIEW
             },
             onRefresh = {
                 viewModel.refreshCloudState()
-                if (!viewModel.state.value.cloudRelayAvailable) {
+                if (!viewModel.state.value.onlineAvailable) {
                     Toast.makeText(context, "현재 온라인 자막을 이용할 수 없습니다.", Toast.LENGTH_SHORT).show()
                 }
             },
@@ -309,7 +313,7 @@ fun MainScreen(
         }
     ) { padding ->
         if (page == HomePage.COMIC) {
-            ComicScreen(Modifier.fillMaxSize().padding(padding), ui, sessionBusy, onOpenOverlaySettings)
+            ComicScreen(Modifier.fillMaxSize().padding(padding), ui, sessionBusy || ui.openAiKeyBusy, onOpenOverlaySettings)
             return@Scaffold
         }
         if (page == HomePage.PREVIEW) {
@@ -371,6 +375,10 @@ fun MainScreen(
                         }
                     }
                     HomePage.ENGINE -> {
+                        OnlineConnectionSettings(ui, canChangeKey, viewModel::configurePersonalKey) {
+                            showOpenAiKeyRemoval = true
+                        }
+                        HorizontalDivider()
                         Text("오프라인 모델", style = MaterialTheme.typography.titleMedium)
                         for (task in listOf(CaptionTask.TRANSCRIBE, CaptionTask.TRANSLATE)) {
                             val state = ui.modelDetails(task)
@@ -380,20 +388,6 @@ fun MainScreen(
                         }
                         Text("홈의 세부 설정에서 오프라인을 선택한 뒤 자막 시작을 누르면 필요한 파일을 확인합니다.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        HorizontalDivider()
-                        Text("OpenAI 온라인 자막", style = MaterialTheme.typography.titleMedium)
-                        Text(if (ui.cloudRelayAvailable) CLOUD_RELAY_PROCESSING
-                            else CLOUD_RELAY_UNAVAILABLE)
-                        if (ui.hasOpenAiApiKey) {
-                            Text("이전 버전에서 이 기기에 저장한 API 키는 사용하거나 전송하지 않습니다.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            TextButton(onClick = { showOpenAiKeyRemoval = true },
-                                enabled = canRemoveOpenAiKey, modifier = Modifier.heightIn(min = 48.dp)) {
-                                Text("기존 API 키 삭제")
-                            }
-                        }
-                        if (ui.openAiKeyBusy) Text("기기에서 기존 키를 삭제하고 있습니다.")
-                        ui.openAiKeyError?.let { AppStatusMessage(message = it, isError = true) }
                     }
                     HomePage.SETTINGS -> {
                         if (!sessionBusy && ui.activeModelDownload == null) {
@@ -427,7 +421,7 @@ fun MainScreen(
                             }
                         }
                         Text("만화 번역은 화면을 기기에서 읽습니다. 온라인 번역에 동의하면 인식한 글자를 전송합니다. 화면과 대사는 기록에 저장하지 않습니다.")
-                        Text("오프라인 자막은 기기에서 처리합니다. 온라인 자막은 $CLOUD_RELAY_PROCESSING 앱은 온라인 자막을 기록에 저장하지 않습니다. 음성·자막은 광고·결제 요청에 포함하지 않습니다.",
+                        Text("오프라인 자막은 기기에서 처리합니다. 온라인 자막은 매번 동의를 받고 개인 키로 OpenAI에 직접 연결하거나 공용 서비스를 거칩니다. 온라인 자막은 기록에 저장하지 않으며 음성·자막을 광고·결제 요청에 포함하지 않습니다.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(onClick = {
@@ -504,17 +498,21 @@ fun MainScreen(
                 ui.runtime.lastError?.takeIf { it.isNotBlank() }?.let {
                     AppStatusMessage(message = it, isError = true)
                     val errorCode = when {
-                        ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI -> "CAP-03"
+                        ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI ->
+                            if ("(OA-" in it) null else "CAP-03"
                         ui.settings.audioSource == AudioSource.MIC -> "CAP-02"
                         else -> "CAP-01"
                     }
-                    Text("자막 오류 · $errorCode", style = MaterialTheme.typography.labelMedium)
+                    if (errorCode != null) Text("자막 오류 · $errorCode", style = MaterialTheme.typography.labelMedium)
                     if (!sessionBusy && ui.usesOpenAi && ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI) {
-                        val canRepair by viewModel.canRepairPlay.collectAsStateWithLifecycle()
-                        if (canRepair && !comic.active) {
-                            TextButton(onClick = onRepairPlay, modifier = Modifier.heightIn(min = 48.dp)) {
+                        if (!ui.usesPersonalKey && !comic.active) {
+                            val canRepair by viewModel.canRepairPlay.collectAsStateWithLifecycle()
+                            if (canRepair) TextButton(onClick = onRepairPlay, modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text("Google Play에서 인증 복구")
                             }
+                        }
+                        TextButton(onClick = { page = HomePage.ENGINE }, enabled = canChangeKey) {
+                            Text("개인 API 키 설정")
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { viewModel.selectProcessingEngine(CaptionProcessingEngine.OFFLINE) },
@@ -578,6 +576,9 @@ fun MainScreen(
                         Column(Modifier.fillMaxWidth().padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             CaptionProcessingSettings(ui, !sessionBusy, viewModel::selectProcessingEngine)
+                            if (ui.usesOpenAi) TextButton(onClick = { page = HomePage.ENGINE }, enabled = canChangeKey) {
+                                Text("개인 API 키 설정")
+                            }
                             HorizontalDivider()
                             Text("음성 언어", style = MaterialTheme.typography.titleMedium)
                             if (!automaticOnlineTranslation) HomeChoices(
@@ -632,6 +633,7 @@ private fun PreparationDialog(
     onSplit: () -> Unit,
     onPreview: () -> Unit,
     onRefresh: () -> Unit,
+    onPersonalKey: () -> Unit,
     onOffline: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -649,6 +651,9 @@ private fun PreparationDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (setup.nextStep == SetupStep.CLOUD_RELAY) {
                         Text(CLOUD_RELAY_UNAVAILABLE, style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = onPersonalKey, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("개인 API 키 설정")
+                        }
                         TextButton(onClick = onPreview, modifier = Modifier.heightIn(min = 48.dp)) {
                             Icon(Icons.Outlined.PlayCircleOutline, null, Modifier.size(20.dp))
                             Text("예문 미리 보기", Modifier.padding(start = 6.dp))

@@ -83,6 +83,120 @@ class OfflineSpeechPipelineTest {
         assertEquals(listOf("今日は晴れです。", "散歩に行きます。"), translationInputs)
     }
 
+    @Test fun videoChecksAnOpeningSentenceEarlierWithoutAddingAFourthPreview() = runTest {
+        val decodes = mutableListOf<Long>()
+        val backend = FakeBackend().apply {
+            beforeDecode = { decodes += testScheduler.currentTime }
+            resultTexts = listOf("All aboard.", "All aboard. Next", "All aboard. Next stop", "All aboard. Next stop Seoul.")
+        }
+        val captions = mutableListOf<Pair<Long, String>>()
+        val pipeline = OfflineSpeechPipeline(
+            OfflineSttSession(backend, FakeGate()), { captions += testScheduler.currentTime to it.text },
+            workerContext = StandardTestDispatcher(testScheduler), nowMs = { testScheduler.currentTime },
+            translateOfflineVideo = true
+        )
+        repeat(80) {
+            advanceTimeBy(100)
+            pipeline.feed(pcm(1_600))
+            runCurrent()
+        }
+        pipeline.finish()
+        assertEquals(listOf(3_000L to "All aboard.", 8_000L to "Next stop Seoul."), captions)
+        assertEquals(listOf(2_000L, 3_000L, 6_000L, 8_000L), decodes)
+    }
+
+    @Test fun aChangedVideoHypothesisCannotPublishTheWrongOpeningOrLoseTheTail() = runTest {
+        val backend = FakeBackend().apply {
+            resultTexts = listOf("It is safe.", "It is not safe. Wait", "It is not safe. Wait here.")
+        }
+        val captions = mutableListOf<SpeechResult>()
+        val pipeline = OfflineSpeechPipeline(
+            OfflineSttSession(backend, FakeGate()), captions::add,
+            workerContext = StandardTestDispatcher(testScheduler), nowMs = { testScheduler.currentTime },
+            translateOfflineVideo = true
+        )
+        pipeline.feed(pcm(32_000))
+        runCurrent()
+        pipeline.feed(pcm(16_000))
+        runCurrent()
+        assertTrue(captions.isEmpty())
+        pipeline.finish()
+        assertEquals(listOf("It is not safe.\nWait here."), captions.map { it.text })
+    }
+
+    @Test fun onlyFastVideoWithACompleteSentenceCanUseTheEarlierCheck() = runTest {
+        suspend fun decodeAt(
+            first: String = "All aboard.", video: Boolean = true, workMs: Long = 0L,
+            timing: OfflineSpeechTiming = OfflineSpeechTiming.BASELINE
+        ): List<Int> {
+            var elapsed = 0L
+            var second = 0
+            val decodes = mutableListOf<Int>()
+            val backend = FakeBackend().apply {
+                resultTexts = List(4) { first }
+                beforeDecode = { decodes += second; elapsed += workMs }
+            }
+            val pipeline = OfflineSpeechPipeline(
+                OfflineSttSession(backend, FakeGate()), {}, workerContext = StandardTestDispatcher(testScheduler),
+                nowMs = { elapsed }, timing = timing, translateOfflineVideo = video
+            )
+            for (time in 1..8) {
+                second = time
+                elapsed += 1_000
+                pipeline.feed(pcm(16_000))
+                runCurrent()
+            }
+            pipeline.finish()
+            return decodes
+        }
+        val baseline = listOf(2, 4, 6, 8)
+        assertEquals(baseline, decodeAt(video = false))
+        assertEquals(baseline, decodeAt(first = "Dr. Smith says"))
+        assertEquals(baseline, decodeAt(first = "It costs 3."))
+        assertEquals(baseline, decodeAt(timing = OfflineSpeechTiming.SHORT_PAUSE))
+        assertEquals(listOf(4, 8), decodeAt(timing = OfflineSpeechTiming.FEWER_PREVIEWS))
+        assertEquals(listOf(2, 3, 6, 8), decodeAt(first = "着きました。", workMs = 500))
+        assertEquals(baseline, decodeAt(workMs = 501))
+        assertEquals(listOf(2, 6, 8), decodeAt(workMs = 1_501))
+        assertEquals(listOf(2, 8), decodeAt(workMs = 4_001))
+    }
+
+    @Test fun silenceBetweenWordsCannotReplaceNewSpeechForAnEarlyVideoCheck() = runTest {
+        val backend = FakeBackend().apply { resultTexts = listOf("Go.", "Go. Now.") }
+        val captions = mutableListOf<SpeechResult>()
+        val pipeline = OfflineSpeechPipeline(
+            OfflineSttSession(backend, FakeGate()), captions::add, workerContext = StandardTestDispatcher(testScheduler),
+            nowMs = { testScheduler.currentTime }, translateOfflineVideo = true
+        )
+        pipeline.feed(pcm(32_000))
+        runCurrent()
+        pipeline.feed(pcm(14_400, 0))
+        pipeline.feed(pcm(1_600))
+        runCurrent()
+        assertTrue(captions.isEmpty())
+        pipeline.finish()
+        assertEquals(listOf("Go.\nNow."), captions.map { it.text })
+    }
+
+    @Test fun earlyVideoCheckDoesNotCompeteWithAnApproachingSilenceBoundary() = runTest {
+        val backend = FakeBackend().apply { resultTexts = listOf("Next stop.", "Next stop Seoul.") }
+        val captions = mutableListOf<SpeechResult>()
+        val pipeline = OfflineSpeechPipeline(
+            OfflineSttSession(backend, FakeGate()), captions::add, workerContext = StandardTestDispatcher(testScheduler),
+            nowMs = { testScheduler.currentTime }, translateOfflineVideo = true
+        )
+        pipeline.feed(pcm(32_000))
+        runCurrent()
+        pipeline.feed(pcm(8_000))
+        pipeline.feed(pcm(8_000, 0))
+        runCurrent()
+        assertTrue(captions.isEmpty())
+        assertTrue(pipeline.feed(pcm(8_000, 0)))
+        pipeline.finish()
+        assertEquals(listOf("Next stop Seoul."), captions.map { it.text })
+        assertEquals(2, backend.decoded)
+    }
+
     @Test fun silenceCloseToTheFinalBoundaryDoesNotStartACompetingPreview() = runTest {
         val backend = FakeBackend()
         val results = mutableListOf<SpeechResult>()

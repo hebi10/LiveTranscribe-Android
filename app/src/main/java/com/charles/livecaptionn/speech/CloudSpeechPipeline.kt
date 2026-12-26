@@ -5,6 +5,7 @@ import com.charles.livecaptionn.cloud.CloudCaptionEvent
 import com.charles.livecaptionn.cloud.CloudCaptionSession
 import com.charles.livecaptionn.cloud.CloudCaptionTask
 import com.charles.livecaptionn.cloud.RELAY_STARTUP_TIMEOUT_MS
+import com.charles.livecaptionn.settings.AudioSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -49,8 +50,12 @@ internal class CloudSpeechPipeline(
     private var drainFailed = false
     private var lastResyncAt: Long? = null
 
-    // 16 kHz mono PCM16. Only translation streams continuously, independent of ASR turn boundaries.
-    val captureBytes = if (task == CloudCaptionTask.TRANSLATE) 40 * 32 else 100 * 32
+    // 16 kHz mono PCM16. Video translation sends 50 frames/s, below the relay's 128/s limit.
+    fun captureBytes(source: AudioSource): Int = when {
+        task == CloudCaptionTask.TRANSCRIBE -> 100 * 32
+        source == AudioSource.SYSTEM -> 20 * 32
+        else -> 40 * 32
+    }
 
     val isReady: Boolean get() = synchronized(lock) {
         inputEnabled && current?.ready == true
@@ -298,6 +303,7 @@ internal class CloudSpeechPipeline(
 }
 
 internal fun cloudErrorMessage(code: String): String = when (code) {
+    "personal_key" -> "개인 OpenAI API 키와 모델 사용 권한을 확인해 주세요. (OA-13)"
     "app_check" -> "Google Play 인증을 확인한 뒤 다시 시작해 주세요. (OA-08)"
     "play_account" -> "앱을 설치한 Google Play 계정을 확인해 주세요. (OA-09)"
     "play_device" -> "Google Play에서 기기 인증을 확인해 주세요. (OA-10)"

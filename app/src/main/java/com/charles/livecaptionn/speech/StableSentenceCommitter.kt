@@ -1,6 +1,10 @@
 package com.charles.livecaptionn.speech
 
-internal data class SentenceCommitResult(val sentences: List<String>, val revisionConflict: Boolean = false)
+internal data class SentenceCommitResult(
+    val sentences: List<String>,
+    val revisionConflict: Boolean = false,
+    val pendingSentence: Boolean = false
+)
 
 internal class StableSentenceCommitter {
     private var windowId = Long.MIN_VALUE
@@ -41,13 +45,18 @@ internal class StableSentenceCommitter {
             while (start < text.length && text[start].isWhitespace()) start++
         }
         val output = mutableListOf<String>()
+        var pendingSentence = false
         val ends = sentenceEnds(text).toMutableList()
         if (isFinal && (ends.isEmpty() || ends.last() != text.length)) ends += text.length
         for (end in ends) {
             if (end <= start) continue
             val prefix = key(text.substring(0, end)).value
             if (!isFinal && (!previousKey.startsWith(prefix) ||
-                (prefix.isNotEmpty() && extendsCommittedWord(previousText, key(previousText).ends[prefix.length - 1])))) break
+                (prefix.isNotEmpty() && extendsCommittedWord(previousText, key(previousText).ends[prefix.length - 1])))) {
+                // A trailing number may still become a decimal. Leave it on the normal schedule.
+                pendingSentence = prefix.lastOrNull()?.isLetter() == true
+                break
+            }
             val sentence = text.substring(start, end).trim()
             if (key(sentence).value.isNotEmpty()) output += sentence
             committedKey = prefix
@@ -63,7 +72,7 @@ internal class StableSentenceCommitter {
             alignedContinuationKey = continuation
         }
         closed = isFinal
-        return SentenceCommitResult(output)
+        return SentenceCommitResult(output, pendingSentence = pendingSentence)
     }
 
     private fun reconcileFinalContinuation(text: String, finalKey: String): SentenceCommitResult {

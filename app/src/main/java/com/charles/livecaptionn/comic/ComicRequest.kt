@@ -14,15 +14,19 @@ internal class ComicAuthBlocked : java.io.IOException()
 
 internal val comicLanguages = linkedMapOf("ja" to "일본어", "en" to "영어", "zh" to "중국어")
 
-private fun validLine(value: String, limit: Int) = value.isNotBlank() && value.length <= limit &&
+internal fun validComicLine(value: String, limit: Int) = value.isNotBlank() && value.length <= limit &&
     value.none { it.isISOControl() && it !in "\n\r\t" }
+
+internal fun validateComicInput(source: String, texts: List<String>) {
+    require(source in comicLanguages && texts.size in 1..COMIC_REQUEST_ITEMS)
+    require(texts.all { validComicLine(it, COMIC_LINE_CHARS) } && texts.sumOf { it.length } <= COMIC_REQUEST_CHARS)
+}
 
 internal fun comicRequest(
     source: String, texts: List<String>, installation: String,
     nonce: String = UUID.randomUUID().toString()
 ): ByteArray {
-    require(source in comicLanguages && texts.size in 1..COMIC_REQUEST_ITEMS)
-    require(texts.all { validLine(it, COMIC_LINE_CHARS) } && texts.sumOf { it.length } <= COMIC_REQUEST_CHARS)
+    validateComicInput(source, texts)
     for (id in listOf(installation, nonce)) {
         val uuid = UUID.fromString(id)
         require(uuid.toString() == id && uuid.version() == 4 && uuid.variant() == 2)
@@ -47,7 +51,7 @@ internal fun readComicReply(body: String, expected: Int): List<String>? {
         if (lines.length() != expected) return null
         List(expected) { i ->
             val line = lines.get(i) as? String ?: return null
-            if (!validLine(line, 360)) return null
+            if (!validComicLine(line, 360)) return null
             line.trim()
         }
     } catch (_: JSONException) {

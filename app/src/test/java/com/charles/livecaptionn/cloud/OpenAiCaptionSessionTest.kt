@@ -15,6 +15,18 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class OpenAiCaptionSessionTest {
+    @Test fun personalKeyRejectionIsActionableAndDoesNotSuggestPlayRepair() {
+        val diagnostic = CaptionConnectionDiagnostics { 0L }
+        val provider = FakeProvider(diagnostics = diagnostic, personalKey = true)
+        provider.session.start()
+        provider.disconnect("auth")
+        assertEquals("personal_key", provider.session.failureCode)
+        assertEquals("personal_key", diagnostic.lastFailure?.reason)
+        val message = com.charles.livecaptionn.speech.cloudErrorMessage("personal_key")
+        assertTrue(message.contains("API 키"))
+        assertFalse(message.contains("Play"))
+    }
+
     @Test
     fun debugTimingSeparatesConnectionQueueAndDrawAndRejectsStaleFrames() {
         var now = 10_000L
@@ -269,6 +281,7 @@ class OpenAiCaptionSessionTest {
     private class FakeProvider(
         timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
         diagnostics: CaptionConnectionDiagnostics? = null,
+        personalKey: Boolean = false,
     ) : OpenAiSocket {
         private lateinit var listener: OpenAiSocketListener
         private val writes = mutableListOf<String>()
@@ -276,7 +289,7 @@ class OpenAiCaptionSessionTest {
         val session = OpenAiCaptionSession(CloudCaptionTask.TRANSLATE, "auto", connect = {
             listener = it
             OpenAiConnection.Connected(this)
-        }, onEvent = events::add, timerDispatcher = timerDispatcher, diagnostics = diagnostics)
+        }, onEvent = events::add, timerDispatcher = timerDispatcher, diagnostics = diagnostics, personalKey = personalKey)
 
         override var queuedBytes = 0L
         var canceled = false

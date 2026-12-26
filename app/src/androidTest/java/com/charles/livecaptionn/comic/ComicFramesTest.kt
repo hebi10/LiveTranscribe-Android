@@ -51,9 +51,9 @@ class ComicFramesTest {
         try {
             activity.scenario.onActivity { screen ->
                 overlay = ComicOverlay(screen)
-                val translator = ComicTranslation(true) {
-                    calls.offer(it.single())
-                    if (it.single() != "First") throw ComicAuthBlocked()
+                val translator = ComicTranslation(true, "auto") { _, texts ->
+                    calls.offer(texts.single())
+                    if (texts.single() != "First") throw ComicAuthBlocked()
                     withContext(NonCancellable) { late.await() }
                     listOf("이전 장")
                 }
@@ -128,7 +128,7 @@ class ComicFramesTest {
         try {
             activity.scenario.onActivity {
                 overlay = ComicOverlay(context)
-                val translator = ComicTranslation(true) {
+                val translator = ComicTranslation(true, "en") { _, _ ->
                     when (attempts.incrementAndGet()) {
                         1 -> throw IOException("server")
                         2 -> listOf("가!")
@@ -245,7 +245,7 @@ class ComicFramesTest {
         try {
             activity.scenario.onActivity {
                 overlay = ComicOverlay(context)
-                val translator = ComicTranslation(online = true) { text ->
+                val translator = ComicTranslation(online = true, source = "ja") { _, text ->
                     if (attempts.incrementAndGet() == 1) throw ComicRateLimited()
                     retry.countDown()
                     complete.await()
@@ -327,7 +327,7 @@ class ComicFramesTest {
         try {
             activity.scenario.onActivity {
                 overlay = ComicOverlay(context)
-                val translator = ComicTranslation(online = true) { texts -> texts.map { "또 보자." } }
+                val translator = ComicTranslation(online = true, source = "ja") { _, texts -> texts.map { "또 보자." } }
                 pipeline = ComicFrames(scope, frames, { bitmap ->
                     reading.countDown()
                     resumeBlankRead.await()
