@@ -14,6 +14,26 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ComicOcrTest {
+    @Test fun automaticReaderSwitchesLanguagesWithoutRestartingTheSession() = runBlocking {
+        val bitmap = Bitmap.createBitmap(840, 480, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 60f }
+            ComicOcr("auto").use { reader ->
+                for ((language, text) in listOf("zh" to "今天天气很好", "en" to "Hello world", "ja" to "こんにちは世界")) {
+                    canvas.drawColor(Color.WHITE)
+                    paint.textLocale = Locale.forLanguageTag(language)
+                    canvas.drawText(text, 150f, 250f, paint)
+                    val blocks = reader.read(bitmap)
+                    assertTrue(language, blocks.any { it.text.contains(text.take(3), ignoreCase = true) })
+                    assertEquals(language, detectComicLanguage(blocks))
+                }
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     @Test fun detailedReadKeepsFourLargeBubblesAndFindsTheSmallFifth() = runBlocking {
         val page = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
         try {

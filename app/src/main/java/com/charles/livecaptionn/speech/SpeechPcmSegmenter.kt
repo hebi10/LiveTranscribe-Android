@@ -32,7 +32,7 @@ internal class SpeechPcmSegmenter(timing: OfflineSpeechTiming = OfflineSpeechTim
     private var continuingSpeech = false
     private var finished = false
     private var windowId = 0L
-    private var lastPreviewBytes = 0
+    private var previewAnchorBytes = 0
     private var lastPreviewVoicedBytes = 0
 
     fun feed(pcm: ByteArray, length: Int = pcm.size, speechDetected: Boolean? = null): List<ByteArray> =
@@ -71,13 +71,23 @@ internal class SpeechPcmSegmenter(timing: OfflineSpeechTiming = OfflineSpeechTim
         return outputs
     }
 
-    fun previewSegment(minNewBytes: Int = PREVIEW_BYTES, minFinalLeadMillis: Long = 0L): SpeechAudioWindow? {
+    fun previewSegment(
+        minNewBytes: Int = PREVIEW_BYTES,
+        minFinalLeadMillis: Long = 0L,
+        confirmWindowId: Long? = null
+    ): SpeechAudioWindow? {
         require(minNewBytes > 0)
         require(minFinalLeadMillis >= 0L)
-        if (finished || audio.size() - lastPreviewBytes < minNewBytes || voicedBytes <= lastPreviewVoicedBytes) return null
+        if (finished || voicedBytes <= lastPreviewVoicedBytes) return null
+        // Only advance the second check after 1 s of new speech. Keep the next one at 6 s
+        // so an 8 s window still contains at most three previews and one final.
+        val confirmEarly = confirmWindowId == windowId && previewAnchorBytes == PREVIEW_BYTES &&
+            minNewBytes == PREVIEW_BYTES && silentBytes == 0 &&
+            voicedBytes - lastPreviewVoicedBytes >= PCM_BYTES_PER_SECOND
+        if (!confirmEarly && audio.size() - previewAnchorBytes < minNewBytes) return null
         val bytesBeforeFinal = minOf(MAX_BYTES - audio.size(), silenceBytes - silentBytes)
         if (bytesBeforeFinal.toLong() * 1_000 / PCM_BYTES_PER_SECOND < minFinalLeadMillis) return null
-        lastPreviewBytes = audio.size()
+        previewAnchorBytes = if (confirmEarly) maxOf(audio.size(), 2 * PREVIEW_BYTES) else audio.size()
         lastPreviewVoicedBytes = voicedBytes
         return SpeechAudioWindow(windowId, audio.toByteArray(), isFinal = false)
     }
@@ -105,7 +115,7 @@ internal class SpeechPcmSegmenter(timing: OfflineSpeechTiming = OfflineSpeechTim
         continuingSpeech = continueUtterance && (continuingSpeech || qualifiedSpeech)
         audio.reset()
         windowId++
-        lastPreviewBytes = 0
+        previewAnchorBytes = 0
         lastPreviewVoicedBytes = 0
         voicedBytes = 0
         if (!continueUtterance) silentBytes = 0

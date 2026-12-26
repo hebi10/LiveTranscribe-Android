@@ -3,6 +3,7 @@ package com.charles.livecaptionn.ui
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.translation.ModelSetupStage
 import com.charles.livecaptionn.translation.TranslationModelState
 import org.junit.Assert.assertEquals
@@ -12,6 +13,7 @@ import org.junit.Test
 
 class HomeActionStateTest {
     private val ready = MainUiState(
+        settings = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE),
         micPermissionGranted = true,
         overlayPermissionGranted = true,
         translationModel = TranslationModelState("auto", ModelSetupStage.READY)
@@ -27,7 +29,7 @@ class HomeActionStateTest {
     }
 
     @Test fun firstLaunchOffersTheNextPermissionInThePrimaryAction() {
-        val action = MainUiState().homeAction(startPending = false)
+        val action = MainUiState(cloudRelayAvailable = true).homeAction(startPending = false)
         assertEquals("음성 캡처 권한 허용", action.label)
         assertTrue(action.opensPreparation)
         assertEquals("자막 시작", action.homeLabel)
@@ -114,12 +116,23 @@ class HomeActionStateTest {
         assertEquals(HomeActionKind.BLOCKED, migrated.homeAction(false).kind)
     }
 
-    @Test fun removingUnusedDeviceCredentialsDoesNotBlockEitherEngine() {
+    @Test fun explicitPersonalModeNeverFallsBackAndStillNeedsCapturePermissions() {
+        val direct = MainUiState(usesPersonalKey = true, hasOpenAiApiKey = true,
+            micPermissionGranted = true, overlayPermissionGranted = true)
+        assertEquals(HomeActionKind.START, direct.homeAction(false).kind)
+        assertTrue(direct.setupState().isComplete)
+        assertFalse(direct.copy(micPermissionGranted = false).canStart)
+        assertFalse(direct.copy(overlayPermissionGranted = false).canStart)
+        assertFalse(direct.copy(hasOpenAiApiKey = false, cloudRelayAvailable = true).canStart)
+        assertFalse(direct.copy(usesPersonalKey = false).canStart)
+    }
+
+    @Test fun changingCredentialsBlocksOnlyOnlineStart() {
         val deleting = ready.copy(hasOpenAiApiKey = true, openAiKeyBusy = true)
         assertEquals(HomeActionKind.START, deleting.homeAction(false).kind)
         val cloud = deleting.copy(settings = ready.settings.copy(processingEngine = CaptionProcessingEngine.OPENAI),
             cloudRelayAvailable = true)
-        assertEquals(HomeActionKind.START, cloud.homeAction(false).kind)
+        assertEquals(HomeActionKind.BLOCKED, cloud.homeAction(false).kind)
     }
 
     @Test fun verifiedDownloadInProgressCanBePausedFromThePrimaryAction() {

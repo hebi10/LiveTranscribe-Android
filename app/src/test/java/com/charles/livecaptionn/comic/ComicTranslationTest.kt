@@ -12,9 +12,34 @@ class ComicTranslationTest {
     private val first = ComicBlock("Go!", 10, 40, 80, 100)
     private val second = ComicBlock("Wait!", 110, 40, 180, 100)
 
+    @Test fun automaticOfflineTranslationUsesEachPagesLanguageAndSeparatesSharedCharacters() = runTest {
+        val repository = object : TranslationRepository {
+            override suspend fun translate(text: String, sourceCode: String, targetCode: String,
+                                           autoDetect: Boolean): String {
+                assertEquals("ko", targetCode)
+                assertFalse(autoDetect)
+                return "$sourceCode $text"
+            }
+        }
+        val translator = offlineComicTranslation(this, repository, "auto")
+        val shared = first.copy(text = "手紙")
+        val seen = mutableListOf<String>()
+        for (page in listOf(
+            listOf(shared, second.copy(text = "ここに来て！")),
+            listOf(first),
+            listOf(shared, second.copy(text = "你在做什么？"))
+        )) {
+            var result = emptyList<ComicBlock>()
+            translator.run(page) { result = it }
+            seen += result.map { it.text }
+        }
+        assertEquals(listOf("ja 手紙", "ja ここに来て！", "en Go!", "zh 手紙", "zh 你在做什么？"), seen)
+    }
+
     @Test fun retryRefreshesOnlyThisPageWithoutLosingTheRestOfTheCache() = runTest {
         val calls = mutableListOf<List<String>>()
-        val translator = ComicTranslation(true) { texts ->
+        val translator = ComicTranslation(true, "auto") { language, texts ->
+            assertEquals("en", language)
             calls += texts
             texts.map { if (it == "Wait!") "잠깐!" else if (calls.size == 1) "가!" else "가자!" }
         }
@@ -27,9 +52,25 @@ class ComicTranslationTest {
         assertEquals(listOf(listOf("Go!", "Wait!"), listOf("Go!")), calls)
     }
 
+    @Test fun manualSelectionOverridesHanOnlyDefaultAndUnrecognizedPagesStayLocal() = runTest {
+        val kanji = first.copy(text = "手紙")
+        val requests = mutableListOf<Pair<String, List<String>>>()
+        for (choice in listOf("auto", "ja")) {
+            val translator = ComicTranslation(true, choice) { language, texts ->
+                requests += language to texts
+                texts.map { "번역" }
+            }
+            if (choice == "auto") {
+                translator.run(listOf(first.copy(text = "123…"))) { fail("Published an unknown page") }
+            }
+            translator.run(listOf(kanji)) {}
+        }
+        assertEquals(listOf("zh" to listOf("手紙"), "ja" to listOf("手紙")), requests)
+    }
+
     @Test fun invalidSecondRetryBatchKeepsTheLastGoodTranslation() = runTest {
         var calls = 0
-        val translator = ComicTranslation(false) {
+        val translator = ComicTranslation(false, "en") { _, _ ->
             when (++calls) {
                 1 -> listOf("가!")
                 2 -> listOf("기다려!")
@@ -47,7 +88,7 @@ class ComicTranslationTest {
 
     @Test fun serverWaitIsNeverOverriddenByThePageBusyRetry() = runTest {
         var calls = 0
-        val translator = ComicTranslation(true) {
+        val translator = ComicTranslation(true, "en") { _, _ ->
             calls++
             throw ComicRateLimited(retryAllowed = true, retryAfterMs = 4_000)
         }
@@ -58,7 +99,7 @@ class ComicTranslationTest {
 
     @Test fun multipleBatchesCannotEachSpendThePageBusyRetry() = runTest {
         var calls = 0
-        val translator = ComicTranslation(true) { texts ->
+        val translator = ComicTranslation(true, "en") { _, texts ->
             if (++calls != 2) throw ComicRateLimited()
             texts.map { "번역" }
         }
@@ -123,7 +164,7 @@ class ComicTranslationTest {
 
     @Test fun oneBatchPerScreenDeduplicatesAndReusesTextAtNewLocations() = runTest {
         val calls = mutableListOf<List<String>>()
-        val translator = ComicTranslation(true) { words ->
+        val translator = ComicTranslation(true, "en") { _, words ->
             calls += words
             words.map { if (it == first.text) "가!" else "기다려!" }
         }
@@ -140,8 +181,9 @@ class ComicTranslationTest {
         val page = List(20) { i -> first.copy(text = ('a' + i).toString().repeat(160), top = i) }
         val requests = mutableListOf<Int>()
         val visible = mutableListOf<List<ComicBlock>>()
-        val translator = ComicTranslation(true) { texts ->
-            comicRequest("en", texts, "c5b5327f-f45c-46ef-b91c-2c9fc7e1b56b")
+        val translator = ComicTranslation(true, "auto") { language, texts ->
+            assertEquals("en", language)
+            comicRequest(language, texts, "c5b5327f-f45c-46ef-b91c-2c9fc7e1b56b")
             requests += texts.size
             texts.map { "번역 " + it.first() }
         }
@@ -155,7 +197,7 @@ class ComicTranslationTest {
         val page = List(165) { i -> first.copy(text = "Hello $i", top = i) } + first.copy(text = "Hello 0", top = 999)
         val sent = mutableListOf<String>()
         var last = emptyList<ComicBlock>()
-        val translator = ComicTranslation(true) { texts ->
+        val translator = ComicTranslation(true, "en") { _, texts ->
             assertTrue(texts.size in 1..12)
             sent.addAll(texts)
             texts.map { "번역 $it" }
@@ -169,8 +211,9 @@ class ComicTranslationTest {
         val paragraph = first.copy(text = "あ".repeat(179) + "😀" + "い".repeat(45))
         val sent = mutableListOf<String>()
         val visible = mutableListOf<List<ComicBlock>>()
-        val translator = ComicTranslation(true) { texts ->
-            comicRequest("ja", texts, "c5b5327f-f45c-46ef-b91c-2c9fc7e1b56b")
+        val translator = ComicTranslation(true, "auto") { language, texts ->
+            assertEquals("ja", language)
+            comicRequest(language, texts, "c5b5327f-f45c-46ef-b91c-2c9fc7e1b56b")
             sent.addAll(texts)
             texts.map { if (it.startsWith("あ")) "첫 문장." else "끝 문장." }
         }
@@ -184,8 +227,8 @@ class ComicTranslationTest {
         val paragraph = first.copy(text = text)
         val batches = mutableListOf<Int>()
         val displays = mutableListOf<List<ComicBlock>>()
-        val translator = ComicTranslation(true) { texts ->
-            comicRequest("en", texts, "c5b5327f-f45c-46ef-b91c-2c9fc7e1b56b")
+        val translator = ComicTranslation(true, "en") { language, texts ->
+            comicRequest(language, texts, "c5b5327f-f45c-46ef-b91c-2c9fc7e1b56b")
             batches += texts.size
             texts.map { it.first().toString() }
         }
@@ -201,7 +244,7 @@ class ComicTranslationTest {
         val page = List(15) { i -> first.copy(text = "Look $i") }
         val job = kotlinx.coroutines.Job()
         var requests = 0
-        val translator = ComicTranslation(true) { texts ->
+        val translator = ComicTranslation(true, "auto") { _, texts ->
             requests++
             texts.map { "번역" }
         }
@@ -216,7 +259,8 @@ class ComicTranslationTest {
 
     @Test fun nextPageRecoversWhenThePreviousRequestIsStillFinishing() = runTest {
         var attempts = 0
-        val translator = ComicTranslation(true) {
+        val translator = ComicTranslation(true, "auto") { language, _ ->
+            assertEquals("en", language)
             if (++attempts == 1) throw ComicRateLimited()
             listOf("기다려!")
         }
@@ -231,7 +275,7 @@ class ComicTranslationTest {
             Triple(true, true, 2), Triple(true, false, 1), Triple(false, true, 1)
         )) {
             var attempts = 0
-            val translator = ComicTranslation(online) {
+            val translator = ComicTranslation(online, "en") { _, _ ->
                 attempts++
                 throw ComicRateLimited(retry)
             }
@@ -243,7 +287,7 @@ class ComicTranslationTest {
 
     @Test fun movingDuringBackoffDoesNotResendStaleDialogue() = runTest {
         var attempts = 0
-        val translator = ComicTranslation(true) {
+        val translator = ComicTranslation(true, "en") { _, _ ->
             attempts++
             throw ComicRateLimited()
         }
@@ -257,7 +301,7 @@ class ComicTranslationTest {
     }
 
     @Test fun offlineDisplaysCompletedBubblesWithoutWaitingForLast() = runTest {
-        val translator = ComicTranslation(false) { listOf("번역 " + it.single()) }
+        val translator = ComicTranslation(false, "en") { _, texts -> listOf("번역 " + texts.single()) }
         val counts = mutableListOf<Int>()
         translator.run(listOf(first, second)) { counts += it.size }
         assertEquals(listOf(1, 2), counts)
@@ -265,7 +309,7 @@ class ComicTranslationTest {
 
     @Test fun cancellationNeverPublishesEvenIfProviderReturns() = runTest {
         val job = kotlinx.coroutines.Job()
-        val translator = ComicTranslation(true) {
+        val translator = ComicTranslation(true, "en") { _, _ ->
             job.cancel()
             listOf("오래된 결과")
         }

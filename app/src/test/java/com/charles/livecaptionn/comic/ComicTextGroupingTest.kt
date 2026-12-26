@@ -5,6 +5,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComicTextGroupingTest {
+    @Test fun automaticPagesKeepVerticalJapaneseChineseAndEnglishWordBoundaries() {
+        val samples = listOf(
+            listOf(ComicBlock("行こう！", 490, 200, 519, 316),
+                ComicBlock("一緒に", 530, 200, 560, 290)) to "一緒に行こう！",
+            listOf(ComicBlock("早", 70, 530, 102, 562),
+                ComicBlock("安", 109, 530, 141, 562)) to "早安",
+            listOf(ComicBlock("Hello", 70, 209, 165, 246),
+                ComicBlock("world!", 172, 210, 301, 247)) to "Hello world!"
+        )
+        val noise = listOf(ComicBlock("Settings", 250, 504, 388, 535),
+            ComicBlock("내 번역 ABC", 144, 405, 308, 440), ComicBlock("メニュー", 230, 724, 363, 760))
+        for ((lines, expected) in samples) {
+            assertEquals(listOf(expected), groupComicText("auto", 720, 1600, noise + lines).map { it.text })
+        }
+    }
+
     @Test fun detailedReadCombinesByPositionKeepingIdenticalSpeechAtDifferentPositions() {
         val normal = listOf(ComicBlock("行こう！", 490, 200, 519, 316),
             ComicBlock("行こう！", 40, 410, 69, 526))
@@ -126,7 +142,7 @@ class ComicTextGroupingTest {
             ComicBlock("Home", 282, 1565, 363, 1592)
         )
 
-        for (language in listOf("en", "zh", "ja")) {
+        for (language in listOf("auto", "en", "zh", "ja")) {
             assertTrue(language, groupComicText(language, 720, 1600, lines).isEmpty())
         }
     }

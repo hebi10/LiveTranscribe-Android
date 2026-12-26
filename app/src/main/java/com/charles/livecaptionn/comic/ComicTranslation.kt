@@ -1,5 +1,6 @@
 package com.charles.livecaptionn.comic
 
+import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.translation.TranslationRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -26,8 +27,8 @@ internal fun offlineComicTranslation(
             // The first real request retries loading and reports any persistent error.
         }
     }
-    return ComicTranslation(online = false) { texts ->
-        listOf(repository.translate(texts.single(), source, "ko", false))
+    return ComicTranslation(online = false, source = source) { language, texts ->
+        listOf(repository.translate(texts.single(), language, "ko", false))
     }
 }
 
@@ -70,18 +71,24 @@ private fun comicBatches(texts: List<String>, online: Boolean): List<List<String
 
 internal class ComicTranslation(
     private val online: Boolean,
-    private val translate: suspend (List<String>) -> List<String>,
+    private val source: String,
+    private val translate: suspend (language: String, texts: List<String>) -> List<String>,
 ) {
     private val memory = ComicMemory()
 
     suspend fun run(blocks: List<ComicBlock>, refresh: Boolean = false, display: (List<ComicBlock>) -> Unit) {
         currentCoroutineContext().ensureActive()
+        // Resolve once on the confirmed page, before splitting or looking up cached
+        // text. The same Han characters can mean different things across languages.
+        val language = if (source == RecognitionLanguages.AUTO) detectComicLanguage(blocks) ?: return else source
+        require(language in comicLanguages)
+        fun cacheKey(text: String) = "$language:$text"
         val parts = blocks.map { it.text }.distinct().associateWith(::comicParts)
         val texts = parts.values.flatten().distinct()
         // The bounded session cache can evict early entries while this page is still visible.
         val page = mutableMapOf<String, String>()
         if (!refresh) {
-            for (text in texts) memory[text]?.let { page[text] = it }
+            for (text in texts) memory[cacheKey(text)]?.let { page[text] = it }
         }
         var published = 0
         fun publish() {
@@ -102,27 +109,27 @@ internal class ComicTranslation(
         for (chunk in comicBatches(missing, online)) {
             currentCoroutineContext().ensureActive()
             val results = try {
-                translate(chunk)
+                translate(language, chunk)
             } catch (busy: ComicRateLimited) {
                 // A cancelled HTTP call can still occupy the relay's single slot for this installation.
                 // Retry only the current page once, with a fresh proof and nonce.
                 if (!online || retried || !busy.retryAllowed || busy.retryAfterMs > 0) throw busy
                 retried = true
                 delay(1_250L)
-                translate(chunk)
+                translate(language, chunk)
             }
             currentCoroutineContext().ensureActive()
             check(results.size == chunk.size && results.all { it.isNotBlank() })
             chunk.forEachIndexed { i, text ->
                 page[text] = results[i]
-                if (!refresh) memory.put(text, results[i])
+                if (!refresh) memory.put(cacheKey(text), results[i])
             }
             if (!refresh) publish()
         }
         if (refresh) {
             // Commit an explicit refresh only after every batch has passed validation.
             // A failure or cancellation must not poison the previous good translation.
-            page.forEach { (text, translated) -> memory.put(text, translated) }
+            page.forEach { (text, translated) -> memory.put(cacheKey(text), translated) }
             publish()
         }
     }

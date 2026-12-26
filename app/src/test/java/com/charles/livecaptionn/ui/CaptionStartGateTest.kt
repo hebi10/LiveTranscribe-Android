@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptionStartGateTest {
+    @Test fun changingTheAccountBeforeCaptureInvalidatesBothDirectionsOfConsent() {
+        for (personal in listOf(true, false)) {
+            val gate = CaptionStartGate()
+            assertTrue(gate.begin())
+            assertTrue(gate.awaitCloudConsent(personal))
+            assertTrue(gate.acceptCloudConsent())
+            gate.awaitProjection()
+            assertTrue(gate.projectionResult(true))
+            assertFalse(gate.takeCloudConsent(!personal))
+            assertFalse(gate.takeCloudConsent(personal))
+        }
+    }
+
     @Test fun permissionOnlyGrantNeverStartsCaptioning() {
         val gate = CaptionStartGate()
         assertTrue(gate.requestAudioPermission(forStart = false))

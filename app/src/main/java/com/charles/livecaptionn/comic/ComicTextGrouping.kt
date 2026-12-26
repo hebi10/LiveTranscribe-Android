@@ -1,5 +1,7 @@
 package com.charles.livecaptionn.comic
 
+import com.charles.livecaptionn.settings.RecognitionLanguages
+
 private val spaces = Regex("""[\s\p{Z}]+""")
 private val formatting = Regex("""[\p{Cf}\p{Cc}]""")
 private val hangul = Regex("[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]")
@@ -20,6 +22,17 @@ internal fun groupComicText(
     extraLines: List<ComicBlock> = emptyList(),
 ): List<ComicBlock> {
     if (width <= 0 || height <= 0) return emptyList()
+    if (source == RecognitionLanguages.AUTO) {
+        // Compare only usable dialogue. A reader menu or a clipped status line must
+        // not select the language. The Japanese grouping also accepts Han-only text.
+        val cjk = groupComicText("ja", width, height, lines, extraLines)
+        val latin = groupComicText("en", width, height, lines, extraLines)
+        return when (detectComicLanguage(cjk + latin)) {
+            "en" -> latin
+            "ja", "zh" -> cjk
+            else -> emptyList()
+        }
+    }
     // Merge scales before building paragraphs so a newly detected second line of an
     // existing bubble survives. Exclude viewer controls before matching locations.
     val regular = lines.mapNotNull { it.cleaned(source, width, height) }
@@ -51,6 +64,28 @@ internal fun groupComicText(
 private val ComicBlock.width get() = right - left
 private val ComicBlock.height get() = bottom - top
 private val ComicBlock.isTall get() = height > width * 1.3f
+
+/** Determine the dominant script on this page only. A Han-only page is ambiguous:
+ * default to Chinese and allow the reader to explicitly select Japanese. */
+internal fun detectComicLanguage(blocks: List<ComicBlock>): String? {
+    var kana = 0
+    var han = 0
+    var latin = 0
+    for (block in blocks) for (ch in block.text) {
+        when {
+            ch.matchesSource("en") -> latin++
+            ch.matchesSource("zh") -> han++
+            ch.matchesSource("ja") -> kana++
+        }
+    }
+    return when {
+        // One full-width character takes roughly two Latin letter widths.
+        latin > (han + kana) * 2 -> "en"
+        kana > 0 -> "ja"
+        han > 0 -> "zh"
+        else -> null
+    }
+}
 
 private fun Char.matchesSource(source: String): Boolean = when (source) {
     "en" -> this in 'a'..'z' || this in 'A'..'Z'

@@ -84,6 +84,11 @@ class PlayStoreCaptureTest {
         compose.onNodeWithText("We're crossing the mountains.").assertIsDisplayed()
         select("한국어 번역")
         select("동영상 음성")
+        // The rest of this section exercises local model preparation explicitly.
+        compose.onNodeWithText("세부 설정").performScrollTo().performClick()
+        compose.onNodeWithText("온라인").assertIsSelected()
+        select("오프라인")
+        compose.onNodeWithText("세부 설정").performScrollTo().performClick()
         compose.onNodeWithText("자막 시작").performClick()
         compose.onNodeWithText("시작 준비").assertIsDisplayed()
         compose.onNodeWithText("음성 캡처 권한 허용").assertIsDisplayed()

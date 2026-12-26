@@ -70,7 +70,7 @@ class CaptionControlsTest {
     }
 
     @Test fun originalControlOnlyAppliesToOfflineTranslation() {
-        val settings = CaptionSettings()
+        val settings = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE)
         assertTrue(settings.supportsPairedOriginal())
         assertFalse(settings.copy(task = CaptionTask.TRANSCRIBE).supportsPairedOriginal())
         assertFalse(settings.copy(processingEngine = CaptionProcessingEngine.OPENAI).supportsPairedOriginal())

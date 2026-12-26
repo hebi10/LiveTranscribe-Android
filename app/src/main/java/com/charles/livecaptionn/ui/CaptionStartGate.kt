@@ -8,6 +8,8 @@ class CaptionStartGate(savedStage: String? = null) {
     }
     private var stage = Stage.entries.firstOrNull { it.name == savedStage } ?: Stage.IDLE
     private var cloudConsent = false
+    var personalKey: Boolean = false
+        private set
     val busy: Boolean get() = stage != Stage.IDLE
     val savedStage: String get() = when {
         stage == Stage.CONSENT || cloudConsent && stage == Stage.CHECKING -> Stage.IDLE.name
@@ -24,8 +26,9 @@ class CaptionStartGate(savedStage: String? = null) {
         return true
     }
 
-    fun awaitCloudConsent(): Boolean {
+    fun awaitCloudConsent(personalKey: Boolean = false): Boolean {
         if (!checking || cloudConsent) return false
+        this.personalKey = personalKey
         stage = Stage.CONSENT
         return true
     }
@@ -37,9 +40,9 @@ class CaptionStartGate(savedStage: String? = null) {
         return true
     }
 
-    fun takeCloudConsent(): Boolean {
+    fun takeCloudConsent(personalKey: Boolean = false): Boolean {
         if (!checking && !servicePending) return false
-        return cloudConsent.also { cloudConsent = false }
+        return (cloudConsent && this.personalKey == personalKey).also { cloudConsent = false }
     }
 
     fun requestAudioPermission(forStart: Boolean): Boolean {

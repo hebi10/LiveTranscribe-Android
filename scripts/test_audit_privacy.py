@@ -181,6 +181,32 @@ class PrivacyAuditTest(unittest.TestCase):
             self.assertNotEqual(0, result.returncode, result.stderr)
             self.assertIn("relay", result.stderr)
 
+    def test_personal_route_is_limited_to_fixed_provider_endpoints(self):
+        path = Path("app/src/main/java/com/charles/livecaptionn/cloud/PersonalOpenAiTransport.kt")
+        source = (Path(__file__).resolve().parents[1] / path).read_text(encoding="utf-8")
+        path = self.root / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+        self.assertEqual(0, self.audit().returncode)
+        for modified in (
+            source.replace("api.openai.com", "example.org"),
+            source.replace("/v1/responses", "/v1/uploads"),
+            source.replace("wss://", "ws://"),
+            source + '\nval extra = Request.Builder().url(other)\n',
+            source + '\nval origin = BuildConfig.CAPTION_RELAY_ORIGIN\n',
+            source + '\nval id = "X-Play-Integrity"\n',
+            source + '\nimport android.graphics.Bitmap\n',
+            source + '\nval other = OkHttpClient.Builder()\n',
+            source.replace('put("store", false)', 'put("store", true)'),
+        ):
+            path.write_text(modified, encoding="utf-8")
+            self.assertNotEqual(0, self.audit().returncode)
+
+    def test_credential_use_is_local_to_the_personal_transport(self):
+        path = self.root / "app/src/main/java/com/charles/livecaptionn/Outside.kt"
+        path.write_text("val header = store.personalCredential()", encoding="utf-8")
+        self.assertNotEqual(0, self.audit().returncode)
+
     def test_operator_credentials_never_in_app_build_or_client(self):
         path = self.root / "app/build.gradle.kts"
         path.write_text(path.read_text(encoding="utf-8") + '\nval property = "OPENAI_API_KEY"\n', encoding="utf-8")

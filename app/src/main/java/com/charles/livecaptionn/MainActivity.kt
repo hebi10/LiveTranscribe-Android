@@ -318,6 +318,7 @@ class MainActivity : ComponentActivity() {
                             OpenAiStartConsent(
                                 source = settings.audioSource,
                                 task = settings.task,
+                                personalKey = startGate.personalKey,
                                 onAccept = {
                                     if (startGate.acceptCloudConsent()) {
                                         cloudConsentSettings = null
@@ -491,7 +492,8 @@ class MainActivity : ComponentActivity() {
     private fun startCaptioning() {
         val container = (application as LiveCaptionApp).container
         val runtime = container.runtimeStore.state.value
-        if (ComicSession.active || runtime.running || runtime.stopping || !startGate.begin()) return
+        if (ComicSession.active || runtime.running || runtime.stopping ||
+            mainViewModel.state.value.openAiKeyBusy || !startGate.begin()) return
         container.runtimeStore.update(::preparedCaptionStart)
         syncStartPending()
         continueStartCaptioning()
@@ -508,7 +510,7 @@ class MainActivity : ComponentActivity() {
                     setError(CLOUD_RELAY_UNAVAILABLE)
                     return@launch
                 }
-                if (startGate.awaitCloudConsent()) {
+                if (startGate.awaitCloudConsent(app.container.cloudCaptionClient.usesPersonalKey)) {
                     pendingCaptionSettings = settings
                     cloudConsentSettings = settings
                     return@launch
@@ -567,10 +569,10 @@ class MainActivity : ComponentActivity() {
     private fun startCaptionService(settings: CaptionSettings) {
         val usesOpenAi = settings.processingEngine == CaptionProcessingEngine.OPENAI
         if (usesOpenAi) {
-            val relayAvailable = (application as LiveCaptionApp).container.cloudCaptionClient.isAvailable
-            if (!relayAvailable || !startGate.takeCloudConsent()) {
+            val cloud = (application as LiveCaptionApp).container.cloudCaptionClient
+            if (!cloud.isAvailable || !startGate.takeCloudConsent(cloud.usesPersonalKey)) {
                 MediaProjectionHolder.clear()
-                setError(if (!relayAvailable) CLOUD_RELAY_UNAVAILABLE
+                setError(if (!cloud.isAvailable) CLOUD_RELAY_UNAVAILABLE
                     else "자막을 다시 시작하고 음성 전송에 동의해 주세요.")
                 return
             }
@@ -596,7 +598,10 @@ class MainActivity : ComponentActivity() {
                     putExtra(key, candidate)
                 }
             }
-            if (usesOpenAi) putExtra(CaptionForegroundService.EXTRA_OPENAI_CONSENT, true)
+            if (usesOpenAi) {
+                putExtra(CaptionForegroundService.EXTRA_OPENAI_CONSENT, true)
+                putExtra(CaptionForegroundService.EXTRA_PERSONAL_ROUTE, startGate.personalKey)
+            }
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)

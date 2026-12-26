@@ -66,8 +66,9 @@ class SettingsDataStore(private val context: Context) : SettingsRepository {
                 correctionHighlightEnabled = p[CORRECTION_HIGHLIGHT_ENABLED] ?: defaults.correctionHighlightEnabled,
                 correctionHighlightColor = CorrectionHighlightPalette.normalizeColor(p[CORRECTION_COLOR]),
                 correctionHighlightDurationMs = CorrectionHighlightPalette.normalizeDuration(p[CORRECTION_DURATION] ?: defaults.correctionHighlightDurationMs),
-                processingEngine = CaptionProcessingEngine.entries.firstOrNull { it.name == p[PROCESSING_ENGINE] }
-                    ?: defaults.processingEngine,
+                processingEngine = p[PROCESSING_ENGINE]?.let { saved ->
+                    CaptionProcessingEngine.entries.firstOrNull { it.name == saved } ?: CaptionProcessingEngine.OFFLINE
+                } ?: defaults.processingEngine,
                 task = CaptionTask.entries.firstOrNull { it.name == p[CAPTION_TASK] } ?: defaults.task
             )
         }

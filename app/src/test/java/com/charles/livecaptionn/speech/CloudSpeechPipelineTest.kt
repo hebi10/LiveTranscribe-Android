@@ -4,11 +4,15 @@ import com.charles.livecaptionn.cloud.CloudCaptionEvent
 import com.charles.livecaptionn.cloud.CloudCaptionSession
 import com.charles.livecaptionn.cloud.CloudCaptionTask
 import com.charles.livecaptionn.cloud.OpenAiRealtimeProtocol
+import com.charles.livecaptionn.settings.AudioSource
+import java.io.ByteArrayOutputStream
+import java.util.Base64
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -48,12 +52,36 @@ class CloudSpeechPipelineTest {
         nowMs = { scope.testScheduler.currentTime }
     )
 
-    @Test fun translationCaptureUsesShortFramesAndPublishesEachPartialWithoutWaiting() = scope.runTest {
+    @Test fun videoTranslationDeliversEach200msOfAudioWithinOneShortReadAndDrainsEverySample() {
+        val input = ByteArray(32_000) { if (it % 4 == 2) 90 else 0 } // Alternating samples 0, 90.
+        val pcm = ByteArrayOutputStream()
+        val reached = mutableListOf<Int>()
+        val frameBytes = pipeline.captureBytes(AudioSource.SYSTEM)
+        var frames = 0
+        for (start in input.indices step frameBytes) {
+            val frame = input.copyOfRange(start, start + frameBytes)
+            val message = decoder.offerPcm(frame, frame.size).outbound.single()
+            pcm.write(Base64.getDecoder().decode(JSONObject(message).getString("audio")))
+            frames++
+            // 200 ms of 24 kHz PCM16 is 9,600 bytes. Interpolation needs the following sample.
+            if (pcm.size() >= (reached.size + 1) * 9_600) reached += (start + frame.size) / 32
+        }
+        val tail = decoder.finishInput().outbound.first()
+        pcm.write(Base64.getDecoder().decode(JSONObject(tail).getString("audio")))
+        assertEquals(listOf(220, 420, 620, 820), reached)
+        assertEquals(50, frames)
+        // 0, 90 at 16 kHz becomes 0, 60, 60 at 24 kHz. The last sample is held at stop.
+        val expected = ByteArray(48_000) { if (it % 2 == 0 && it % 6 != 0) 60 else 0 }
+        expected[47_998] = 90
+        assertArrayEquals(expected, pcm.toByteArray())
+    }
+
+    @Test fun microphoneTranslationKeepsItsCadenceAndPublishesEachPartialWithoutWaiting() = scope.runTest {
         val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
         val link = links.single()
         link.send(CloudCaptionEvent.Ready)
         assertTrue(ready.await())
-        val frame = ByteArray(pipeline.captureBytes)
+        val frame = ByteArray(pipeline.captureBytes(AudioSource.MIC))
         assertEquals(40 * 32, frame.size) // 16 kHz mono PCM16.
         repeat(25) { index ->
             assertTrue(pipeline.offerPcm(frame, frame.size))
@@ -185,9 +213,9 @@ class CloudSpeechPipelineTest {
     }
 
     private fun TestScope.capture(ms: Int, silent: Boolean = false) {
-        val audio = ByteArray(pipeline.captureBytes) { if (silent) 0 else 4 }
-        repeat(ms / 40) {
-            testScheduler.advanceTimeBy(40)
+        val audio = ByteArray(pipeline.captureBytes(AudioSource.SYSTEM)) { if (silent) 0 else 4 }
+        repeat(ms / 20) {
+            testScheduler.advanceTimeBy(20)
             assertTrue(pipeline.offerPcm(audio, audio.size))
         }
     }
@@ -253,7 +281,7 @@ class CloudSpeechPipelineTest {
                 link.caption("14가 아닙니다!", (second * 1000).toString())
             }
         }
-        assertEquals(7_500, link.frames)
+        assertEquals(15_000, link.frames)
         assertEquals(300, messages.count { it.endsWith("!") })
         assertEquals(273, messages.count { it == "3.14가 아닙니다!" })
         assertTrue(pipeline.isReady)

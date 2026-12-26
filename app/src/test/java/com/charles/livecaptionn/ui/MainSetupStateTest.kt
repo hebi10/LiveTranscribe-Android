@@ -3,6 +3,7 @@ package com.charles.livecaptionn.ui
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
+import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.translation.ModelSetupStage
@@ -15,6 +16,7 @@ import org.junit.Test
 
 class MainSetupStateTest {
     private val ready = MainUiState(
+        settings = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE),
         micPermissionGranted = true,
         overlayPermissionGranted = true,
         translationModel = TranslationModelState("en", ModelSetupStage.READY)
@@ -239,7 +241,7 @@ class MainSetupStateTest {
             assertTrue(configured.canStart)
             assertTrue(configured.setupState().isComplete)
             assertFalse(SetupStep.MODELS in configured.setupState().visibleChecklistSteps(showAll = true))
-            assertTrue(configured.copy(hasOpenAiApiKey = true, openAiKeyBusy = true).canStart)
+            assertFalse(configured.copy(hasOpenAiApiKey = true, openAiKeyBusy = true).canStart)
             assertFalse(configured.copy(micPermissionGranted = false).canStart)
             assertFalse(configured.copy(overlayPermissionGranted = false).canStart)
             assertTrue(configured.copy(overlayPermissionGranted = false,

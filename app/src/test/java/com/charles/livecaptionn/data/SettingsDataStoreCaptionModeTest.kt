@@ -8,7 +8,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SettingsDataStoreCaptionModeTest {
-    @Test fun legacyAndUnknownValuesUseOfflineTranslation() {
+    @Test fun firstRunUsesOnlineTranslationUntilAnEngineIsSelected() {
+        val preferences = mutablePreferencesOf()
+        val fresh = SettingsDataStore.readSettings(preferences)
+        assertEquals(CaptionProcessingEngine.OPENAI, fresh.processingEngine)
+        assertEquals(CaptionTask.TRANSLATE, fresh.task)
+        SettingsDataStore.updatePreferences(preferences) { it.copy(processingEngine = CaptionProcessingEngine.OFFLINE) }
+        SettingsDataStore.updatePreferences(preferences) { it.copy(saveHistory = true) }
+        assertEquals(CaptionProcessingEngine.OFFLINE, SettingsDataStore.readSettings(preferences).processingEngine)
+    }
+
+    @Test fun missingEngineDefaultsToOnlineButCorruptValuesFailClosed() {
         val engine = stringPreferencesKey("caption_processing_engine")
         val task = stringPreferencesKey("caption_task")
         val preferences = mutablePreferencesOf(stringPreferencesKey("source") to "ja")
@@ -19,7 +29,8 @@ class SettingsDataStoreCaptionModeTest {
                 preferences[task] = value
             }
             val settings = SettingsDataStore.readSettings(preferences)
-            assertEquals(CaptionProcessingEngine.OFFLINE, settings.processingEngine)
+            assertEquals(if (value == null) CaptionProcessingEngine.OPENAI else CaptionProcessingEngine.OFFLINE,
+                settings.processingEngine)
             assertEquals(CaptionTask.TRANSLATE, settings.task)
             assertEquals("ja", settings.sourceLanguageCode)
         }

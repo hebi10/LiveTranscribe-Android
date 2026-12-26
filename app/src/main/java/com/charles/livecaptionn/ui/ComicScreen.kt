@@ -44,10 +44,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.charles.livecaptionn.LiveCaptionApp
 import com.charles.livecaptionn.comic.ComicSession
-import com.charles.livecaptionn.comic.comicLanguages
+import com.charles.livecaptionn.comic.comicSourceChoices
 import com.charles.livecaptionn.models.OfflineModelPack
 import com.charles.livecaptionn.models.OfflineModelStage
+import com.charles.livecaptionn.settings.RecognitionLanguages
 import kotlinx.coroutines.launch
+
+private const val PERSONAL_COMIC_NOTICE = "개인 API 키로 인식한 대사와 언어를 OpenAI에 직접 보냅니다. " +
+    "내 계정에 사용료가 청구될 수 있습니다. 화면 이미지는 보내지 않습니다."
 
 @Composable
 internal fun ComicScreen(
@@ -64,6 +68,8 @@ internal fun ComicScreen(
     var online by rememberSaveable { mutableStateOf(if (session.active) session.online else onlineAvailable) }
     var source by rememberSaveable { mutableStateOf(session.source) }
     var confirm by remember { mutableStateOf(false) }
+    // Keep the route shown in the consent dialog through the system screen picker.
+    var consentedPersonalKey by rememberSaveable { mutableStateOf(false) }
     var requestPending by rememberSaveable { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     val downloading = state.stage == OfflineModelStage.DOWNLOADING
@@ -83,9 +89,10 @@ internal fun ComicScreen(
             result.resultCode != Activity.RESULT_OK || grant == null -> "화면 공유를 취소했습니다."
             busy || ComicSession.active -> "다른 번역을 종료한 뒤 다시 시작해 주세요."
             !Settings.canDrawOverlays(context) -> "다른 앱 위에 표시 권한이 필요합니다."
+            online && !app.cloudCaptionClient.accepts(consentedPersonalKey) -> "온라인 번역 설정이 바뀌었습니다. 다시 동의해 주세요."
             !online && !models.isReady(pack) -> "번역 모델을 확인해 주세요."
             else -> {
-                ComicSession.start(context, source, online, grant)
+                ComicSession.start(context, source, online, consentedPersonalKey, grant)
                 ""
             }
         }
@@ -97,9 +104,13 @@ internal fun ComicScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 ComicSample(source)
                 Text("만화 원문", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                HomeChoices(comicLanguages.toList(), source, canChange) {
+                HomeChoices(comicSourceChoices.toList(), source, canChange) {
                     source = it
                     message = ""
+                }
+                if (source == RecognitionLanguages.AUTO) {
+                    Text("페이지마다 일본어·영어·중국어를 자동으로 구분합니다.",
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
                 Text("한국어 번역", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 HomeChoices(listOf(false to "기기 내 번역", true to "온라인 번역"), online, canChange) {
@@ -110,6 +121,7 @@ internal fun ComicScreen(
                     session.active -> session.message
                     busy -> "음성 자막을 종료한 뒤 시작해 주세요."
                     online && !onlineAvailable -> "온라인 번역을 아직 사용할 수 없습니다. 기기 내 번역을 선택해 주세요."
+                    online && ui.usesPersonalKey -> PERSONAL_COMIC_NOTICE
                     online -> "화면은 기기에서 읽습니다. 인식한 대사만 번역 서비스를 거쳐 OpenAI로 보냅니다."
                     downloading -> "모델을 받는 중입니다. 이 화면을 나가면 다운로드가 일시 중지됩니다."
                     ready -> "기기에 저장된 번역 모델을 사용합니다. 화면과 대사는 기기에서 처리합니다."
@@ -158,7 +170,10 @@ internal fun ComicScreen(
                     !ui.overlayPermissionGranted -> Button(onClick = openOverlaySettings, enabled = canChange, modifier = button) {
                         Text("다른 앱 위에 표시 허용")
                     }
-                    else -> Button(onClick = { confirm = true }, enabled = canChange, modifier = button) {
+                    else -> Button(onClick = {
+                        consentedPersonalKey = online && ui.usesPersonalKey
+                        confirm = true
+                    }, enabled = canChange, modifier = button) {
                         Text("만화 번역 시작", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                 }
@@ -171,8 +186,11 @@ internal fun ComicScreen(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("만화 앱 하나만 공유해 주세요. 전체 화면을 선택하면 다른 앱과 알림에 있는 글자도 읽힐 수 있습니다.")
-                Text(if (online) "인식된 외국어와 언어 설정, 인증 정보를 번역 서버로 전송합니다. OpenAI에는 번역할 글자와 언어 정보가 전달됩니다. 화면 이미지는 보내지 않습니다."
-                    else "문자 인식과 번역은 기기에서 처리합니다. 화면 이미지와 대사를 서버로 보내지 않습니다.")
+                Text(when {
+                    !online -> "문자 인식과 번역은 기기에서 처리합니다. 화면 이미지와 대사를 서버로 보내지 않습니다."
+                    consentedPersonalKey -> PERSONAL_COMIC_NOTICE
+                    else -> "인식된 외국어와 언어 설정, 인증 정보를 번역 서버로 전송합니다. OpenAI에는 번역할 글자와 언어 정보가 전달됩니다. 화면 이미지는 보내지 않습니다."
+                })
                 Text("문자 인식에는 Google ML Kit를 사용합니다. 기기와 앱 정보, 처리 시간 등 진단 정보가 Google로 전송될 수 있습니다.")
                 Text("마이크는 사용하지 않습니다. 화면과 대사는 파일이나 기록에 저장하지 않습니다. 30분 후 공유가 종료됩니다.")
             }
@@ -196,7 +214,7 @@ internal fun ComicScreen(
 @Composable
 private fun ComicSample(source: String) {
     val original = when (source) {
-        "ja" -> "もう着くよ"
+        RecognitionLanguages.AUTO, "ja" -> "もう着くよ"
         "zh" -> "快到了。"
         else -> "Almost there."
     }

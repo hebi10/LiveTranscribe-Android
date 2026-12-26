@@ -24,6 +24,7 @@ import com.charles.livecaptionn.settings.BubbleSide
 import com.charles.livecaptionn.settings.BubbleCaptionOptions
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.cloud.OpenAiKeyResult
+import com.charles.livecaptionn.comic.ComicSession
 import com.charles.livecaptionn.speech.RecognitionStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -208,18 +209,32 @@ class MainViewModel(
     fun refreshCloudState() {
         val cloud = container.cloudCaptionClient
         mutable.value = mutable.value.copy(
-            cloudRelayAvailable = cloud.isAvailable,
+            cloudRelayAvailable = cloud.relayAvailable,
+            usesPersonalKey = cloud.usesPersonalKey,
             hasOpenAiApiKey = cloud.hasApiKey
         )
     }
 
-    fun removeOpenAiApiKey() {
-        if (mutable.value.openAiKeyBusy || !mutable.value.hasOpenAiApiKey) return
+    fun configurePersonalKey(enable: Boolean, value: String?) = changeApiKey {
+        container.cloudCaptionClient.configurePersonalKey(enable, value)
+    }
+
+    fun removeOpenAiApiKey() = changeApiKey { container.cloudCaptionClient.removeApiKey() }
+
+    private fun changeApiKey(operation: suspend () -> OpenAiKeyResult) {
+        val runtime = container.runtimeStore.state.value
+        if (mutable.value.openAiKeyBusy || runtime.running || runtime.stopping || ComicSession.active) return
         mutable.value = mutable.value.copy(openAiKeyBusy = true, openAiKeyError = null)
         viewModelScope.launch {
             try {
-                val error = if (container.cloudCaptionClient.removeApiKey() == OpenAiKeyResult.SUCCESS) null
-                    else "기기에서 API 키를 삭제하지 못했습니다. 다시 시도하세요."
+                val error = when (operation()) {
+                    OpenAiKeyResult.SUCCESS -> {
+                        if (runtime.processingEngine == CaptionProcessingEngine.OPENAI) dismissSessionError()
+                        null
+                    }
+                    OpenAiKeyResult.INVALID -> "개인 API 키 형식을 확인해 주세요."
+                    OpenAiKeyResult.STORAGE_FAILURE -> "이 기기에서 API 키를 처리하지 못했습니다. 다시 시도해 주세요."
+                }
                 mutable.value = mutable.value.copy(openAiKeyError = error)
             } finally {
                 refreshCloudState()

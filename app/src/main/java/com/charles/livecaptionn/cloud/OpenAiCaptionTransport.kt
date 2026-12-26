@@ -71,9 +71,53 @@ internal fun comicHttpFailure(code: Int, recovery: String?, retryAfter: String?)
 internal class OpenAiCaptionTransport(
     private val origin: String,
     private val proof: suspend (String) -> RelayProof?,
-) {
+) : CaptionTransport() {
     init { require(isRelayOrigin(origin)) }
 
+    suspend fun translateComic(source: String, texts: List<String>, installation: String): List<String> {
+        val body = comicRequest(source, texts, installation)
+        val token = proof(comicHash(body))?.token ?: throw ComicAuthBlocked()
+        currentCoroutineContext().ensureActive()
+        val request = Request.Builder().url("$origin/v1/free/comic")
+            .header("Cache-Control", "no-store")
+            .header("X-Play-Integrity", token)
+            .post(body.toRequestBody("application/json".toMediaType())).build()
+        return executeComic(request) { readComicReply(it, texts.size) }
+    }
+
+    fun connect(
+        task: CloudCaptionTask, language: String, installation: String, listener: OpenAiSocketListener,
+    ): OpenAiSocket = PendingSocket(listener).apply {
+        start {
+            when (val result = issueTicket(task, language, installation, proof,
+                { body, token -> postTicket(ticketRequest(body, token)) })) {
+                is TicketResult.Granted -> streamRequest(result.ticket, installation)
+                is TicketResult.Failed -> {
+                    fail(result.code)
+                    null
+                }
+            }
+        }
+    }
+
+    internal fun ticketRequest(body: ByteArray, proofToken: String): Request =
+        Request.Builder().url("$origin/v1/free/ticket")
+            .header("X-Play-Integrity", proofToken)
+            .header("Cache-Control", "no-store")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+
+    internal fun streamRequest(ticket: String, installation: String): Request {
+        require(RELAY_TICKET.matches(ticket))
+        return Request.Builder().url("$origin/v1/free/stream")
+            .header("Authorization", "Bearer $ticket")
+            .header("X-Installation-Id", installation)
+            .build()
+    }
+}
+
+/** Both routes share TLS, cancellation and response bounds. Only the relay can request a ticket. */
+internal abstract class CaptionTransport {
     private val http by lazy {
         OkHttpClient.Builder()
             .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
@@ -98,14 +142,8 @@ internal class OpenAiCaptionTransport(
         http.newBuilder().readTimeout(30, TimeUnit.SECONDS).callTimeout(38, TimeUnit.SECONDS).build()
     }
 
-    suspend fun translateComic(source: String, texts: List<String>, installation: String): List<String> {
-        val body = comicRequest(source, texts, installation)
-        val token = proof(comicHash(body))?.token ?: throw ComicAuthBlocked()
+    protected suspend fun executeComic(request: Request, parse: (String) -> List<String>?): List<String> {
         currentCoroutineContext().ensureActive()
-        val request = Request.Builder().url("$origin/v1/free/comic")
-            .header("Cache-Control", "no-store")
-            .header("X-Play-Integrity", token)
-            .post(body.toRequestBody("application/json".toMediaType())).build()
         return suspendCancellableCoroutine { result ->
             val call = comicHttp.newCall(request)
             result.invokeOnCancellation { call.cancel() }
@@ -122,7 +160,7 @@ internal class OpenAiCaptionTransport(
                             )
                             val stream = it.body.source()
                             if (stream.request(32769)) throw IOException("oversize")
-                            readComicReply(stream.readUtf8(), texts.size) ?: throw IOException("invalid")
+                            parse(stream.readUtf8()) ?: throw IOException("invalid")
                         }
                         result.resume(lines)
                     } catch (failure: Exception) {
@@ -133,28 +171,7 @@ internal class OpenAiCaptionTransport(
         }
     }
 
-    fun connect(
-        task: CloudCaptionTask, language: String, installation: String, listener: OpenAiSocketListener,
-    ): OpenAiSocket = PendingSocket(listener).apply {
-        start(task, language, installation)
-    }
-
-    internal fun ticketRequest(body: ByteArray, proofToken: String): Request =
-        Request.Builder().url("$origin/v1/free/ticket")
-            .header("X-Play-Integrity", proofToken)
-            .header("Cache-Control", "no-store")
-            .post(body.toRequestBody("application/json".toMediaType()))
-            .build()
-
-    internal fun streamRequest(ticket: String, installation: String): Request {
-        require(RELAY_TICKET.matches(ticket))
-        return Request.Builder().url("$origin/v1/free/stream")
-            .header("Authorization", "Bearer $ticket")
-            .header("X-Installation-Id", installation)
-            .build()
-    }
-
-    private inner class PendingSocket(
+    protected inner class PendingSocket(
         private val listener: OpenAiSocketListener,
     ) : OpenAiSocket, WebSocketListener() {
         private val scope = CoroutineScope(Dispatchers.IO)
@@ -170,8 +187,8 @@ internal class OpenAiCaptionTransport(
         override fun close() = stop(graceful = true)
         override fun cancel() = stop(graceful = false)
 
-        private fun postTicket(body: ByteArray, token: String): TicketResult {
-            val call = ticketHttp.newCall(ticketRequest(body, token))
+        fun postTicket(request: Request): TicketResult {
+            val call = ticketHttp.newCall(request)
             synchronized(lock) {
                 if (stopped) throw CancellationException()
                 issuing = call
@@ -191,14 +208,12 @@ internal class OpenAiCaptionTransport(
             }
         }
 
-        fun start(task: CloudCaptionTask, language: String, installation: String) {
+        fun start(prepare: suspend () -> Request?) {
             scope.launch {
                 try {
-                    val result = issueTicket(task, language, installation, proof, ::postTicket)
-                    if (result is TicketResult.Failed) return@launch fail(result.code)
-                    val ticket = (result as TicketResult.Granted).ticket
+                    val request = prepare() ?: return@launch
                     synchronized(lock) {
-                        if (!stopped) socket = http.newWebSocket(streamRequest(ticket, installation), this@PendingSocket)
+                        if (!stopped) socket = http.newWebSocket(request, this@PendingSocket)
                     }
                 } catch (_: CancellationException) {
                     fail("auth")
@@ -223,7 +238,7 @@ internal class OpenAiCaptionTransport(
         }
 
         // Never call the session while holding our lock. Its termination path cancels this socket.
-        private fun fail(code: String) {
+        fun fail(code: String) {
             if (!synchronized(lock) { stopped }) listener.onDisconnected(code)
         }
 

@@ -250,7 +250,8 @@ class CaptionForegroundService : Service() {
                 return@launch
             }
             val cloudClient = app.container.cloudCaptionClient
-            if (online && !cloudClient.isAvailable) {
+            val personalKey = intent.getBooleanExtra(EXTRA_PERSONAL_ROUTE, false)
+            if (online && (!intent.hasExtra(EXTRA_PERSONAL_ROUTE) || !cloudClient.accepts(personalKey))) {
                 failAndStop("지금은 온라인 자막을 이용할 수 없습니다. 오프라인을 선택해 주세요.")
                 return@launch
             }
@@ -394,7 +395,9 @@ class CaptionForegroundService : Service() {
             }
 
             val cloud = if (!online) null else CloudSpeechPipeline(
-                createSession = cloudClient::createSession,
+                createSession = { mode, language, callback ->
+                    cloudClient.createSession(mode, language, personalKey, callback)
+                },
                 diagnostics = cloudClient.diagnostics,
                 task = if (task == CaptionTask.TRANSLATE) CloudCaptionTask.TRANSLATE else CloudCaptionTask.TRANSCRIBE,
                 language = if (task == CaptionTask.TRANSLATE) RecognitionLanguages.AUTO else sttLanguageCode,
@@ -429,6 +432,7 @@ class CaptionForegroundService : Service() {
             val engine = StreamingSttEngine(
                 context = this@CaptionForegroundService,
                 audioSource = currentAudioSource,
+                translateOfflineVideo = translatesLocally && currentAudioSource == AudioSource.SYSTEM,
                 mediaProjection = mediaProjection,
                 languageCode = sttLanguageCode,
                 isCaptureLive = ::isCaptureLive,
@@ -1143,6 +1147,7 @@ class CaptionForegroundService : Service() {
         internal const val EXTRA_DEBUG_OFFLINE_TIMING = "caption.extra.DEBUG_OFFLINE_TIMING"
         const val EXTRA_CAPTION_TASK = "caption.extra.TASK"
         const val EXTRA_OPENAI_CONSENT = "caption.extra.OPENAI_CONSENT"
+        const val EXTRA_PERSONAL_ROUTE = "caption.extra.PERSONAL_ROUTE"
 
         private const val ACTION_NOTIFICATION_PAUSE = "caption.action.PAUSE"
         private const val ACTION_NOTIFICATION_RESUME = "caption.action.RESUME"

@@ -186,7 +186,7 @@ internal class ComicMotion {
     }
 }
 
-/** One source, translation engine and consent lifetime. No application-wide OCR history. */
+/** One translation engine and consent lifetime. Keys include the page language. */
 internal class ComicMemory(private val capacity: Int = 160) {
     private val entries = LinkedHashMap<String, String>(capacity, 0.75f, true)
     operator fun get(text: String) = entries[text]
