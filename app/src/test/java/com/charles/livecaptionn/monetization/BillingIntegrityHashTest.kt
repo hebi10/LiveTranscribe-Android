@@ -1,17 +1,40 @@
 package com.charles.livecaptionn.monetization
 
 import com.google.android.play.core.integrity.model.StandardIntegrityErrorCode
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BillingIntegrityHashTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun relayTimeoutIsRecoverableButCompletedMissingProofRemainsMissing() = runTest {
+        assertNull(awaitIntegrityRequest<String?>(relay = true) { null })
+        val elapsed = testScheduler.currentTime
+        val failure = runCatching {
+            awaitIntegrityRequest(relay = true) {
+                delay(INTEGRITY_TIMEOUT_MS + 1)
+                "late proof"
+            }
+        }.exceptionOrNull()
+        assertEquals(IOException::class.java, failure?.javaClass)
+        assertEquals(INTEGRITY_TIMEOUT_MS, testScheduler.currentTime - elapsed)
+        assertEquals("fresh proof", awaitIntegrityRequest(relay = true) { "fresh proof" })
+        assertNull(awaitIntegrityRequest(relay = false) {
+            delay(INTEGRITY_TIMEOUT_MS + 1)
+            "late proof"
+        })
+    }
+
     @Test fun cancelledRelayWaiterReusesOnlyTheUnfinishedPlayPreparation() = runTest {
         val preparation = IntegrityPreparation<String> { 500L }
         val result = CompletableDeferred<String>()

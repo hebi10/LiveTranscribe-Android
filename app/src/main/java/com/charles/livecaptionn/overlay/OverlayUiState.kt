@@ -1,5 +1,6 @@
 package com.charles.livecaptionn.overlay
 
+import com.charles.livecaptionn.speech.PLAYBACK_WAITING_HINT
 import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.service.CaptionPhase
 import com.charles.livecaptionn.service.captionPhaseLabel
@@ -60,7 +61,7 @@ internal val OverlayUiState.isPaused: Boolean
     get() = phase == CaptionPhase.PAUSED || status == RecognitionStatus.PAUSED
 
 internal const val RECOVERING_STATUS = "다시 연결 중"
-internal const val NO_SPEECH_STATUS = "음성 인식이 되지 않습니다"
+internal const val NO_SPEECH_STATUS = PLAYBACK_WAITING_HINT
 
 internal fun overlayStatusLabel(ui: OverlayUiState): String {
     val detail = ui.statusDetail?.trim().orEmpty()

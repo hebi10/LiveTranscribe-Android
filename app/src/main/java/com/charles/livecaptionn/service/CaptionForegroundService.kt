@@ -807,8 +807,8 @@ class CaptionForegroundService : Service() {
                 captureHint = null,
                 status = when {
                     paused -> RecognitionStatus.PAUSED
-                    it.processingEngine == CaptionProcessingEngine.OPENAI -> RecognitionStatus.PROCESSING
-                    pauseController.hasStarted -> RecognitionStatus.LISTENING
+                    (speechEngine as? StreamingSttEngine)?.status?.value == RecognitionStatus.LISTENING ->
+                        RecognitionStatus.LISTENING
                     else -> RecognitionStatus.PROCESSING
                 }
             )
@@ -1045,7 +1045,7 @@ class CaptionForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(KoreanUiStrings.values["Captioning in progress"])
+            .setContentTitle(getString(R.string.app_name))
             .setContentText(presentation.message)
             .setSmallIcon(R.drawable.ic_overlay_captions)
             .setContentIntent(pending)

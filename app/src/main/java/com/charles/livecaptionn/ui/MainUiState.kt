@@ -1,11 +1,14 @@
 package com.charles.livecaptionn.ui
 
+import com.charles.livecaptionn.cloud.PLAY_TICKET_ERRORS
 import com.charles.livecaptionn.service.CaptionRuntimeState
+import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.RecognitionLanguages
+import com.charles.livecaptionn.speech.cloudErrorMessage
 import com.charles.livecaptionn.translation.TranslationModelState
 import com.charles.livecaptionn.translation.ModelSetupStage
 
@@ -42,6 +45,17 @@ data class MainUiState(
     val canStart: Boolean get() =
         (if (usesOpenAi) onlineAvailable else modelReady) &&
             (!overlayPermissionRequired || overlayPermissionGranted) && micPermissionGranted
+}
+
+internal fun MainUiState.isPublicPlayError(message: String): Boolean =
+    usesOpenAi && !usesPersonalKey && PLAY_TICKET_ERRORS.any { message == cloudErrorMessage(it) }
+
+internal fun MainUiState.captionErrorCode(message: String): String? = when {
+    // Startup can fail before the runtime switches from the previous session's engine.
+    "(OA-" in message -> null
+    runtime.processingEngine == CaptionProcessingEngine.OPENAI -> "CAP-03"
+    settings.audioSource == AudioSource.MIC -> "CAP-02"
+    else -> "CAP-01"
 }
 
 /** A shared file can look incomplete until the selected task has verified its own model set. */

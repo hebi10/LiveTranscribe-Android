@@ -211,7 +211,7 @@ internal class StreamingSttEngine(
         pipeline: OfflineSpeechPipeline?,
         resumeGenerationAtStart: Long
     ) {
-        val buffer = ByteArray(cloud?.captureBytes(audioSource) ?: CHUNK_BYTES)
+        val buffer = ByteArray(CHUNK_BYTES) // Maximum read, including online transcription.
         var silentChunkStreak = 0
         val playbackSignal = if (audioSource == AudioSource.SYSTEM) PlaybackSignalWatchdog(signals::hint) else null
         val intervalPcm = ByteArrayOutputStream()
@@ -254,7 +254,7 @@ internal class StreamingSttEngine(
                 signals.ready(listening = false)
             }
 
-            val read = record.read(buffer, 0, buffer.size)
+            val read = record.read(buffer, 0, cloud?.captureBytes(audioSource) ?: buffer.size)
             currentCoroutineContext().ensureActive()
             signals.fatalError?.let { throw IllegalStateException(it) }
             cloud?.diagnostics?.captureRead(read)

@@ -19,7 +19,12 @@ internal class CaptureSignalState(
     @Volatile var fatalError: String? = null
         private set
 
-    fun begin() = synchronized(lock) { fatalError = null }
+    private var recorderReady = false
+
+    fun begin() = synchronized(lock) {
+        fatalError = null
+        recorderReady = false
+    }
 
     fun fail(message: String) = synchronized(lock) {
         if (fatalError == null) fatalError = message
@@ -40,6 +45,7 @@ internal class CaptureSignalState(
 
     fun ready(listening: Boolean = true) = synchronized(lock) {
         if (fatalError == null) {
+            recorderReady = true
             onError(null)
             onHint(null)
             onStatus(when {
@@ -70,7 +76,7 @@ internal class CaptureSignalState(
         if (fatalError == null) {
             paused = false
             resumeGeneration++
-            onStatus(if (listening) RecognitionStatus.LISTENING else RecognitionStatus.PROCESSING)
+            onStatus(if (listening && recorderReady) RecognitionStatus.LISTENING else RecognitionStatus.PROCESSING)
         }
     }
 
@@ -85,6 +91,7 @@ internal class CaptureSignalState(
     }
 
     fun stopped(): String? = synchronized(lock) {
+        recorderReady = false
         paused = false
         if (fatalError == null) {
             onStatus(RecognitionStatus.IDLE)

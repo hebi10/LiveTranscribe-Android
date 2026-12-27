@@ -112,6 +112,10 @@ async def read_event(socket, malformed):
     message = await socket.receive()
     if message.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED):
         raise RelayError("connection")
+    if message.type == aiohttp.WSMsgType.ERROR and isinstance(
+        message.data, (aiohttp.ClientConnectionError, OSError)
+    ):
+        raise RelayError("connection")
     if message.type != aiohttp.WSMsgType.TEXT:
         raise RelayError(malformed)
     try:
@@ -342,8 +346,11 @@ class Relay:
             return reply(403, "auth")
         capture = ticket[1]
         owner = capture.safety_id
-        if (owner in self.pending or
-                (owner not in self.active and len(self.pending | self.active.keys()) >= MAX_STREAMS)):
+        if owner in self.pending:
+            # A previous setup or request may still be releasing this owner's slot.
+            # Use the client's temporary-error backoff; every retry still needs its own ticket.
+            return reply(503, "server")
+        if owner not in self.active and len(self.pending | self.active.keys()) >= MAX_STREAMS:
             return reply(429, "quota")
         key = operator_key()
         if not key:

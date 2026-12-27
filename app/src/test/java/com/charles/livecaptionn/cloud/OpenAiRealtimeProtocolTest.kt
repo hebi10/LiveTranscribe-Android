@@ -123,6 +123,39 @@ class OpenAiRealtimeProtocolTest {
     }
 
     @Test
+    fun multipleSilentWindowsStillAllowRecognitionInTheSameSession() {
+        val protocol = ready(CloudCaptionTask.TRANSCRIBE)
+        val quiet = ByteArray(6400)
+        val speech = ByteArray(6400).also(::fillSpeech)
+        repeat(2) { index ->
+            repeat(300) {
+                val update = protocol.offerPcm(quiet, quiet.size)
+                assertTrue(update.events.isEmpty())
+                assertFalse("input_audio_buffer.commit" in update.types())
+            }
+            protocol.offerPcm(speech, speech.size)
+            repeat(2) { protocol.offerPcm(quiet, quiet.size) }
+            assertTrue("input_audio_buffer.commit" in protocol.offerPcm(quiet, quiet.size).types())
+            val id = "turn-$index"
+            protocol.receive(committed(id))
+            assertEquals(listOf(CloudCaptionEvent.Final("다시 시작", id)), protocol.receive(final(id, "다시 시작")).events)
+        }
+    }
+
+    @Test
+    fun transientServerErrorsAreRecoverableButQuotaAndAuthenticationTakePriority() {
+        fun error(code: String? = null, type: String? = null): CloudCaptionEvent {
+            val details = JSONObject().put("code", code).put("type", type)
+            return ready(CloudCaptionTask.TRANSLATE)
+                .receive("""{"type":"error","error":$details}""").events.single()
+        }
+        assertEquals(CloudCaptionEvent.Error("server"), error(type = "server_error"))
+        assertEquals(CloudCaptionEvent.Error("server"), error(code = "server_error"))
+        assertEquals(CloudCaptionEvent.Error("quota"), error("insufficient_quota", "server_error"))
+        assertEquals(CloudCaptionEvent.Error("auth"), error("invalid_api_key", "server_error"))
+    }
+
+    @Test
     fun protocolRejectsInvalidAudioAndMapsOnlyAllowlistedErrors() {
         val unsupportedFrame = ready(CloudCaptionTask.TRANSLATE)
         assertEquals(

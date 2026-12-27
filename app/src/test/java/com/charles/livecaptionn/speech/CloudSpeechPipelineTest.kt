@@ -52,28 +52,64 @@ class CloudSpeechPipelineTest {
         nowMs = { scope.testScheduler.currentTime }
     )
 
-    @Test fun videoTranslationDeliversEach200msOfAudioWithinOneShortReadAndDrainsEverySample() {
+    @Test fun videoTranslationDelivers200msWithOneLookaheadSampleAndDrainsAllAudio() = scope.runTest {
         val input = ByteArray(32_000) { if (it % 4 == 2) 90 else 0 } // Alternating samples 0, 90.
         val pcm = ByteArrayOutputStream()
-        val reached = mutableListOf<Int>()
-        val frameBytes = pipeline.captureBytes(AudioSource.SYSTEM)
-        var frames = 0
-        for (start in input.indices step frameBytes) {
-            val frame = input.copyOfRange(start, start + frameBytes)
+        val reachedSamples = mutableListOf<Int>()
+        val link = connected()
+        var offset = 0
+        while (offset < input.size) {
+            val end = minOf(offset + pipeline.captureBytes(AudioSource.SYSTEM), input.size)
+            val frame = input.copyOfRange(offset, end)
+            assertTrue(pipeline.offerPcm(frame, frame.size))
             val message = decoder.offerPcm(frame, frame.size).outbound.single()
             pcm.write(Base64.getDecoder().decode(JSONObject(message).getString("audio")))
-            frames++
-            // 200 ms of 24 kHz PCM16 is 9,600 bytes. Interpolation needs the following sample.
-            if (pcm.size() >= (reached.size + 1) * 9_600) reached += (start + frame.size) / 32
+            // 200 ms at 24 kHz is 9,600 bytes. Measure input samples, not rounded milliseconds.
+            if (pcm.size() >= (reachedSamples.size + 1) * 9_600) reachedSamples += end / 2
+            offset = end
         }
         val tail = decoder.finishInput().outbound.first()
         pcm.write(Base64.getDecoder().decode(JSONObject(tail).getString("audio")))
-        assertEquals(listOf(220, 420, 620, 820), reached)
-        assertEquals(50, frames)
+        assertEquals(listOf(3_201, 6_401, 9_601, 12_801), reachedSamples)
+        assertEquals(50, link.frames)
         // 0, 90 at 16 kHz becomes 0, 60, 60 at 24 kHz. The last sample is held at stop.
         val expected = ByteArray(48_000) { if (it % 2 == 0 && it % 6 != 0) 60 else 0 }
         expected[47_998] = 90
         assertArrayEquals(expected, pcm.toByteArray())
+        pipeline.abort()
+    }
+
+    @Test fun onlyFreshVideoStreamsNeedLookaheadAndShortReadsUseActualBytes() = scope.runTest {
+        val frame = ByteArray(3_200)
+        fun checkFreshVideo() {
+            assertEquals(642, pipeline.captureBytes(AudioSource.SYSTEM))
+            assertTrue(pipeline.offerPcm(frame, 640)) // short read exactly on the old boundary
+            assertEquals(642, pipeline.captureBytes(AudioSource.SYSTEM))
+            assertTrue(pipeline.offerPcm(frame, 642))
+            assertEquals(640, pipeline.captureBytes(AudioSource.SYSTEM))
+        }
+        connected()
+        checkFreshVideo()
+        pipeline.pause()
+        assertFalse(pipeline.offerPcm(frame, 640))
+        pipeline.resume()
+        connected()
+        checkFreshVideo()
+        pipeline.networkChanged()
+        val retry = async { pipeline.awaitReady() }
+        testScheduler.advanceTimeBy(501)
+        links.last().send(CloudCaptionEvent.Ready)
+        assertTrue(retry.await())
+        checkFreshVideo()
+        pipeline.abort()
+        val transcription = CloudSpeechPipeline(
+            createSession = { _, _, callback -> Link(callback) }, task = CloudCaptionTask.TRANSCRIBE,
+            language = "auto", nextId = { ++lineId }, publish = { _, _, _ -> },
+            discardDrafts = {}, onFailure = errors::add
+        )
+        assertEquals(3_200, transcription.captureBytes(AudioSource.SYSTEM))
+        assertEquals(3_200, transcription.captureBytes(AudioSource.MIC))
+        assertTrue(errors.isEmpty())
     }
 
     @Test fun microphoneTranslationKeepsItsCadenceAndPublishesEachPartialWithoutWaiting() = scope.runTest {
@@ -213,10 +249,10 @@ class CloudSpeechPipelineTest {
     }
 
     private fun TestScope.capture(ms: Int, silent: Boolean = false) {
-        val audio = ByteArray(pipeline.captureBytes(AudioSource.SYSTEM)) { if (silent) 0 else 4 }
+        val audio = ByteArray(3_200) { if (silent) 0 else 4 }
         repeat(ms / 20) {
             testScheduler.advanceTimeBy(20)
-            assertTrue(pipeline.offerPcm(audio, audio.size))
+            assertTrue(pipeline.offerPcm(audio, pipeline.captureBytes(AudioSource.SYSTEM)))
         }
     }
 
@@ -391,7 +427,7 @@ class CloudSpeechPipelineTest {
     }
 
     @Test fun onlyTransientErrorsCanRetryEvenWhenTheCallerResumes() = scope.runTest {
-        for (code in listOf("auth", "quota", "config", "upstream", "unknown")) {
+        for (code in listOf("auth", "quota", "config", "upstream", "unknown", "personal_key")) {
             val isolated = CloudSpeechPipeline(
                 createSession = { _, _, callback -> Link(callback).also { links += it } },
                 task = CloudCaptionTask.TRANSCRIBE, language = "ja", nextId = { ++lineId },
@@ -403,15 +439,18 @@ class CloudSpeechPipelineTest {
             isolated.resume()
             assertFalse(isolated.awaitReady())
             assertEquals(cloudErrorMessage(code), errors.last())
-            assertFalse(errors.last().contains("API"))
+            if (code == "personal_key") {
+                assertTrue(errors.last().contains("OA-13"))
+                assertFalse(errors.last().contains("Play"))
+            } else assertFalse(errors.last().contains("API"))
         }
-        assertEquals(5, links.size)
-        assertEquals(5, errors.size)
+        assertEquals(6, links.size)
+        assertEquals(6, errors.size)
     }
 
-    @Test fun retryDelaysAndAttemptLimitSurviveRapidReadyDisconnectCycles() = scope.runTest {
+    @Test fun retryDelayIncreasesAndCapsEvenWithRapidReadyDisconnectCycles() = scope.runTest {
         connected().send(CloudCaptionEvent.Error("server"))
-        for ((attempt, delay) in listOf(500L, 1_000L, 2_000L).withIndex()) {
+        for ((attempt, delay) in listOf(500L, 1_000L, 2_000L, 5_000L, 10_000L, 20_000L, 30_000L, 30_000L).withIndex()) {
             val reconnect = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
             testScheduler.advanceTimeBy(delay)
             assertEquals(attempt + 1, links.size)
@@ -421,13 +460,11 @@ class CloudSpeechPipelineTest {
             assertTrue(reconnect.await())
             links.last().send(CloudCaptionEvent.Closed)
         }
-        assertEquals(listOf(cloudErrorMessage("server")), errors)
-        assertFalse(pipeline.awaitReady())
-        assertEquals(4, links.size)
-        assertTrue(errors.single().contains("다시 시작"))
+        assertTrue(errors.isEmpty())
+        pipeline.abort()
     }
 
-    @Test fun aStableSessionGetsAFreshBudgetForAnUnrelatedFailure() = scope.runTest {
+    @Test fun aStableSessionResetsTheRetryDelayForAnUnrelatedFailure() = scope.runTest {
         connected().send(CloudCaptionEvent.Closed)
         repeat(4) {
             val reconnect = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
@@ -443,27 +480,24 @@ class CloudSpeechPipelineTest {
         pipeline.abort()
     }
 
-    @Test fun recoveryDeadlineIncludesTimeOfflineAndWaitingForTheHandshake() = scope.runTest {
+    @Test fun aLongOutageStillAllowsTimeForTheHandshake() = scope.runTest {
         connected().send(CloudCaptionEvent.Error("connection"))
         val notices = mutableListOf<String>()
         var online = false
         val reconnect = async(start = CoroutineStart.UNDISPATCHED) {
             pipeline.awaitReady(networkAvailable = { online }, onRecovering = notices::add)
         }
-        testScheduler.advanceTimeBy(8_000)
+        testScheduler.advanceTimeBy(60_000)
         assertEquals(1, links.size)
         assertEquals(listOf("연결 복구 중"), notices)
         online = true
-        testScheduler.advanceTimeBy(2_000)
+        testScheduler.advanceTimeBy(3_000)
         assertEquals(2, links.size)
         assertTrue(errors.isEmpty())
-        testScheduler.runCurrent()
-        assertFalse(reconnect.await())
-        assertEquals(10_000L, testScheduler.currentTime)
-        assertTrue(links.last().aborted)
         links.last().send(CloudCaptionEvent.Ready)
-        assertFalse(pipeline.isReady)
-        assertEquals(listOf(cloudErrorMessage("connection")), errors)
+        assertTrue(reconnect.await())
+        assertTrue(pipeline.offerPcm(ByteArray(640), 640))
+        pipeline.abort()
     }
 
     @Test fun passiveNetworkHandoverCancelsOnlyTheCurrentLinkAndWaitsForInternet() = scope.runTest {
@@ -487,19 +521,77 @@ class CloudSpeechPipelineTest {
         assertTrue(errors.isEmpty())
     }
 
-    @Test fun startingOfflineDoesNotRequestCredentialsOrOpenASocket() = scope.runTest {
-        assertFalse(pipeline.awaitReady(networkAvailable = { false }))
-        assertTrue(links.isEmpty())
-        assertEquals(10_000L, testScheduler.currentTime)
-        assertEquals(listOf(cloudErrorMessage("connection")), errors)
+    @Test fun networkHandoverCancelsAStaleHandshakeAndCaptionsResumeAfterTheNewLinkIsReady() = scope.runTest {
+        val original = connected()
+        original.send(CloudCaptionEvent.Error("connection"))
+        var online = true
+        val reconnect = async(start = CoroutineStart.UNDISPATCHED) {
+            pipeline.awaitReady(networkAvailable = { online })
+        }
+        testScheduler.advanceTimeBy(501)
+        assertEquals(2, links.size)
+        val stale = links.last()
+        val audio = ByteArray(640)
+        assertFalse(pipeline.offerPcm(audio, audio.size))
+
+        online = false
+        pipeline.networkChanged()
+        assertTrue(stale.aborted)
+        stale.failureCode = "play_refresh"
+        stale.send(CloudCaptionEvent.Error("play_refresh"))
+        stale.send(CloudCaptionEvent.Ready)
+        stale.send(CloudCaptionEvent.Delta("이전 연결의 자막", null))
+        testScheduler.advanceTimeBy(2_000)
+        assertEquals(2, links.size)
+        assertTrue(reconnect.isActive)
+        assertTrue(errors.isEmpty())
+        assertTrue(messages.isEmpty())
+
+        online = true
+        testScheduler.advanceTimeBy(251)
+        assertEquals(3, links.size)
+        val current = links.last()
+        assertFalse(pipeline.offerPcm(audio, audio.size))
+        current.send(CloudCaptionEvent.Ready)
+        assertTrue(reconnect.await())
+        assertTrue(pipeline.offerPcm(audio, audio.size))
+        current.send(CloudCaptionEvent.Delta("새 연결의 자막!", null))
+
+        assertEquals(0, original.frames)
+        assertEquals(0, stale.frames)
+        assertEquals(1, current.frames)
+        assertEquals(listOf("새 연결의 자막!"), messages)
+        assertTrue(errors.isEmpty())
+        pipeline.abort()
     }
 
-    @Test fun persistentOfflineStateNeverStartsAnotherSocket() = scope.runTest {
+    @Test fun startingOfflineWaitsForConnectivityWithoutRequestingCredentials() = scope.runTest {
+        var online = false
+        val start = async { pipeline.awaitReady(networkAvailable = { online }) }
+        testScheduler.advanceTimeBy(60_000)
+        assertTrue(links.isEmpty())
+        assertTrue(start.isActive)
+        online = true
+        testScheduler.advanceTimeBy(251)
+        links.single().send(CloudCaptionEvent.Ready)
+        assertTrue(start.await())
+        assertTrue(errors.isEmpty())
+        pipeline.abort()
+    }
+
+    @Test fun pauseCancelsAnExtendedOfflineWaitAndResumeUsesAFreshLink() = scope.runTest {
         connected().send(CloudCaptionEvent.Closed)
-        assertFalse(pipeline.awaitReady(networkAvailable = { false }))
-        assertEquals(10_000L, testScheduler.currentTime)
+        val reconnect = async { pipeline.awaitReady(networkAvailable = { false }) }
+        testScheduler.advanceTimeBy(60_000)
+        assertTrue(reconnect.isActive)
+        pipeline.pause()
+        assertFalse(reconnect.await())
         assertEquals(1, links.size)
-        assertEquals(1, errors.size)
+        assertTrue(errors.isEmpty())
+        pipeline.resume()
+        connected()
+        assertEquals(2, links.size)
+        pipeline.abort()
     }
 
     @Test fun pauseDuringBackoffInvalidatesThatAttemptEvenIfResumedBeforeItWakes() = scope.runTest {
@@ -559,7 +651,7 @@ class CloudSpeechPipelineTest {
         assertTrue(errors.single().contains("권한"))
     }
 
-    @Test fun transientHandshakeFailuresAlsoHonorTheRetryBudget() = scope.runTest {
+    @Test fun handshakeFailuresBackOffAndAnUnresponsiveSocketIsReplaced() = scope.runTest {
         val notices = mutableListOf<String>()
         val start = async(start = CoroutineStart.UNDISPATCHED) {
             pipeline.awaitReady(onRecovering = notices::add)
@@ -570,10 +662,19 @@ class CloudSpeechPipelineTest {
             testScheduler.runCurrent()
             links.last().send(CloudCaptionEvent.Error("connection"))
         }
-        assertFalse(start.await())
-        assertEquals(4, links.size)
+        testScheduler.advanceTimeBy(5_001)
+        assertEquals(5, links.size)
+        val stalled = links.last()
+        testScheduler.advanceTimeBy(com.charles.livecaptionn.cloud.RELAY_STARTUP_TIMEOUT_MS + 11_001)
+        assertTrue(stalled.aborted)
+        assertEquals(6, links.size)
+        stalled.send(CloudCaptionEvent.Ready)
+        assertFalse(pipeline.isReady)
+        links.last().send(CloudCaptionEvent.Ready)
+        assertTrue(start.await())
         assertEquals(listOf("연결 복구 중"), notices)
-        assertEquals(listOf(cloudErrorMessage("server")), errors)
+        assertTrue(errors.isEmpty())
+        pipeline.abort()
     }
 
     @Test fun localRotationOpensAFreshSessionButProviderQuotaNeverRenews() = scope.runTest {

@@ -49,7 +49,7 @@ import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.ui.AudioPermissionAction
 import com.charles.livecaptionn.ui.audioPermissionAction
 import com.charles.livecaptionn.ui.CaptionStartGate
-import com.charles.livecaptionn.ui.CLOUD_RELAY_UNAVAILABLE
+import com.charles.livecaptionn.ui.onlineUnavailableMessage
 import com.charles.livecaptionn.ui.OpenAiStartConsent
 import com.charles.livecaptionn.ui.HistoryScreen
 import com.charles.livecaptionn.ui.CaptionScreen
@@ -506,11 +506,12 @@ class MainActivity : ComponentActivity() {
             val settings = pendingCaptionSettings ?: mainViewModel.settingsForCaptionStart()
             if (!startGate.checking) return@launch
             if (settings.processingEngine == CaptionProcessingEngine.OPENAI) {
-                if (!app.container.cloudCaptionClient.isAvailable) {
-                    setError(CLOUD_RELAY_UNAVAILABLE)
+                val cloud = app.container.cloudCaptionClient
+                if (!cloud.isAvailable) {
+                    setError(onlineUnavailableMessage(cloud.usesPersonalKey))
                     return@launch
                 }
-                if (startGate.awaitCloudConsent(app.container.cloudCaptionClient.usesPersonalKey)) {
+                if (startGate.awaitCloudConsent(cloud.usesPersonalKey)) {
                     pendingCaptionSettings = settings
                     cloudConsentSettings = settings
                     return@launch
@@ -572,7 +573,7 @@ class MainActivity : ComponentActivity() {
             val cloud = (application as LiveCaptionApp).container.cloudCaptionClient
             if (!cloud.isAvailable || !startGate.takeCloudConsent(cloud.usesPersonalKey)) {
                 MediaProjectionHolder.clear()
-                setError(if (!cloud.isAvailable) CLOUD_RELAY_UNAVAILABLE
+                setError(if (!cloud.isAvailable) onlineUnavailableMessage(cloud.usesPersonalKey)
                     else "자막을 다시 시작하고 음성 전송에 동의해 주세요.")
                 return
             }

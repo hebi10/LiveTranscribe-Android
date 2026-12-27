@@ -25,7 +25,7 @@ class CaptionNotificationStateTest {
     }
 
     @Test fun cloudNotificationShowsMissingPlaybackEvenWhenTheSessionKeepsStreaming() {
-        for (hint in listOf("음성 인식이 되지 않습니다", "연결 복구 중")) {
+        for (hint in listOf("재생 소리 대기 중", "연결 복구 중")) {
             for (state in listOf(cloud, cloud.copy(status = RecognitionStatus.LISTENING),
                 cloud.copy(processingEngine = CaptionProcessingEngine.OFFLINE))) {
                 val silent = state.copy(captureHint = hint)

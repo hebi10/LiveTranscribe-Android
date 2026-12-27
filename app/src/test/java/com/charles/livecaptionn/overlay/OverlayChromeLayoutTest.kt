@@ -12,7 +12,7 @@ class OverlayChromeLayoutTest {
         val active = OverlayUiState(phase = CaptionPhase.PROCESSING, translating = true,
             messages = listOf(OverlayCaptionMessage(4, "source", "마지막 문장", true)))
         assertEquals("번역 중", overlayStatusLabel(active))
-        for ((hint, visible) in listOf("음성 인식이 되지 않습니다" to "음성 인식이 되지 않습니다",
+        for ((hint, visible) in listOf("재생 소리 대기 중" to "재생 소리 대기 중",
             "연결 복구 중" to "다시 연결 중", "다시 연결 중" to "다시 연결 중")) {
             val ui = active.copy(statusDetail = hint, skippedSpeechSegments = 2)
             assertEquals(visible, overlayStatusLabel(ui))

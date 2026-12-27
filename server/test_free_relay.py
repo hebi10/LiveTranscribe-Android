@@ -5,10 +5,13 @@ from hashlib import sha256
 import json
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from aiohttp import ClientSession, WSServerHandshakeError, WSMsgType, web
+from aiohttp import (
+    ClientSession, ServerDisconnectedError, WebSocketError, WSServerHandshakeError,
+    WSMessage, WSMsgType, web,
+)
 from aiohttp.test_utils import TestClient, TestServer
 
 import billing_gateway as integrity
@@ -66,6 +69,26 @@ class RelayCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(200, response.status)
         ticket = (await response.json())["ticket"]
         return {"Authorization": "Bearer " + ticket, "X-Installation-Id": data["installation"]}
+
+
+class WebSocketReadTest(unittest.IsolatedAsyncioTestCase):
+    async def test_transport_errors_trigger_recovery_in_both_directions(self):
+        for error in (ConnectionResetError(), TimeoutError(), ServerDisconnectedError()):
+            for malformed in ("config", "upstream"):
+                socket = AsyncMock()
+                socket.receive.return_value = WSMessage(WSMsgType.ERROR, error, None)
+                with self.subTest(error=type(error).__name__, direction=malformed):
+                    with self.assertRaises(protocol.RelayError) as raised:
+                        await relay.read_event(socket, malformed)
+                    self.assertEqual("connection", raised.exception.code)
+
+    async def test_invalid_websocket_frames_keep_the_protocol_failure(self):
+        socket = AsyncMock()
+        socket.receive.return_value = WSMessage(WSMsgType.ERROR, WebSocketError(1002, "fixture"), None)
+        for malformed in ("config", "upstream"):
+            with self.assertRaises(protocol.RelayError) as raised:
+                await relay.read_event(socket, malformed)
+            self.assertEqual(malformed, raised.exception.code)
 
 
 class TicketTest(RelayCase):
@@ -220,7 +243,7 @@ class StreamAuthTest(RelayCase):
 
     async def test_pending_handshakes_are_bounded_per_installation_and_globally(self):
         async with self.client.ws_connect(STREAM, headers=await self.issue()):
-            await self.denied(await self.issue(nonce=str(uuid4())), status=429)
+            await self.denied(await self.issue(nonce=str(uuid4())), status=503)
             with patch.object(relay, "MAX_STREAMS", 1):
                 other = await self.issue(nonce=str(uuid4()), installation=str(uuid4()))
                 await self.denied(other, status=429)
@@ -470,6 +493,37 @@ class RelayEndToEndTest(RelayCase):
             self.assertEqual(error("connection"), await socket.receive_json(timeout=2))
             await socket.close()
         await asyncio.wait_for(self.disconnected.wait(), timeout=2)
+
+    async def test_pending_same_owner_reconnect_is_temporary_and_quota_still_applies(self):
+        with patch.object(relay, "MAX_STREAMS", 1):
+            initial = await self.issue(task="translate")
+            async with self.client.ws_connect(STREAM, headers=initial) as pending:
+                next_ticket = await self.issue(task="translate", nonce=str(uuid4()))
+                with self.assertRaises(WSServerHandshakeError) as retry:
+                    await self.client.ws_connect(STREAM, headers=next_ticket)
+                self.assertEqual(503, retry.exception.status)
+                self.assertNotIn("Retry-After", retry.exception.headers)
+                with self.assertRaises(WSServerHandshakeError) as reused:
+                    await self.client.ws_connect(STREAM, headers=next_ticket)
+                self.assertEqual(403, reused.exception.status)
+                other = await self.issue(nonce=str(uuid4()), installation=str(uuid4()))
+                with self.assertRaises(WSServerHandshakeError) as denied:
+                    await self.client.ws_connect(STREAM, headers=other)
+                self.assertEqual(429, denied.exception.status)
+                self.assertFalse(self.requests)
+                await pending.send_json(TRANSLATE)
+                self.assertEqual(TRANSLATE, await self.next_frame())
+                await self.upstream.send_json({"type": "session.updated"})
+                self.assertEqual({"type": "session.updated"}, await pending.receive_json(timeout=2))
+                replacement = await self.start(TRANSLATE, task="translate", installation=INSTALL)
+                async with replacement:
+                    audio = {**APPEND, "type": "session.input_audio_buffer.append"}
+                    await replacement.send_json(audio)
+                    self.assertEqual(audio, await self.next_frame())
+                    caption = {"type": "session.output_transcript.delta", "delta": "안녕하세요"}
+                    await self.upstream.send_json(caption)
+                    self.assertEqual(caption, await replacement.receive_json(timeout=2))
+                    self.assertEqual(1, self.max_open_providers)
 
     async def test_reconnect_waits_for_prior_provider_and_preserves_new_ownership(self):
         with patch.object(relay, "MAX_STREAMS", 1):

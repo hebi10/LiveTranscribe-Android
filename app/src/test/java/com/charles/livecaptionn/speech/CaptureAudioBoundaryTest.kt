@@ -10,6 +10,20 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CaptureAudioBoundaryTest {
+    @Test fun resumingDuringStartupDoesNotClaimToBeListeningBeforeRecorderIsReady() {
+        var status = RecognitionStatus.IDLE
+        val signals = CaptureSignalState({}, { status = it })
+        signals.begin()
+        signals.pause()
+        signals.resume()
+        assertEquals(RecognitionStatus.PROCESSING, status)
+        signals.ready()
+        assertEquals(RecognitionStatus.LISTENING, status)
+        signals.pause()
+        signals.resume()
+        assertEquals(RecognitionStatus.LISTENING, status)
+    }
+
     @Test fun acceptedFrameCannotPublishWhenAPauseRacesWithRecognition() {
         val signals = CaptureSignalState({}, {})
         val boundary = CaptureAudioBoundary(signals) {}

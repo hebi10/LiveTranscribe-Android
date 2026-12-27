@@ -1,5 +1,7 @@
 package com.charles.livecaptionn.speech
 
+internal const val PLAYBACK_WAITING_HINT = "재생 소리 대기 중"
+
 /** Reports the start and end of each sustained loss of playback signal. */
 internal class PlaybackSignalWatchdog(private val onHint: (String?) -> Unit) {
     private var silentSinceMs: Long? = null
@@ -13,7 +15,7 @@ internal class PlaybackSignalWatchdog(private val onHint: (String?) -> Unit) {
         val since = silentSinceMs ?: nowMs.also { silentSinceMs = it }
         if (!showingHint && nowMs - since >= 3_000L) {
             showingHint = true
-            onHint("음성 인식이 되지 않습니다")
+            onHint(PLAYBACK_WAITING_HINT)
         }
     }
 

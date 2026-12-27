@@ -221,6 +221,15 @@ class OverlayWindowCaptureTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         var controller: OverlayController? = null
         var stopCount = 0
+        var pauseCount = 0
+        var minimized = false
+
+        fun assertFullyVisible(root: View, text: String) {
+            val label = root.visibleOverlayChildren().filterIsInstance<TextView>().first { it.text.toString() == text }
+            val visible = android.graphics.Rect()
+            assertTrue(text, label.getLocalVisibleRect(visible) && visible.height() >= label.height - 1)
+        }
+
         val active = OverlayUiState(
             status = RecognitionStatus.LISTENING, phase = CaptionPhase.PROCESSING, translating = true,
             messages = listOf(OverlayCaptionMessage(1L, "We're crossing the mountains.", "이제 산을 넘어갑니다.", true)),
@@ -240,7 +249,11 @@ class OverlayWindowCaptureTest {
                 backdrop = screen.showSampleFrame()
                 controller = OverlayController(
                     context = screen.applicationContext, scope = scope, settingsRepository = settings,
-                    onPauseResume = {}, onClose = { stopCount++ }, onToggleMinimize = {},
+                    onPauseResume = {
+                        pauseCount++
+                        val next = if (pauseCount % 2 == 1) paused else active
+                        controller!!.update(next.copy(controlsExpanded = false, minimized = minimized))
+                    }, onClose = { stopCount++ }, onToggleMinimize = {},
                     onAcceptLanguageSuggestion = {}, onDismissLanguageSuggestion = {},
                     uiStrings = { KoreanUiStrings.values }
                 )
@@ -263,14 +276,36 @@ class OverlayWindowCaptureTest {
             capture(output, "07-popup-compact.png")
             activity.scenario.onActivity {
                 val pause = requireNotNull(visibleOverlayAction("자막 일시정지"))
-                val expand = requireNotNull(visibleOverlayAction("자막 조작 펼치기"))
                 val panel = pause.parent.parent as View
-                val surface = panel.background as GradientDrawable
                 val labels = panel.visibleOverlayChildren().filterIsInstance<TextView>().map { it.text.toString() }.toList()
-                assertEquals(listOf("번역 중", "이제 산을 넘어갑니다.", "We're crossing the mountains."), labels)
+                assertEquals(listOf("번역 중", "이제 산을 넘어갑니다.", "We're crossing the mountains.", "일시정지", "메뉴"), labels)
+                assertFullyVisible(panel, "이제 산을 넘어갑니다.")
+                assertFullyVisible(panel, "We're crossing the mountains.")
+                assertTrue(pause.performClick())
+                assertEquals(1, pauseCount)
+                requireNotNull(visibleOverlayAction("일시정지됨"))
+                assertTrue(panel.visibleOverlayChildren().filterIsInstance<TextView>().any {
+                    it.text.toString() == "이제 산을 넘어갑니다."
+                })
+            }
+            capture(statuses, "13-popup-paused.png")
+            activity.scenario.onActivity {
+                val resume = requireNotNull(visibleOverlayAction("자막 다시 시작")) as TextView
+                assertEquals("재개", resume.text.toString())
+                assertTrue(resume.performClick())
+                assertEquals(2, pauseCount)
+                val pause = requireNotNull(visibleOverlayAction("자막 일시정지"))
+                val expand = requireNotNull(visibleOverlayAction("자막 조작 펼치기"))
+                val surface = (pause.parent.parent as View).background as GradientDrawable
+                assertEquals(0, stopCount)
                 assertEquals(null, visibleOverlayAction("번역 종료"))
                 assertEquals(null, visibleOverlayAction("자막 접기"))
-                assertTrue(expand.createAccessibilityNodeInfo().actionList.any {
+                val resize = requireNotNull(visibleOverlayAction("끌어서 자막 창 크기 조절"))
+                val minTarget = (pause.resources.displayMetrics.density * 48).roundToInt()
+                for (button in listOf(pause, expand, resize)) {
+                    assertTrue(button.width >= minTarget && button.height >= minTarget)
+                }
+                assertTrue(resize.createAccessibilityNodeInfo().actionList.any {
                     it.label == "자막 창 크게"
                 })
                 for (opacity in listOf(0.85f, 0.92f)) {
@@ -315,26 +350,45 @@ class OverlayWindowCaptureTest {
                     it.text.toString() == "이제 산을 넘어갑니다."
                 })
                 assertEquals(null, visibleOverlayAction("번역 중"))
-                controller!!.update(active.copy(statusDetail = "음성 인식이 되지 않습니다"))
+                controller!!.update(active.copy(statusDetail = "재생 소리 대기 중"))
             }
             capture(statuses, "11-popup-silence.png")
             activity.scenario.onActivity {
-                val badge = requireNotNull(visibleOverlayAction("음성 인식이 되지 않습니다"))
+                val badge = requireNotNull(visibleOverlayAction("재생 소리 대기 중"))
                 assertFalse(badge.visibleOverlayChildren().any { it is ProgressBar })
-                val help = "음량과 입력을 확인하세요. 일부 앱은 소리 캡처를 허용하지 않습니다."
+                val help = "영상의 음량을 확인하세요. 일부 앱은 소리 캡처를 허용하지 않습니다."
                 assertEquals(null, visibleOverlayAction(help))
                 assertTrue(requireNotNull(visibleOverlayAction("음성 인식 도움말")).performClick())
                 requireNotNull(visibleOverlayAction(help))
                 controller!!.update(active)
                 assertEquals(null, visibleOverlayAction(help))
                 assertEquals(null, visibleOverlayAction("음성 인식 도움말"))
-                assertEquals(null, visibleOverlayAction("음성 인식이 되지 않습니다"))
+                assertEquals(null, visibleOverlayAction("재생 소리 대기 중"))
+                controller!!.update(active.copy(messages = emptyList(), statusDetail = "재생 소리 대기 중"))
+                assertTrue(badge.rootView.visibleOverlayChildren().filterIsInstance<TextView>().any {
+                    it.text.toString() == "소리가 들리면 자동으로 인식합니다"
+                })
+            }
+            capture(statuses, "12-popup-waiting.png")
+            activity.scenario.onActivity {
+                val badge = requireNotNull(visibleOverlayAction("재생 소리 대기 중"))
+                assertFullyVisible(badge.rootView, "소리가 들리면 자동으로 인식합니다")
+                minimized = true
                 controller!!.update(active.copy(controlsExpanded = true, minimized = true))
             }
             capture(output, "09-popup-minimized.png")
             activity.scenario.onActivity {
                 requireNotNull(visibleOverlayAction("자막 창 이동"))
                 requireNotNull(visibleOverlayAction("자막 다시 펼치기"))
+                val pause = requireNotNull(visibleOverlayAction("자막 일시정지")) as TextView
+                assertEquals("일시정지", pause.text.toString())
+                val minTarget = (pause.resources.displayMetrics.density * 48).roundToInt()
+                assertTrue(pause.width >= minTarget && pause.height >= minTarget)
+                assertTrue(pause.performClick())
+                val resume = requireNotNull(visibleOverlayAction("자막 다시 시작")) as TextView
+                assertEquals("재개", resume.text.toString())
+                assertTrue(resume.performClick())
+                assertEquals(4, pauseCount)
                 val stop = requireNotNull(visibleOverlayAction("번역 종료 후 자막 창 닫기"))
                 val downAt = SystemClock.uptimeMillis()
                 for (event in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)) {
@@ -343,6 +397,21 @@ class OverlayWindowCaptureTest {
                     try { stop.dispatchTouchEvent(touch) } finally { touch.recycle() }
                 }
                 assertEquals(0, stopCount)
+                prefs.value = prefs.value.copy(overlayWidthDp = 220)
+            }
+            capture(statuses, "14-popup-narrow.png")
+            activity.scenario.onActivity {
+                val names = listOf("자막 일시정지", "자막 다시 펼치기", "번역 종료 후 자막 창 닫기")
+                for (name in names) {
+                    val action = requireNotNull(visibleOverlayAction(name)) as TextView
+                    val minTarget = (action.resources.displayMetrics.density * 48).roundToInt()
+                    assertTrue(name, action.width >= minTarget && action.height >= minTarget)
+                    assertTrue(name, action.paint.measureText(action.text.toString()) <=
+                        action.width - action.compoundPaddingLeft - action.compoundPaddingRight + 1)
+                }
+                controller!!.update(active.copy(minimized = true, stopping = true))
+                assertFalse(requireNotNull(visibleOverlayAction("자막 일시정지")).isEnabled)
+                assertFalse(requireNotNull(visibleOverlayAction("번역 종료 후 자막 창 닫기")).isEnabled)
             }
             readShell("mkdir -p /sdcard/Download/hebi-overlay-captures")
             readShell("cp -R /sdcard/Android/data/${context.packageName}/files/overlay-captures/. " +

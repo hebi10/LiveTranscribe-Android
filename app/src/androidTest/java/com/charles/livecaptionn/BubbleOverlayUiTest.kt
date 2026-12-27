@@ -99,11 +99,11 @@ class BubbleOverlayUiTest {
             activity.scenario.onActivity {
                 val notice = requireNotNull(visibleOverlayAction("다시 연결 중"))
                 assertTrue(notice.visibleOverlayChildren().any { it is ProgressBar && it.isIndeterminate })
-                controller!!.update(idle.copy(statusDetail = "음성 인식이 되지 않습니다"), initial)
-                requireNotNull(visibleOverlayAction("음성 인식이 되지 않습니다"))
+                controller!!.update(idle.copy(statusDetail = "재생 소리 대기 중"), initial)
+                requireNotNull(visibleOverlayAction("재생 소리 대기 중"))
                 assertEquals(null, visibleOverlayAction("다시 연결 중"))
                 controller!!.update(active, initial)
-                assertEquals(null, visibleOverlayAction("음성 인식이 되지 않습니다"))
+                assertEquals(null, visibleOverlayAction("재생 소리 대기 중"))
                 assertEquals(0, stopCount)
             }
             assertTrue(File(output, "bubble-01-idle.png").length() > 0)
