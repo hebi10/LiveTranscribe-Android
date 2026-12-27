@@ -265,7 +265,7 @@ internal class ComicService : Service() {
             check(session.online == intent.getBooleanExtra("online", false))
             check(session.personalKey == intent.getBooleanExtra("personalKey", false))
             check(!runtime.running && !runtime.stopping && Settings.canDrawOverlays(this))
-            if (session.online && !app.cloudCaptionClient.accepts(session.personalKey)) {
+            if (session.online && !app.cloudCaptionClient.acceptsComic(session.personalKey)) {
                 end("온라인 번역 설정이 바뀌었습니다. 다시 동의해 주세요.")
                 return START_NOT_STICKY
             }

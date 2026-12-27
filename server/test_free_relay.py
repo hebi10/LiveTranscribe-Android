@@ -25,6 +25,8 @@ BODY = (b'{"task":"transcribe","language":"en","installation":"12345678-1234-412
 DIGEST = "3148b162a7842c25b848392c30fbebe406130a65d327db16d11b81244d45dce1"
 TICKET = "/v1/free/ticket"
 STREAM = "/v1/free/stream"
+PUBLIC_TICKET = "/v1/public/ticket"
+PUBLIC_STREAM = "/v1/public/stream"
 PROOF = "test-standard-proof-" + "x" * 32
 
 
@@ -49,8 +51,13 @@ def error(code):
 
 
 class RelayCase(unittest.IsolatedAsyncioTestCase):
+    public_enabled = False
+
     async def asyncSetUp(self):
-        self.enterContext(patch("os.environ", {"OPENAI_API_KEY": "only-a-local-fixture"}))
+        environment = {"OPENAI_API_KEY": "only-a-local-fixture"}
+        if self.public_enabled:
+            environment["PUBLIC_CAPTIONS_ENABLED"] = "1"
+        self.enterContext(patch("os.environ", environment))
         self.decode = self.enterContext(patch.object(integrity, "decode_token", return_value=verdict()))
         self.client = TestClient(TestServer(relay.create_app()))
         await self.client.start_server()
@@ -61,14 +68,27 @@ class RelayCase(unittest.IsolatedAsyncioTestCase):
         headers.update(kwargs)
         return await self.client.post(path, data=body, headers=headers)
 
-    async def issue(self, **options):
+    async def issue(self, *, public=False, **options):
         data = {**json.loads(BODY), **options}
         raw = json.dumps(data, separators=(",", ":")).encode()
-        self.decode.return_value = verdict(sha256(b"livetranscribe-free-v1\nPOST\n/v1/free/ticket\n" + raw).hexdigest())
-        response = await self.post(raw, str(uuid4()))
+        if public:
+            response = await self.client.post(PUBLIC_TICKET, json=data)
+        else:
+            digest = sha256(b"livetranscribe-free-v1\nPOST\n/v1/free/ticket\n" + raw).hexdigest()
+            self.decode.return_value = verdict(digest)
+            response = await self.post(raw, str(uuid4()))
         self.assertEqual(200, response.status)
-        ticket = (await response.json())["ticket"]
+        self.assertEqual("no-store", response.headers["Cache-Control"])
+        payload = await response.json()
+        self.assertEqual({"ticket"}, payload.keys())
+        ticket = payload["ticket"]
+        self.assertRegex(ticket, r"^[a-zA-Z0-9_-]{43}$")
         return {"Authorization": "Bearer " + ticket, "X-Installation-Id": data["installation"]}
+
+    async def denied(self, headers, path=STREAM, status=403):
+        with self.assertRaises(WSServerHandshakeError) as caught:
+            await self.client.ws_connect(path, headers=headers)
+        self.assertEqual(status, caught.exception.status)
 
 
 class WebSocketReadTest(unittest.IsolatedAsyncioTestCase):
@@ -92,6 +112,10 @@ class WebSocketReadTest(unittest.IsolatedAsyncioTestCase):
 
 
 class TicketTest(RelayCase):
+    async def test_public_routes_are_absent_by_default(self):
+        self.assertEqual(404, (await self.client.post(PUBLIC_TICKET, json=json.loads(BODY))).status)
+        await self.denied({}, PUBLIC_STREAM, status=404)
+
     async def test_ticket_denial_only_returns_fixed_recovery_codes_and_no_raw_proof(self):
         for section, field, value, action in [
             ("requestDetails", "requestHash", "a" * 64, "request"),
@@ -219,11 +243,83 @@ class TicketTest(RelayCase):
         self.assertEqual(2, self.decode.call_count)
 
 
+class PublicCaptionTest(RelayCase):
+    public_enabled = True
+
+    async def test_public_ticket_never_accepts_client_credentials_or_custom_payloads(self):
+        data = json.loads(BODY)
+        for name in ("Authorization", "X-Play-Integrity", "X-Api-Key", "Proxy-Authorization"):
+            response = await self.client.post(PUBLIC_TICKET, json=data, headers={name: "private"})
+            self.assertEqual(403, response.status)
+            self.assertEqual(error("auth"), await response.json())
+            self.assertNotIn("X-Relay-Recovery", response.headers)
+        for raw in (BODY.ljust(1025), BODY[:-1] + b',"task":"translate"}',
+                    BODY.replace(b"transcribe", b"comic"), BODY.replace(b'"en"', b'"fr"'),
+                    BODY.replace(INSTALL.encode(), b"bad"), BODY.replace(NONCE.encode(), b"bad"),
+                    BODY[:-1] + b',"key":"private"}', BODY[:-1] + b',"model":"other"}'):
+            response = await self.client.post(PUBLIC_TICKET, data=raw, headers={"Content-Type": "application/json"})
+            self.assertEqual(400, response.status)
+            self.assertEqual(error("config"), await response.json())
+        self.assertEqual(400, (await self.client.post(PUBLIC_TICKET + "?extra", json=data)).status)
+        self.assertEqual(400, (await self.client.post(PUBLIC_TICKET, data=BODY)).status)
+        with patch.dict("os.environ", {}, clear=True):
+            response = await self.client.post(PUBLIC_TICKET, json=data)
+        self.assertEqual(424, response.status)
+        self.assertEqual(error("config"), await response.json())
+        self.decode.assert_not_called()
+
+    async def test_public_access_does_not_enable_unverified_free_or_comic_requests(self):
+        for path in (TICKET, "/v1/free/comic"):
+            response = await self.client.post(path, json=json.loads(BODY))
+            self.assertEqual(403, response.status)
+        self.assertEqual(404, (await self.client.post("/v1/public/comic", json=json.loads(BODY))).status)
+        self.decode.assert_not_called()
+
+    async def test_nonce_and_issuance_budget_are_independent_of_integrity(self):
+        with patch.object(integrity, "REQUESTS_PER_MINUTE", 1):
+            results = await asyncio.gather(*(self.client.post(PUBLIC_TICKET, json=json.loads(BODY)) for _ in range(2)))
+            self.assertEqual([200, 403], sorted(response.status for response in results))
+            self.decode.assert_not_called()
+            data = {**json.loads(BODY), "nonce": str(uuid4())}
+            busy = await self.client.post(PUBLIC_TICKET, json=data)
+            self.assertEqual(503, busy.status)
+            self.assertEqual(error("server"), await busy.json())
+            self.assertNotIn("Retry-After", busy.headers)
+            await self.issue()
+            with patch.object(relay, "monotonic", return_value=time.monotonic() + 61):
+                await self.issue(public=True, **data)
+        self.assertEqual(1, self.decode.call_count)
+
+    async def test_ticket_is_single_use_and_cannot_cross_routes_or_installations(self):
+        public = await self.issue(public=True)
+        protected = await self.issue()
+        await self.denied(public, STREAM)
+        await self.denied(protected, PUBLIC_STREAM)
+        await self.denied({}, PUBLIC_STREAM)
+        await self.denied(public, PUBLIC_STREAM + "?extra")
+        await self.denied({**public, "X-Play-Integrity": PROOF}, PUBLIC_STREAM)
+        await self.denied(list(public.items()) + [("Authorization", public["Authorization"])], PUBLIC_STREAM)
+        async with self.client.ws_connect(PUBLIC_STREAM, headers=public):
+            await self.denied(public, PUBLIC_STREAM)
+        async with self.client.ws_connect(STREAM, headers=protected):
+            await self.denied(protected, STREAM)
+        wrong = await self.issue(public=True, nonce=str(uuid4()))
+        await self.denied({**wrong, "X-Installation-Id": str(uuid4())}, PUBLIC_STREAM)
+        await self.denied(wrong, PUBLIC_STREAM)
+        with patch.object(relay, "TICKET_TTL", 0):
+            expired = await self.issue(public=True, nonce=str(uuid4()))
+        await self.denied(expired, PUBLIC_STREAM)
+
+    async def test_pending_public_stream_uses_global_capacity_and_temporary_backoff(self):
+        with patch.object(relay, "MAX_STREAMS", 1):
+            async with self.client.ws_connect(PUBLIC_STREAM, headers=await self.issue(public=True)):
+                retry = await self.issue(public=True, nonce=str(uuid4()))
+                await self.denied(retry, PUBLIC_STREAM, status=503)
+                await self.denied(retry, PUBLIC_STREAM)
+                await self.denied(await self.issue(installation=str(uuid4())), status=429)
+
+
 class StreamAuthTest(RelayCase):
-    async def denied(self, headers, path=STREAM, status=403):
-        with self.assertRaises(WSServerHandshakeError) as caught:
-            await self.client.ws_connect(path, headers=headers)
-        self.assertEqual(status, caught.exception.status)
 
     async def test_only_correct_installation_and_one_upgrade_per_ticket(self):
         headers = await self.issue()
@@ -305,6 +401,8 @@ class ProtocolTest(unittest.TestCase):
 
 
 class RelayEndToEndTest(RelayCase):
+    public_enabled = True
+
     async def asyncSetUp(self):
         # Keep real HTTP, WebSocket framing and both relay pumps. Only the two fixed
         # upstream URLs may be translated to loopback. No real key or external call.
@@ -359,10 +457,11 @@ class RelayEndToEndTest(RelayCase):
     async def next_frame(self):
         return await asyncio.wait_for(self.frames.get(), timeout=2)
 
-    async def start(self, config=ASR, task="transcribe", language="en", installation=None):
-        headers = await self.issue(task=task, language=language, nonce=str(uuid4()),
+    async def start(self, config=ASR, task="transcribe", language="en", installation=None, *, public=False):
+        headers = await self.issue(public=public, task=task, language=language, nonce=str(uuid4()),
                                    installation=installation or str(uuid4()))
-        socket = await self.client.ws_connect(STREAM, headers={**headers, "X-Private": "client"})
+        path = PUBLIC_STREAM if public else STREAM
+        socket = await self.client.ws_connect(path, headers={**headers, "X-Private": "client"})
         await socket.send_json(config)
         upstream = json.loads(json.dumps(config))
         if task == "transcribe" and language != "auto":
@@ -375,10 +474,39 @@ class RelayEndToEndTest(RelayCase):
         self.assertRegex(sent["OpenAI-Safety-Identifier"], r"^[a-f0-9]{64}$")
         self.assertNotIn("X-Private", sent)
         self.assertNotIn("X-Installation-Id", sent)
+        self.assertNotIn("X-Play-Integrity", sent)
         await self.upstream.send_json({"type": "session.created"})
         await self.upstream.send_json({"type": "session.updated", "session": {"metadata": "private"}})
         self.assertEqual({"type": "session.updated"}, await socket.receive_json(timeout=2))
         return socket
+
+    async def test_public_korean_caption_and_reconnect_need_no_play_proof(self):
+        headers = await self.issue(public=True, task="translate")
+        async with self.client.ws_connect(PUBLIC_STREAM, headers=headers) as bad:
+            await bad.send_json({"type": "session.update", "session": {"audio": {"output": {"language": "en"}}}})
+            self.assertEqual(error("config"), await bad.receive_json(timeout=2))
+        self.assertFalse(self.requests)
+        with patch.object(relay, "MAX_STREAMS", 1):
+            async with await self.start(installation=INSTALL, public=True) as old:
+                self.assertEqual("/asr", self.requests[0][0])
+                async with await self.start(TRANSLATE, "translate", "ja", INSTALL, public=True) as socket:
+                    self.assertEqual(1008, (await old.receive(timeout=2)).data)
+                    self.assertEqual(1, self.max_open_providers)
+                    self.assertEqual("/translation", self.requests[-1][0])
+                    audio = {**APPEND, "type": "session.input_audio_buffer.append"}
+                    await socket.send_json(audio)
+                    self.assertEqual(audio, await self.next_frame())
+                    caption = {"type": "session.output_transcript.delta", "delta": "안녕하세요"}
+                    await self.upstream.send_json({**caption, "audio": PCM, "metadata": "private"})
+                    self.assertEqual(caption, await socket.receive_json(timeout=2))
+        self.decode.assert_not_called()
+
+    async def test_public_installation_cannot_replace_authenticated_stream(self):
+        with patch.object(relay, "MAX_STREAMS", 1):
+            async with await self.start(installation=INSTALL) as protected:
+                await self.denied(await self.issue(public=True), PUBLIC_STREAM, status=503)
+                await protected.send_json(APPEND)
+                self.assertEqual(APPEND, await self.next_frame())
 
     async def test_transcription_round_trip_sends_only_audio_and_caption_fields(self):
         socket = await self.start()

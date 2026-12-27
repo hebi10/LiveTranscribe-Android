@@ -19,6 +19,39 @@ class OpenAiCaptionTransportTest {
     private val nonce = "87654321-4321-4321-bcde-9876543210ab"
     private val ticket = "A".repeat(43)
 
+    @Test fun publicVoiceUsesNoProofAndOnlyItsOwnSingleUseTicket() = runBlocking {
+        val client = OpenAiCaptionTransport(origin) { error("No Play check for public voice") }
+        val nonces = mutableSetOf<String>()
+        for (task in listOf(CloudCaptionTask.TRANSLATE, CloudCaptionTask.TRANSCRIBE)) {
+            val request = client.publicTicketRequest(task, "auto", installation)
+            assertEquals("$origin/v1/public/ticket", request.url.toString())
+            assertEquals("POST", request.method)
+            assertEquals(setOf("Cache-Control"), request.headers.names())
+            val raw = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            val payload = JSONObject(raw)
+            assertEquals(4, payload.length())
+            assertEquals(task.name.lowercase(), payload.getString("task"))
+            assertEquals(installation, payload.getString("installation"))
+            assertTrue(nonces.add(payload.getString("nonce")))
+            val stream = client.publicStreamRequest(ticket, installation)
+            assertEquals("$origin/v1/public/stream", stream.url.toString())
+            assertEquals("Bearer $ticket", stream.header("Authorization"))
+            assertEquals(installation, stream.header("X-Installation-Id"))
+            assertNull(stream.header("X-Play-Integrity"))
+        }
+        assertThrows(IllegalArgumentException::class.java) { client.publicStreamRequest("bad", installation) }
+        Unit
+    }
+
+    @Test fun publicTicketFailureDoesNotStartPlayRecoveryOrSwitchAccounts() {
+        assertEquals("config", publicTicketFailure(404, false).code)
+        assertEquals("auth", publicTicketFailure(403, false).code)
+        assertFalse(publicTicketFailure(403, false).renew)
+        assertEquals("quota", publicTicketFailure(429, false).code)
+        assertEquals("server", publicTicketFailure(503, false).code)
+        assertEquals("quota", publicTicketFailure(503, true).code)
+    }
+
     @Test fun onlyAnOverlappingComicPageCanBeResent() {
         assertTrue(canRetryComic("page_busy", null))
         assertFalse(canRetryComic("page_busy", "30"))

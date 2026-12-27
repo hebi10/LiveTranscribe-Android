@@ -51,6 +51,22 @@ class FreeRelayConsentTest {
         assertTrue(saved)
     }
 
+    @Test fun sharedSettingsLimitPlayToComicsAndLeaveTheSavedKeyUnselected() {
+        var selected = false
+        compose.setContent {
+            CaptionFrameTheme(darkTheme = false) {
+                androidx.compose.foundation.layout.Column {
+                    OnlineConnectionSettings(MainUiState(cloudRelayAvailable = true, hasOpenAiApiKey = true),
+                        enabled = true, configure = { personal, key -> selected = personal && key == null }, remove = {})
+                }
+            }
+        }
+        compose.onNodeWithText("만화 번역에만 Google Play 인증", substring = true).assertIsDisplayed()
+        assertFalse(selected)
+        compose.onNodeWithText("저장된 개인 키 사용").performClick()
+        assertTrue(selected)
+    }
+
     private fun showConsent(source: AudioSource, task: CaptionTask) {
         assertTrue(gate.begin())
         assertTrue(gate.awaitCloudConsent())
@@ -61,10 +77,10 @@ class FreeRelayConsentTest {
             }
         }
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
-        for (word in listOf("무료", "비용", "운영자", "과금", "중계 서버")) {
+        for (word in listOf("Google Play", "개인 API 키", "무료", "비용", "운영자", "과금", "중계 서버")) {
             compose.onNodeWithText(word, substring = true).assertDoesNotExist()
         }
-        for (text in listOf("온라인 자막 서비스를 거쳐 OpenAI", "Google Play Integrity", "임시 설치 식별자")) {
+        for (text in listOf("온라인 자막 서비스를 거쳐 OpenAI", "임시 설치 식별자", "사용료", "전송을 멈춥니다")) {
             compose.onNodeWithText(text, substring = true).performScrollTo().assertIsDisplayed()
         }
     }

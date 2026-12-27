@@ -53,8 +53,8 @@ internal fun MainUiState.captionProcessingInfo(engine: CaptionProcessingEngine):
     openAiKeyBusy -> "온라인 연결 설정을 저장하고 있습니다."
     !onlineAvailable -> onlineUnavailableMessage(usesPersonalKey)
     usesPersonalKey -> "개인 API 키로 OpenAI에 직접 연결합니다. 본인 계정에 사용료가 청구됩니다."
-    hasOpenAiApiKey -> "공용 서비스는 Google Play 인증이 필요합니다. 저장된 개인 키를 사용하려면 개인 API 키 설정에서 선택하세요."
-    else -> "앱의 공용 서비스는 Google Play 인증 후 연결됩니다. 음성을 보내기 전에 매번 동의를 받습니다."
+    else -> "공용 자막은 가입이나 개인 키 없이 이용할 수 있습니다. 음성을 보내기 전에 매번 동의를 받습니다." +
+        if (hasOpenAiApiKey) " 저장된 개인 키는 직접 선택할 때만 사용합니다." else ""
 }
 
 @Composable
@@ -90,10 +90,10 @@ internal fun OnlineConnectionSettings(
         ui.openAiKeyBusy -> "설정을 저장하고 있습니다."
         ui.usesPersonalKey && ui.hasOpenAiApiKey -> "개인 API 키 사용 중 · OpenAI 직접 연결"
         ui.usesPersonalKey -> "저장한 API 키를 읽을 수 없습니다. 키를 다시 입력해 주세요."
-        ui.cloudRelayAvailable -> "앱 공용 서비스 사용 중 · Google Play 인증 필요"
+        ui.cloudRelayAvailable -> "앱 공용 서비스 사용 중 · 만화 번역에만 Google Play 인증 필요"
         else -> "앱 공용 서비스를 사용할 수 없습니다."
     })
-    Text("개인 키를 사용하면 Google Play 인증 없이 음성과 만화 대사를 OpenAI로 직접 보냅니다. " +
+    Text("개인 키를 선택하면 음성과 만화 대사를 OpenAI로 직접 보냅니다. " +
         "사용량에 따라 본인 OpenAI 계정에 요금이 청구됩니다.",
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     val button = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -154,7 +154,8 @@ internal fun RemoveOpenAiApiKeyDialog(onRemove: () -> Unit, onDismiss: () -> Uni
         onDismissRequest = onDismiss,
         shape = MaterialTheme.shapes.extraLarge,
         title = { Text("기존 API 키를 이 기기에서 삭제할까요?") },
-        text = { Text("이 기기에서만 키를 삭제합니다. 이후 공용 서비스에는 Google Play 인증이 필요합니다. OpenAI 계정에서 발급한 키는 그대로 유지됩니다.") },
+        text = { Text("이 기기에서만 키를 삭제합니다. OpenAI 계정에서 발급한 키는 유지됩니다. " +
+            "앱 공용 서비스에서는 만화 번역에만 Google Play 인증이 필요합니다.") },
         confirmButton = { TextButton(onClick = onRemove) { Text("키 삭제") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } }
     )
@@ -183,7 +184,8 @@ internal fun OpenAiStartConsent(
                     Text("화면 영상은 보내지 않습니다. 동시에 재생되는 다른 앱의 소리도 캡처가 허용된 경우 함께 전송될 수 있습니다.")
                 }
                 if (personalKey) Text("본인 OpenAI 계정에 사용료가 청구됩니다. 앱의 공용 서비스로 자동 전환하지 않습니다.")
-                else Text("부정 사용을 막기 위해 Google Play Integrity로 앱을 확인하고 임시 설치 식별자를 전송합니다.")
+                else Text("연결을 위해 임시 설치 식별자와 언어 설정을 자막 서비스에 보냅니다. " +
+                    "공용 자막 사용료는 앱 제공자가 부담합니다.")
                 Text("앱은 온라인 음성과 자막을 기록으로 저장하지 않습니다. 일시정지하거나 중지하면 새 음성 전송을 멈춥니다.")
             }
         },

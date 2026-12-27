@@ -33,11 +33,22 @@ class CaptionConnectionPresentationTest {
         assertFalse(notice.contains("Play"))
     }
 
+    @Test fun publicCaptionsNeedNoSignUpKeyOrPlayCheckAndAlwaysAskForConsent() {
+        val relay = MainUiState(cloudRelayAvailable = true)
+        assertTrue(relay.onlineAvailable)
+        val notice = relay.captionProcessingInfo(CaptionProcessingEngine.OPENAI)
+        assertTrue(notice.contains("공용"))
+        assertTrue(notice.contains("가입") && notice.contains("개인 키 없이"))
+        assertTrue(notice.contains("매번") && notice.contains("동의"))
+        assertFalse(notice.contains("Play"))
+    }
+
     @Test fun savedButUnselectedKeyDoesNotChangePublicOrOfflineProcessing() {
         val relay = personal.copy(usesPersonalKey = false, cloudRelayAvailable = true)
         val public = relay.captionProcessingInfo(CaptionProcessingEngine.OPENAI)
         assertTrue(public.contains("공용"))
-        assertTrue(public.contains("Google Play"))
+        assertFalse(public.contains("Play"))
+        assertTrue(public.contains("매번") && public.contains("동의"))
         assertTrue(public.contains("저장된 개인 키"))
         assertFalse(relay.copy(cloudRelayAvailable = false).onlineAvailable)
         val offline = personal.captionProcessingInfo(CaptionProcessingEngine.OFFLINE)
