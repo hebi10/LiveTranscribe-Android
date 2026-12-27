@@ -89,13 +89,14 @@ internal class BillingIntegrityProof(context: Context) {
         if (BuildConfig.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER <= 0L) return null
         return mutex.withLock {
             try {
-                withTimeoutOrNull(INTEGRITY_TIMEOUT_MS) {
+                awaitIntegrityRequest(relay) {
                     if (relay && repaired.getAndSet(false)) {
                         provider = null
                         preparation.reset()
                     }
                     val current = provider ?: preparation.await(relay, ::prepare)?.also { provider = it }
-                        ?: return@withTimeoutOrNull null
+                        ?: if (relay) throw IOException("Play preparation is temporarily throttled")
+                        else return@awaitIntegrityRequest null
                     request(current, requestHash)
                         .takeIf { result ->
                             val value = result.token()
@@ -104,6 +105,10 @@ internal class BillingIntegrityProof(context: Context) {
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (temporary: IOException) {
+                if (relay) throw temporary
+                provider = null
+                null
             } catch (failure: Exception) {
                 if (relay && failure is StandardIntegrityException &&
                     retryableIntegrityFailure(failure.errorCode)) {
@@ -147,6 +152,13 @@ internal class BillingIntegrityProof(context: Context) {
 
 internal const val INTEGRITY_TIMEOUT_MS = 55_000L
 private const val REPAIR_LIFETIME_MS = 90_000L
+
+/** A slow SDK request is recoverable. A completed null result is still a refusal. */
+internal suspend fun <T> awaitIntegrityRequest(relay: Boolean, request: suspend () -> T): T? {
+    val result = withTimeoutOrNull(INTEGRITY_TIMEOUT_MS) { Result.success(request()) }
+    if (result == null && relay) throw IOException("Play request timed out")
+    return result?.getOrNull()
+}
 
 /** The Play SDK needs the rejected response to show its own repair UI. One use, RAM only.
  * Expiry tasks hold only a generation number, never the response or an Activity. */

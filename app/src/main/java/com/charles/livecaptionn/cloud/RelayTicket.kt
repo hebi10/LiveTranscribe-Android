@@ -8,6 +8,7 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal val RELAY_LANGUAGES = setOf("auto", "en", "ja")
+internal const val RELAY_TICKET_ATTEMPTS = 2
 internal val RELAY_TICKET = Regex("[A-Za-z0-9_-]{43}")
 private val relayOrigin = Regex("""https://(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}""")
 
@@ -67,7 +68,7 @@ internal suspend fun issueTicket(
     post: (ByteArray, String) -> TicketResult,
 ): TicketResult {
     var previous: Pair<RelayProof, TicketResult.Failed>? = null
-    for (attempt in 0..1) {
+    for (attempt in 0 until RELAY_TICKET_ATTEMPTS) {
         currentCoroutineContext().ensureActive()
         val body = ticketPayload(task, language, installation)
         val attestation = proof(relayRequestHash(body)) ?: run {
@@ -82,7 +83,7 @@ internal suspend fun issueTicket(
         val result = post(body, attestation.token)
         currentCoroutineContext().ensureActive()
         if (result !is TicketResult.Failed || result.code !in PLAY_TICKET_ERRORS) return result
-        val retry = attempt == 0 && result.renew
+        val retry = attempt + 1 < RELAY_TICKET_ATTEMPTS && result.renew
         attestation.rejected(!retry)
         if (!retry) return result
         previous = attestation to result

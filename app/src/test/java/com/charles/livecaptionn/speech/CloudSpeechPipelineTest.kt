@@ -521,6 +521,50 @@ class CloudSpeechPipelineTest {
         assertTrue(errors.isEmpty())
     }
 
+    @Test fun networkHandoverCancelsAStaleHandshakeAndCaptionsResumeAfterTheNewLinkIsReady() = scope.runTest {
+        val original = connected()
+        original.send(CloudCaptionEvent.Error("connection"))
+        var online = true
+        val reconnect = async(start = CoroutineStart.UNDISPATCHED) {
+            pipeline.awaitReady(networkAvailable = { online })
+        }
+        testScheduler.advanceTimeBy(501)
+        assertEquals(2, links.size)
+        val stale = links.last()
+        val audio = ByteArray(640)
+        assertFalse(pipeline.offerPcm(audio, audio.size))
+
+        online = false
+        pipeline.networkChanged()
+        assertTrue(stale.aborted)
+        stale.failureCode = "play_refresh"
+        stale.send(CloudCaptionEvent.Error("play_refresh"))
+        stale.send(CloudCaptionEvent.Ready)
+        stale.send(CloudCaptionEvent.Delta("이전 연결의 자막", null))
+        testScheduler.advanceTimeBy(2_000)
+        assertEquals(2, links.size)
+        assertTrue(reconnect.isActive)
+        assertTrue(errors.isEmpty())
+        assertTrue(messages.isEmpty())
+
+        online = true
+        testScheduler.advanceTimeBy(251)
+        assertEquals(3, links.size)
+        val current = links.last()
+        assertFalse(pipeline.offerPcm(audio, audio.size))
+        current.send(CloudCaptionEvent.Ready)
+        assertTrue(reconnect.await())
+        assertTrue(pipeline.offerPcm(audio, audio.size))
+        current.send(CloudCaptionEvent.Delta("새 연결의 자막!", null))
+
+        assertEquals(0, original.frames)
+        assertEquals(0, stale.frames)
+        assertEquals(1, current.frames)
+        assertEquals(listOf("새 연결의 자막!"), messages)
+        assertTrue(errors.isEmpty())
+        pipeline.abort()
+    }
+
     @Test fun startingOfflineWaitsForConnectivityWithoutRequestingCredentials() = scope.runTest {
         var online = false
         val start = async { pipeline.awaitReady(networkAvailable = { online }) }

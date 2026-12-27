@@ -66,13 +66,12 @@ internal class CloudSpeechPipeline(
         inputEnabled && current?.ready == true
     }
 
-    /** Switch promptly even when the old WebSocket still accepts writes to its OS buffer. */
+    /** Drop the old path even while a Play proof, ticket or configuration is pending. */
     fun networkChanged() = synchronized(lock) {
+        if (!inputEnabled) return@synchronized
         val connection = current ?: return@synchronized
-        if (inputEnabled && connection.ready) {
-            diagnostics?.fail("network_change")
-            fail(connection, "connection")
-        }
+        diagnostics?.fail("network_change")
+        fail(connection, "connection")
     }
 
     // The capture coroutine owns all connection attempts. While suspended here it

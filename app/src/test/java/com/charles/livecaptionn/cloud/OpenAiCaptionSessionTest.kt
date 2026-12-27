@@ -278,6 +278,33 @@ class OpenAiCaptionSessionTest {
         assertEquals(listOf(CloudCaptionEvent.Error("connection")), provider.events)
     }
 
+    @Test fun freshPlayProofAndTicketCanFinishAfterTheOldSingleAttemptDeadline() = runTest {
+        val provider = FakeProvider(StandardTestDispatcher(testScheduler))
+        assertTrue(provider.session.start())
+        // The first verification requested a refresh. The second proof and ticket
+        // are still inside their timeouts when the old startup deadline elapses.
+        testScheduler.advanceTimeBy(175_000)
+        assertFalse(provider.canceled)
+        assertFalse(provider.session.offerPcm(ByteArray(640)))
+        provider.open()
+        testScheduler.advanceTimeBy(20_000)
+        provider.acceptConfiguration()
+        assertEquals(listOf(CloudCaptionEvent.Ready), provider.events)
+        assertTrue(provider.session.offerPcm(ByteArray(640)))
+        provider.session.abort()
+    }
+
+    @Test fun noSocketUpgradeStillTimesOutWithoutSendingAudio() = runTest {
+        val provider = FakeProvider(StandardTestDispatcher(testScheduler))
+        assertTrue(provider.session.start())
+        testScheduler.advanceTimeBy(179_000)
+        assertFalse(provider.canceled)
+        testScheduler.runCurrent()
+        assertTrue(provider.canceled)
+        assertEquals(listOf(CloudCaptionEvent.Error("connection")), provider.events)
+        assertTrue(provider.messageTypes().isEmpty())
+    }
+
     private class FakeProvider(
         timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
         diagnostics: CaptionConnectionDiagnostics? = null,
