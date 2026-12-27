@@ -22,6 +22,9 @@ from free_protocol import (
 TICKET = "/v1/free/ticket"
 STREAM = "/v1/free/stream"
 COMIC = "/v1/free/comic"
+PUBLIC_TICKET = "/v1/public/ticket"
+PUBLIC_STREAM = "/v1/public/stream"
+PUBLIC_FORBIDDEN_HEADERS = ("X-Play-Integrity", "Proxy-Authorization", "X-Api-Key", "OpenAI-Api-Key", "Cookie")
 TICKET_TTL = 30
 MAX_BODY = 1024
 MAX_COMIC_BODY = 8 * 1024
@@ -226,29 +229,39 @@ async def translate_page(page, key):
             return page.translations(raw)
 
 
-class Relay:
-    """All checks and mutations of these bounded registries run on one event loop."""
-
+class TicketRegistry:
+    """Separate replay and issuance state for each trust boundary."""
     def __init__(self):
         self.attempts = deque()
-        self.proofs: dict[bytes, float] = {}
         self.nonces: dict[str, float] = {}
         self.tickets: dict[bytes, tuple[float, Capture]] = {}
-        self.pending: set[str] = set()
-        self.pending_pages: set[str] = set()
-        self.active: dict[str, asyncio.Task] = {}
 
     def prune(self, now):
         while self.attempts and self.attempts[0] <= now - 60:
             self.attempts.popleft()
-        self.proofs = {k: t for k, t in self.proofs.items() if t > now}
         self.nonces = {k: t for k, t in self.nonces.items() if t > now}
         self.tickets = {k: v for k, v in self.tickets.items() if v[0] > now}
 
+    def issue(self, capture, now):
+        ticket = secrets.token_urlsafe(32)
+        self.tickets[sha256(ticket.encode("ascii")).digest()] = (now + TICKET_TTL, capture)
+        return web.json_response({"ticket": ticket}, headers={"Cache-Control": "no-store"})
+
+
+class Relay:
+    """All checks and mutations of these bounded registries run on one event loop."""
+
+    def __init__(self):
+        self.protected = TicketRegistry()
+        self.public = TicketRegistry()
+        self.proofs: dict[bytes, float] = {}
+        self.pending: set[str] = set()
+        self.pending_pages: set[str] = set()
+        self.active: dict[str, asyncio.Task] = {}
+
     async def post(self, request):
-        # Both endpoints share the same replay, attestation and quota checks.
         path = request.raw_path
-        if path == TICKET:
+        if path in (TICKET, PUBLIC_TICKET):
             maximum, details = MAX_BODY, ticket_details
         elif path == COMIC:
             maximum, details = MAX_COMIC_BODY, comic_details
@@ -259,9 +272,14 @@ class Relay:
                 or not 0 < (request.content_length or 0) <= maximum
                 or single(request, "Content-Type").split(";")[0].strip().lower() != "application/json"):
             return reply(400, "config")
-        proof = single(request, "X-Play-Integrity")
-        if not integrity.ATTESTATION.fullmatch(proof):
-            return reject_proof(path)
+        public = path == PUBLIC_TICKET
+        if public:
+            if "Authorization" in request.headers or any(h in request.headers for h in PUBLIC_FORBIDDEN_HEADERS):
+                return reply(403, "auth")
+        else:
+            proof = single(request, "X-Play-Integrity")
+            if not integrity.ATTESTATION.fullmatch(proof):
+                return reject_proof(path)
         try:
             async with asyncio.timeout(4):
                 body = await request.read()
@@ -272,13 +290,25 @@ class Relay:
         if not key:
             return reply(424, "config")
         now = monotonic()
-        self.prune(now)
-        fingerprint = sha256(proof.encode("ascii")).digest()
-        if nonce in self.nonces or fingerprint in self.proofs:
+        registry = self.public if public else self.protected
+        registry.prune(now)
+        if nonce in registry.nonces:
             return reject_proof(path)
-        if len(self.attempts) >= integrity.REQUESTS_PER_MINUTE:
-            return reply(429, "quota")
-        self.attempts.append(now)
+        if not public:
+            self.proofs = {k: t for k, t in self.proofs.items() if t > now}
+            fingerprint = sha256(proof.encode("ascii")).digest()
+            if fingerprint in self.proofs:
+                return reject_proof(path)
+        # Bound outstanding tickets and replay state without limiting live audio duration.
+        if len(registry.attempts) >= integrity.REQUESTS_PER_MINUTE:
+            # Temporary shared capacity must not terminate a public session on renewal.
+            return reply(503, "server") if public else reply(429, "quota")
+        registry.attempts.append(now)
+        if public:
+            registry.nonces[nonce] = now + integrity.REPLAY_SECONDS
+            return registry.issue(capture, now)
+
+        # Both protected endpoints share the same Play proof checks.
         self.proofs[fingerprint] = now + integrity.REPLAY_SECONDS
         digest = sha256(f"livetranscribe-free-v1\nPOST\n{path}\n".encode("ascii") + body).hexdigest()
         try:
@@ -294,15 +324,13 @@ class Relay:
             # Third-party exceptions may contain credentials or response bodies.
             return reply(503, "server")
         # Two valid proofs for the same nonce may have raced during decoding.
-        if nonce in self.nonces:
+        if nonce in registry.nonces:
             return reject_proof(path)
         now = monotonic()
-        self.nonces[nonce] = now + integrity.REPLAY_SECONDS
+        registry.nonces[nonce] = now + integrity.REPLAY_SECONDS
         if isinstance(capture, ComicPage):
             return await self.comic(capture, key)
-        ticket = secrets.token_urlsafe(32)
-        self.tickets[sha256(ticket.encode("ascii")).digest()] = (now + TICKET_TTL, capture)
-        return web.json_response({"ticket": ticket}, headers={"Cache-Control": "no-store"})
+        return registry.issue(capture, now)
 
     async def comic(self, page, key):
         owner = page.safety_id
@@ -333,7 +361,10 @@ class Relay:
     async def stream(self, request):
         auth = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", single(request, "Authorization"))
         installation = single(request, "X-Installation-Id")
-        if request.raw_path != STREAM or not auth or not UUID4.fullmatch(installation):
+        public = request.raw_path == PUBLIC_STREAM
+        if public and any(h in request.headers for h in PUBLIC_FORBIDDEN_HEADERS):
+            return reply(403, "auth")
+        if request.raw_path not in (STREAM, PUBLIC_STREAM) or not auth or not UUID4.fullmatch(installation):
             return reply(403, "auth")
         # 9,600 PCM bytes -> 12,800 base64 characters, up to 2x for JSON slash escaping.
         client = web.WebSocketResponse(compress=False, max_msg_size=26 * 1024, heartbeat=20, timeout=1)
@@ -341,17 +372,19 @@ class Relay:
             return reply(400, "config")
         digest = sha256(auth[1].encode("ascii")).digest()
         # Pop before the first await. The issued handle is never restored on failure.
-        ticket = self.tickets.pop(digest, None)
+        registry = self.public if public else self.protected
+        ticket = registry.tickets.pop(digest, None)
         if not ticket or ticket[0] <= monotonic() or ticket[1].safety_id != installation_id(installation):
             return reply(403, "auth")
         capture = ticket[1]
-        owner = capture.safety_id
+        # Share global capacity, but never let an unverified ID supersede a protected stream.
+        owner = "public:" + capture.safety_id if public else capture.safety_id
         if owner in self.pending:
             # A previous setup or request may still be releasing this owner's slot.
             # Use the client's temporary-error backoff; every retry still needs its own ticket.
             return reply(503, "server")
         if owner not in self.active and len(self.pending | self.active.keys()) >= MAX_STREAMS:
-            return reply(429, "quota")
+            return reply(503, "server") if public else reply(429, "quota")
         key = operator_key()
         if not key:
             return reply(424, "config")
@@ -408,6 +441,9 @@ def create_app():
     app.router.add_post(TICKET, relay.post)
     app.router.add_post(COMIC, relay.post)
     app.router.add_get(STREAM, relay.stream, allow_head=False)
+    if os.getenv("PUBLIC_CAPTIONS_ENABLED") == "1":
+        app.router.add_post(PUBLIC_TICKET, relay.post)
+        app.router.add_get(PUBLIC_STREAM, relay.stream, allow_head=False)
     return app
 
 

@@ -81,7 +81,10 @@ personal_endpoints = {
     '"wss://api.openai.com/v1/realtime?intent=transcription"',
     '"https://api.openai.com/v1/responses"',
 }
-caption_endpoints = {'"$origin/v1/free/ticket"', '"$origin/v1/free/stream"', '"$origin/v1/free/comic"'}
+caption_endpoints = {
+    '"$origin/v1/free/ticket"', '"$origin/v1/free/stream"', '"$origin/v1/free/comic"',
+    '"$origin/v1/public/ticket"', '"$origin/v1/public/stream"',
+}
 if "OPENAI_API_KEY" in build or "CAPTION_RELAY_ORIGIN" not in build:
     raise SystemExit("Caption relay requires a public origin and no operator credential in the app build")
 monetization_root = app / "src/main/java/com/charles/livecaptionn/monetization"
@@ -107,9 +110,9 @@ for path in (app / "src/main/java").rglob("*.kt"):
         raise SystemExit("Only the comic OCR component may import ML Kit")
     if path == caption_transport:
         urls = re.findall(r"\.url\s*\(([^)]*)\)", text)
-        if (set(urls) != caption_endpoints or len(urls) != 3
+        if (set(urls) != caption_endpoints or len(urls) != len(caption_endpoints)
                 or re.search(r'\b(?:https?|wss?)://|api\.openai\.com', text, flags=re.IGNORECASE)):
-            raise SystemExit("Caption relay must use only the three pinned paths on the configured origin")
+            raise SystemExit("Caption relay must use only the pinned paths on the configured origin")
         if (any(x in text for x in ("Bitmap", "ImageReader", "MediaProjection", "android.media.Image"))
                 or "proof(comicHash(body))" not in text or "comicRequest(source, texts, installation)" not in text):
             raise SystemExit("Comic relay must carry only integrity-bound OCR text")

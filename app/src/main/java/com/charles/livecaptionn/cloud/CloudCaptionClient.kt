@@ -30,8 +30,9 @@ class CloudCaptionClient(context: Context) {
         if (usesPersonalKey) done(false) else relayProof.repairWithPlay(activity, done)
     }
 
-    val relayAvailable = BuildConfig.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER > 0L &&
-        isRelayOrigin(BuildConfig.CAPTION_RELAY_ORIGIN)
+    val relayAvailable = isRelayOrigin(BuildConfig.CAPTION_RELAY_ORIGIN)
+    val comicAvailable: Boolean get() = if (usesPersonalKey) hasApiKey else
+        relayAvailable && BuildConfig.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER > 0L
 
     @Volatile var hasApiKey: Boolean = store.hasStoredKey()
         private set
@@ -40,6 +41,7 @@ class CloudCaptionClient(context: Context) {
 
     val isAvailable: Boolean get() = if (usesPersonalKey) hasApiKey else relayAvailable
     fun accepts(personalKey: Boolean): Boolean = personalKey == usesPersonalKey && isAvailable
+    fun acceptsComic(personalKey: Boolean): Boolean = personalKey == usesPersonalKey && comicAvailable
 
     private fun select(personalKey: Boolean) {
         // This preference contains only the route, never the credential.
@@ -72,7 +74,7 @@ class CloudCaptionClient(context: Context) {
 
     /** A fresh permission prompt is required before changing routes. Never retry on another account. */
     internal suspend fun translateComic(source: String, texts: List<String>, personalKey: Boolean): List<String> {
-        if (!accepts(personalKey)) throw ComicAuthBlocked()
+        if (!acceptsComic(personalKey)) throw ComicAuthBlocked()
         return if (personalKey) personal.translateComic(source, texts)
         else relay.translateComic(source, texts, installation)
     }
@@ -86,7 +88,7 @@ class CloudCaptionClient(context: Context) {
         when {
             !accepts(personalKey) || language !in RELAY_LANGUAGES -> OpenAiConnection.Rejected("config")
             personalKey -> OpenAiConnection.Connected(personal.connect(task, listener))
-            else -> OpenAiConnection.Connected(relay.connect(task, language, installation, listener))
+            else -> OpenAiConnection.Connected(relay.connectPublic(task, language, installation, listener))
         }
     }, onEvent = onEvent, diagnostics = diagnostics, personalKey = personalKey)
 }

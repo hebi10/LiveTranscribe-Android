@@ -169,6 +169,8 @@ class PrivacyAuditTest(unittest.TestCase):
         self.assertEqual(0, self.audit().returncode)
         for modified in (
             source.replace("/v1/free/stream", "/v1/other"),
+            source.replace("/v1/public/ticket", "/v1/free/ticket"),
+            source.replace("/v1/public/stream", "/v1/free/stream"),
             source.replace("/v1/free/comic", "/v1/uploads"),
             source + '\nimport android.graphics.Bitmap\n',
             source + '\nval other = "wss://api.openai.com/v1/realtime"\n',

@@ -64,7 +64,7 @@ internal fun ComicScreen(
     val models = app.offlineModels
     val state by models.stateFor(pack).collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    val onlineAvailable = app.cloudCaptionClient.isAvailable
+    val onlineAvailable = app.cloudCaptionClient.comicAvailable
     var online by rememberSaveable { mutableStateOf(if (session.active) session.online else onlineAvailable) }
     var source by rememberSaveable { mutableStateOf(session.source) }
     var confirm by remember { mutableStateOf(false) }
@@ -89,7 +89,7 @@ internal fun ComicScreen(
             result.resultCode != Activity.RESULT_OK || grant == null -> "화면 공유를 취소했습니다."
             busy || ComicSession.active -> "다른 번역을 종료한 뒤 다시 시작해 주세요."
             !Settings.canDrawOverlays(context) -> "다른 앱 위에 표시 권한이 필요합니다."
-            online && !app.cloudCaptionClient.accepts(consentedPersonalKey) -> "온라인 번역 설정이 바뀌었습니다. 다시 동의해 주세요."
+            online && !app.cloudCaptionClient.acceptsComic(consentedPersonalKey) -> "온라인 번역 설정이 바뀌었습니다. 다시 동의해 주세요."
             !online && !models.isReady(pack) -> "번역 모델을 확인해 주세요."
             else -> {
                 ComicSession.start(context, source, online, consentedPersonalKey, grant)

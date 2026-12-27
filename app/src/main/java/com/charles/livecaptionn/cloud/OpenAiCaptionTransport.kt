@@ -67,7 +67,10 @@ internal fun comicHttpFailure(code: Int, recovery: String?, retryAfter: String?)
     else -> IOException(captionHandshakeError(code))
 }
 
-/** Each ticket attempt uses a new proof. Only an accepted ticket opens a WebSocket. Only the build-configured TLS origin is used. */
+internal fun publicTicketFailure(status: Int, retryAfter: Boolean): TicketResult.Failed =
+    TicketResult.Failed(captionHandshakeError(status, retryAfter))
+
+/** Only an accepted, route-specific ticket opens a WebSocket on the configured TLS origin. */
 internal class OpenAiCaptionTransport(
     private val origin: String,
     private val proof: suspend (String) -> RelayProof?,
@@ -83,6 +86,36 @@ internal class OpenAiCaptionTransport(
             .header("X-Play-Integrity", token)
             .post(body.toRequestBody("application/json".toMediaType())).build()
         return executeComic(request) { readComicReply(it, texts.size) }
+    }
+
+    /** Public voice never prepares a Play proof, reads a personal key or tries a different route. */
+    fun connectPublic(
+        task: CloudCaptionTask, language: String, installation: String, listener: OpenAiSocketListener,
+    ): OpenAiSocket = PendingSocket(listener).apply {
+        start {
+            val request = publicTicketRequest(task, language, installation)
+            when (val result = postTicket(request, publicVoice = true)) {
+                is TicketResult.Granted -> publicStreamRequest(result.ticket, installation)
+                is TicketResult.Failed -> {
+                    fail(result.code)
+                    null
+                }
+            }
+        }
+    }
+
+    internal fun publicTicketRequest(task: CloudCaptionTask, language: String, installation: String): Request =
+        Request.Builder().url("$origin/v1/public/ticket")
+            .header("Cache-Control", "no-store")
+            .post(ticketPayload(task, language, installation).toRequestBody("application/json".toMediaType()))
+            .build()
+
+    internal fun publicStreamRequest(ticket: String, installation: String): Request {
+        require(RELAY_TICKET.matches(ticket))
+        return Request.Builder().url("$origin/v1/public/stream")
+            .header("Authorization", "Bearer $ticket")
+            .header("X-Installation-Id", installation)
+            .build()
     }
 
     fun connect(
@@ -187,7 +220,7 @@ internal abstract class CaptionTransport {
         override fun close() = stop(graceful = true)
         override fun cancel() = stop(graceful = false)
 
-        fun postTicket(request: Request): TicketResult {
+        fun postTicket(request: Request, publicVoice: Boolean = false): TicketResult {
             val call = ticketHttp.newCall(request)
             synchronized(lock) {
                 if (stopped) throw CancellationException()
@@ -195,9 +228,11 @@ internal abstract class CaptionTransport {
             }
             return try {
                 call.execute().use { response ->
-                    if (response.code != 200) return ticketFailure(
-                        response.code, response.header("X-Relay-Recovery"), response.header("Retry-After") != null
-                    )
+                    if (response.code != 200) {
+                        val retryAfter = response.header("Retry-After") != null
+                        if (publicVoice) return publicTicketFailure(response.code, retryAfter)
+                        return ticketFailure(response.code, response.header("X-Relay-Recovery"), retryAfter)
+                    }
                     val source = response.body.source()
                     if (source.request(2049L)) return TicketResult.Failed("config")
                     val ticket = readRelayTicket(source.readUtf8()) ?: return TicketResult.Failed("config")
