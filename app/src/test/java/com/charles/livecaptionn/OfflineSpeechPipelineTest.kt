@@ -11,6 +11,26 @@ import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class OfflineSpeechPipelineTest {
+    @Test fun quietSpeechAfterRepeatedMinutesOfSilenceIsPublishedWithoutRestarting() = runTest {
+        val results = mutableListOf<SpeechResult>()
+        val pipeline = OfflineSpeechPipeline(OfflineSttSession(FakeBackend(), FakeGate()), results::add,
+            workerContext = StandardTestDispatcher(testScheduler), nowMs = { testScheduler.currentTime })
+        val silence = pcm(1600, 0)
+        try {
+            repeat(2) { turn ->
+                repeat(600) { pipeline.feed(silence) }
+                runCurrent()
+                assertEquals(turn, results.size)
+                repeat(5) { pipeline.feed(pcm(1600, 80)) }
+                repeat(10) { pipeline.feed(silence) }
+                runCurrent()
+                assertEquals(turn + 1, results.size)
+            }
+        } finally {
+            pipeline.finish()
+        }
+    }
+
     @Test fun automaticLanguageIdentificationCannotDelayCaptionAndIsJoinedBeforeRelease() = runBlocking {
         val detectorStarted = CountDownLatch(1)
         val releaseDetector = CountDownLatch(1)

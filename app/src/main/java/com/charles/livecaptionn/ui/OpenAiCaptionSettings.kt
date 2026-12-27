@@ -42,10 +42,20 @@ internal val CaptionProcessingEngine.optionLabel: String
         CaptionProcessingEngine.OPENAI -> "온라인"
     }
 
-internal const val CLOUD_RELAY_UNAVAILABLE =
+internal fun onlineUnavailableMessage(personalKey: Boolean): String = if (personalKey) {
+    "저장한 개인 API 키를 읽을 수 없습니다. 개인 API 키 설정에서 다시 입력해 주세요. (OA-13)"
+} else {
     "온라인 연결을 준비하지 못했습니다. 개인 API 키를 설정하거나 오프라인을 선택해 주세요."
-internal const val CLOUD_RELAY_PROCESSING =
-    "앱의 공용 서비스는 Google Play 인증 후 연결됩니다. 음성을 보내기 전에 매번 동의를 받습니다."
+}
+
+internal fun MainUiState.captionProcessingInfo(engine: CaptionProcessingEngine): String = when {
+    engine == CaptionProcessingEngine.OFFLINE -> "음성 인식과 번역은 기기에서 처리됩니다."
+    openAiKeyBusy -> "온라인 연결 설정을 저장하고 있습니다."
+    !onlineAvailable -> onlineUnavailableMessage(usesPersonalKey)
+    usesPersonalKey -> "개인 API 키로 OpenAI에 직접 연결합니다. 본인 계정에 사용료가 청구됩니다."
+    hasOpenAiApiKey -> "공용 서비스는 Google Play 인증이 필요합니다. 저장된 개인 키를 사용하려면 개인 API 키 설정에서 선택하세요."
+    else -> "앱의 공용 서비스는 Google Play 인증 후 연결됩니다. 음성을 보내기 전에 매번 동의를 받습니다."
+}
 
 @Composable
 internal fun CaptionProcessingSettings(
@@ -60,11 +70,7 @@ internal fun CaptionProcessingSettings(
             ui.settings.processingEngine, canChange, onEngine
         )
         if (ui.usesOpenAi) Text(
-            when {
-                !ui.onlineAvailable -> CLOUD_RELAY_UNAVAILABLE
-                ui.usesPersonalKey -> "개인 API 키로 OpenAI에 직접 연결합니다. 사용료가 발생할 수 있습니다."
-                else -> CLOUD_RELAY_PROCESSING
-            },
+            ui.captionProcessingInfo(ui.settings.processingEngine),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

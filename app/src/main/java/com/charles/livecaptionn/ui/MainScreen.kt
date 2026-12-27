@@ -206,6 +206,7 @@ fun MainScreen(
     if (home && showPreparation && !sessionBusy) {
         PreparationDialog(
             setup, action,
+            connectionNotice = ui.captionProcessingInfo(ui.settings.processingEngine),
             onProceed = {
                 if (action.kind == HomeActionKind.START || action.kind == HomeActionKind.PAUSE_DOWNLOAD) {
                     showPreparation = false
@@ -224,7 +225,8 @@ fun MainScreen(
             onRefresh = {
                 viewModel.refreshCloudState()
                 if (!viewModel.state.value.onlineAvailable) {
-                    Toast.makeText(context, "현재 온라인 자막을 이용할 수 없습니다.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, onlineUnavailableMessage(viewModel.state.value.usesPersonalKey),
+                        Toast.LENGTH_LONG).show()
                 }
             },
             onOffline = {
@@ -497,17 +499,22 @@ fun MainScreen(
                 }
                 ui.runtime.lastError?.takeIf { it.isNotBlank() }?.let {
                     AppStatusMessage(message = it, isError = true)
-                    val errorCode = when {
-                        ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI ->
-                            if ("(OA-" in it) null else "CAP-03"
-                        ui.settings.audioSource == AudioSource.MIC -> "CAP-02"
-                        else -> "CAP-01"
-                    }
+                    val errorCode = ui.captionErrorCode(it)
                     if (errorCode != null) Text("자막 오류 · $errorCode", style = MaterialTheme.typography.labelMedium)
                     if (!sessionBusy && ui.usesOpenAi && ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI) {
-                        if (!ui.usesPersonalKey && !comic.active) {
+                        if (ui.isPublicPlayError(it) && !comic.active) {
+                            if (ui.hasOpenAiApiKey) {
+                                Text("저장된 개인 키를 선택하면 Google Play 인증 없이 OpenAI에 직접 연결합니다. 본인 계정에 사용료가 청구됩니다.",
+                                    style = MaterialTheme.typography.bodyMedium)
+                                Button(onClick = { viewModel.configurePersonalKey(true, null) },
+                                    enabled = canChangeKey, modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("저장된 개인 키 사용")
+                                }
+                                ui.openAiKeyError?.let { error -> AppStatusMessage(message = error, isError = true) }
+                            }
                             val canRepair by viewModel.canRepairPlay.collectAsStateWithLifecycle()
-                            if (canRepair) TextButton(onClick = onRepairPlay, modifier = Modifier.heightIn(min = 48.dp)) {
+                            if (canRepair) TextButton(onClick = onRepairPlay, enabled = canChangeKey,
+                                modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text("Google Play에서 인증 복구")
                             }
                         }
@@ -629,6 +636,7 @@ fun MainScreen(
 private fun PreparationDialog(
     setup: MainSetupState,
     action: HomeActionState,
+    connectionNotice: String,
     onProceed: () -> Unit,
     onSplit: () -> Unit,
     onPreview: () -> Unit,
@@ -650,7 +658,7 @@ private fun PreparationDialog(
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (setup.nextStep == SetupStep.CLOUD_RELAY) {
-                        Text(CLOUD_RELAY_UNAVAILABLE, style = MaterialTheme.typography.bodyMedium)
+                        Text(connectionNotice, style = MaterialTheme.typography.bodyMedium)
                         TextButton(onClick = onPersonalKey, modifier = Modifier.heightIn(min = 48.dp)) {
                             Text("개인 API 키 설정")
                         }

@@ -79,8 +79,8 @@ class ReadingFocusUiTest {
         compose.onNodeWithText("다시 연결 중").assertDoesNotExist()
         compose.onNodeWithText("재개").performClick()
         compose.onNodeWithText("다시 연결 중").assertIsDisplayed()
-        compose.runOnIdle { runtime.value = runtime.value.copy(captureHint = "음성 인식이 되지 않습니다") }
-        compose.onNodeWithText("음성 인식이 되지 않습니다").assertIsDisplayed()
+        compose.runOnIdle { runtime.value = runtime.value.copy(captureHint = "재생 소리 대기 중") }
+        compose.onNodeWithText("재생 소리 대기 중").assertIsDisplayed()
         compose.onNodeWithText("다시 연결 중").assertDoesNotExist()
         compose.onNodeWithText("종료").performClick()
         compose.onNodeWithText("종료 중").assertIsDisplayed()

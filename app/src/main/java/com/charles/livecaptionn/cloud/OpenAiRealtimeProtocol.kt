@@ -125,7 +125,8 @@ internal class OpenAiRealtimeProtocol(
                     events = listOf(CloudCaptionEvent.Final(transcript, id)) + recognitionClosedIfDrained()
                 )
             }
-            "conversation.item.input_audio_transcription.failed" -> return failure("upstream")
+            "conversation.item.input_audio_transcription.failed" ->
+                return failure(providerErrorCode(message.optJSONObject("error")))
         }
         return OpenAiProtocolUpdate()
     }
@@ -226,10 +227,10 @@ internal class OpenAiRealtimeProtocol(
             "relay_quota" -> "quota"
             "relay_config" -> "config"
             "relay_connection" -> "connection"
-            "relay_server" -> "server"
+            "relay_server", "server_error" -> "server"
             "invalid_api_key", "invalid_authentication", "authentication_error", "unauthorized" -> "auth"
             "insufficient_quota", "rate_limit_exceeded", "credit_balance_exhausted", "quota_exceeded" -> "quota"
-            else -> "upstream"
+            else -> if (error?.opt("type") == "server_error") "server" else "upstream"
         }
     }
 }

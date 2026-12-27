@@ -89,8 +89,9 @@ data class CaptionRuntimeState(
 ) {
     val phase: CaptionPhase get() = when {
         stopping -> CaptionPhase.STOPPING
-        status == RecognitionStatus.ERROR || !lastError.isNullOrBlank() -> CaptionPhase.ERROR
+        status == RecognitionStatus.ERROR -> CaptionPhase.ERROR
         paused || status == RecognitionStatus.PAUSED -> CaptionPhase.PAUSED
+        !lastError.isNullOrBlank() -> CaptionPhase.ERROR
         recognizing || translating -> CaptionPhase.PROCESSING
         running && status != RecognitionStatus.LISTENING -> CaptionPhase.PREPARING
         running -> CaptionPhase.WAITING

@@ -42,7 +42,12 @@ internal class SpeechPcmSegmenter(timing: OfflineSpeechTiming = OfflineSpeechTim
         if (finished) return emptyList()
         require(length in 0..pcm.size && length % 2 == 0)
         if (length == 0) return emptyList()
-        val voiced = averageAmplitude(pcm, length) >= 120 && (speechDetected != false)
+        // Trust a positive speech detector for quiet voices, but never decode digital silence.
+        val voiced = when (speechDetected) {
+            true -> averageAmplitude(pcm, length) > 0
+            false -> false
+            null -> averageAmplitude(pcm, length) >= 120
+        }
         val outputs = mutableListOf<SpeechAudioWindow>()
         var offset = 0
         while (offset < length) {

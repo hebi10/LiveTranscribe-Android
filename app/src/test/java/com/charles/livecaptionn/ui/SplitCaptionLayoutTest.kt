@@ -65,9 +65,9 @@ class SplitCaptionLayoutTest {
     }
 
     @Test fun silenceShowsItsOwnHintAndNeverOffersResume() {
-        val silent = reconnecting.copy(captureHint = "음성 인식이 되지 않습니다")
+        val silent = reconnecting.copy(captureHint = "재생 소리 대기 중")
         val view = splitCaptionPresentation(silent, CaptionSettings())
-        assertEquals("음성 인식이 되지 않습니다", view.status)
+        assertEquals("재생 소리 대기 중", view.status)
         assertFalse(view.reconnecting)
         assertFalse(view.paused)
     }
@@ -82,6 +82,14 @@ class SplitCaptionLayoutTest {
         assertFalse(stopping.paused)
         assertFalse(stopping.reconnecting)
         assertEquals("종료 중", stopping.status)
+    }
+
+    @Test fun aPartialTranslationFailureDoesNotHideResumeWhilePaused() {
+        val runtime = reconnecting.copy(paused = true, status = RecognitionStatus.PAUSED, lastError = "일부 번역 실패")
+        assertTrue(splitCaptionPresentation(runtime, CaptionSettings()).paused)
+        assertEquals("일부 번역 실패", runtime.actionableNotice)
+        val failed = runtime.copy(status = RecognitionStatus.ERROR)
+        assertFalse(splitCaptionPresentation(failed, CaptionSettings()).paused)
     }
 
     @Test fun errorDoesNotMasqueradeAsAnAutomaticRecovery() {

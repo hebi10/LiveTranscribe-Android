@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.charles.livecaptionn.speech.PLAYBACK_WAITING_HINT
 import com.charles.livecaptionn.overlay.OverlayScrollPosition
 import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
@@ -134,10 +135,10 @@ fun CaptionScreen(
         offerReconnect -> "연결 끊김"
         else -> presentation.status
     }
-    val silent = status == "음성 인식이 되지 않습니다"
+    val silent = status == PLAYBACK_WAITING_HINT
     val notice = listOfNotNull(when {
         presentation.reconnecting -> "인터넷 연결을 확인하세요. 연결되면 자막이 자동으로 이어집니다."
-        silent -> "재생 중인 영상의 소리와 음량을 확인하세요. 일부 앱은 소리 캡처를 허용하지 않습니다."
+        silent -> "소리가 들어오면 자동으로 인식합니다. 영상의 음량과 앱의 소리 캡처 허용 여부를 확인하세요."
         else -> ui.runtime.actionableNotice?.takeUnless { it == status || it == "연결 복구 중" }
     }, ui.runtime.restartNotice,
         ui.runtime.information).distinct().joinToString("\n\n")
@@ -357,10 +358,12 @@ fun CaptionScreen(
         text = {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                 Text(notice.ifBlank {
-                    val processing = if (currentEngine == CaptionProcessingEngine.OPENAI)
-                        CLOUD_RELAY_PROCESSING
-                    else "음성 인식과 번역은 기기에서 처리됩니다."
-                    "$processing 함께 볼 앱을 선택해도 캡처 대상이 그 앱으로 제한되지는 않습니다."
+                    if (!busy && messages.isNotEmpty()) {
+                        "종료한 세션의 자막입니다. 새 음성을 전송하지 않습니다."
+                    } else {
+                        val processing = ui.captionProcessingInfo(currentEngine)
+                        "$processing 함께 볼 앱을 선택해도 캡처 대상이 그 앱으로 제한되지는 않습니다."
+                    }
                 })
                 if (suggestion != null) {
                     Text("${RecognitionLanguages.koreanLabel(suggestion)} 음성으로 전환할까요?", Modifier.padding(top = 16.dp))

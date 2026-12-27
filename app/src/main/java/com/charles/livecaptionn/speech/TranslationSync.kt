@@ -6,7 +6,8 @@ import com.charles.livecaptionn.cloud.pcm16Energy
  *  Never infer lag from time without text (silence, music or a long sentence).
  */
 internal class TranslationSync {
-    private var bytes = 0L
+    var sentBytes = 0L
+        private set
     private var lastSignal: Long? = null
     private var position = -1L
     private var lastObservation = 0L
@@ -17,14 +18,14 @@ internal class TranslationSync {
     private var bestLag = Long.MAX_VALUE
 
     fun sent(audio: ByteArray, length: Int) {
-        bytes += length
+        sentBytes += length
         if (pcm16Energy(audio, length) >= length / 2L * 240L * 240L) {
-            lastSignal = bytes / BYTES_PER_MS
+            lastSignal = sentBytes / BYTES_PER_MS
         }
     }
 
     fun shouldResync(elapsedMs: Long?, now: Long, sentenceEnd: Boolean): Boolean {
-        val inputMs = bytes / BYTES_PER_MS
+        val inputMs = sentBytes / BYTES_PER_MS
         if (elapsedMs == null || elapsedMs < position || elapsedMs > inputMs ||
             lastSignal?.let { inputMs - it <= 800 } != true) {
             observations = 0

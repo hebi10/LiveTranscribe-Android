@@ -35,7 +35,7 @@ internal class CloudSpeechPipeline(
         var closed = false
     }
 
-    private class Recovery(val cause: String, val deadline: Long) {
+    private class Recovery {
         val cancelled = CompletableDeferred<Unit>()
         var attempts = 0
         var nextAttemptAt = 0L
@@ -50,11 +50,16 @@ internal class CloudSpeechPipeline(
     private var drainFailed = false
     private var lastResyncAt: Long? = null
 
-    // 16 kHz mono PCM16. Video translation sends 50 frames/s, below the relay's 128/s limit.
+    // 16 kHz mono PCM16. The 24 kHz interpolator needs one more input sample to
+    // finish each 200 ms window. Shift the first read, not the 50 frames/s cadence.
     fun captureBytes(source: AudioSource): Int = when {
         task == CloudCaptionTask.TRANSCRIBE -> 100 * 32
-        source == AudioSource.SYSTEM -> 20 * 32
-        else -> 40 * 32
+        source == AudioSource.MIC -> 40 * 32
+        else -> synchronized(lock) {
+            // Count accepted bytes, so reconnects and short reads do not reuse stale alignment.
+            val sent = current?.sync?.sentBytes ?: 0L
+            if (sent % VIDEO_FRAME_BYTES == 0L) VIDEO_FRAME_BYTES + 2 else VIDEO_FRAME_BYTES
+        }
     }
 
     val isReady: Boolean get() = synchronized(lock) {
@@ -80,7 +85,7 @@ internal class CloudSpeechPipeline(
         val generation = synchronized(lock) {
             if (!inputEnabled) return false
             if (current == null && recovery == null && !networkAvailable()) {
-                recovery = Recovery("connection", nowMs() + RECOVERY_MS)
+                recovery = Recovery()
             }
             pauseGeneration
         }
@@ -97,11 +102,11 @@ internal class CloudSpeechPipeline(
                     onRecovering("연결 복구 중")
                     notified = true
                 }
-                val now = nowMs()
-                val wait = retry.nextAttemptAt - now
-                if (now < retry.deadline && captureAllowed() && (wait > 0 || !networkAvailable())) {
-                    val poll = if (wait > 0) wait else NETWORK_CHECK_MS
-                    val cancelled = withTimeoutOrNull(minOf(poll, retry.deadline - now)) {
+                val wait = retry.nextAttemptAt - nowMs()
+                if (captureAllowed() && (wait > 0 || !networkAvailable())) {
+                    // Check consent during a long backoff. Pause and stop wake the wait immediately.
+                    val poll = if (wait > 0) minOf(wait, PERMISSION_CHECK_MS) else NETWORK_CHECK_MS
+                    val cancelled = withTimeoutOrNull(poll) {
                         retry.cancelled.await()
                     }
                     if (cancelled != null) return false
@@ -114,17 +119,10 @@ internal class CloudSpeechPipeline(
                     stopFailed("permission")
                     return false
                 }
-                if (retry != null && nowMs() >= retry.deadline) {
-                    stopFailed(retry.cause)
-                    return false
-                }
-                current ?: run {
-                    if (retry != null) retry.attempts++
-                    startConnection(captureAllowed)
-                }
+                current ?: startConnection(captureAllowed)
             }
-            val timeout = if (retry == null) READY_TIMEOUT_MS else retry.deadline - nowMs()
-            val ready = withTimeoutOrNull(timeout) { connection.readiness.await() }
+            // Each new connection has its own deadline. Time offline cannot consume it.
+            val ready = withTimeoutOrNull(READY_TIMEOUT_MS) { connection.readiness.await() }
             if (ready == null) fail(connection, "connection")
             if (ready == true) return synchronized(lock) { current === connection && inputEnabled }
         }
@@ -205,13 +203,7 @@ internal class CloudSpeechPipeline(
                     stopFailed("permission")
                     return@synchronized
                 }
-                val now = nowMs()
-                val retry = recovery
-                if (retry != null && now >= retry.deadline) {
-                    stopFailed(retry.cause)
-                    return@synchronized
-                }
-                connection.readyAt = now
+                connection.readyAt = nowMs()
                 connection.readiness.complete(true)
             }
             is CloudCaptionEvent.Delta -> if (connection.ready) {
@@ -255,15 +247,13 @@ internal class CloudSpeechPipeline(
             return@synchronized
         }
 
-        // A Ready followed by a quick disconnect must not replenish the retry budget.
+        // Rapid disconnects keep their backoff. A healthy session gets a quick first retry.
         val now = nowMs()
         if (connection.readyAt?.let { now - it >= STABLE_MS } == true) cancelRecovery()
-        val retry = recovery ?: Recovery(cause, now + RECOVERY_MS).also { recovery = it }
-        if (retry.attempts >= RETRY_DELAYS_MS.size || now >= retry.deadline) {
-            stopFailed(retry.cause)
-            return@synchronized
-        }
-        retry.nextAttemptAt = if (resync && retry.attempts == 0) now else now + RETRY_DELAYS_MS[retry.attempts]
+        val retry = recovery ?: Recovery().also { recovery = it }
+        val delay = if (resync && retry.attempts == 0) 0L else RETRY_DELAYS_MS[retry.attempts]
+        retry.nextAttemptAt = now + delay
+        retry.attempts = minOf(retry.attempts + 1, RETRY_DELAYS_MS.lastIndex)
         detach()
         discardDrafts()
     }
@@ -292,12 +282,13 @@ internal class CloudSpeechPipeline(
     }
 
     private companion object {
+        const val VIDEO_FRAME_BYTES = 20 * 32
         const val READY_TIMEOUT_MS = RELAY_STARTUP_TIMEOUT_MS + 1_000L
-        const val RECOVERY_MS = 10_000L
+        const val PERMISSION_CHECK_MS = 1_000L
         const val STABLE_MS = 10_000L
         const val RESYNC_COOLDOWN_MS = 60_000L
         const val NETWORK_CHECK_MS = 250L
-        val RETRY_DELAYS_MS = longArrayOf(500L, 1_000L, 2_000L)
+        val RETRY_DELAYS_MS = longArrayOf(500L, 1_000L, 2_000L, 5_000L, 10_000L, 20_000L, 30_000L)
         val RECOVERABLE = setOf("connection", "server", "backpressure", "renew")
     }
 }

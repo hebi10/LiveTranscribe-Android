@@ -52,6 +52,22 @@ class ComicTranslationTest {
         assertEquals(listOf(listOf("Go!", "Wait!"), listOf("Go!")), calls)
     }
 
+    @Test fun automaticOnlineTranslationResolvesEveryPageBeforeCallingTheTransport() = runTest {
+        val calls = mutableListOf<Pair<String, List<String>>>()
+        val translator = ComicTranslation(true, "auto") { language, texts ->
+            calls += language to texts
+            texts.map { "번역" }
+        }
+        val pages = listOf("ja" to "ここに来て！", "en" to "Wait for me!", "zh" to "你在做什么？")
+        for ((_, text) in pages) {
+            translator.run(listOf(first.copy(text = text), second.copy(text = text))) {
+                assertEquals(listOf("번역", "번역"), it.map { block -> block.text })
+            }
+        }
+        translator.run(listOf(first.copy(text = "123…"))) { fail("A number is not a language") }
+        assertEquals(pages.map { (language, text) -> language to listOf(text) }, calls)
+    }
+
     @Test fun manualSelectionOverridesHanOnlyDefaultAndUnrecognizedPagesStayLocal() = runTest {
         val kanji = first.copy(text = "手紙")
         val requests = mutableListOf<Pair<String, List<String>>>()

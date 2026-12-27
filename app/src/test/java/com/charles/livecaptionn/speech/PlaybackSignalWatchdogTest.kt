@@ -14,15 +14,15 @@ class PlaybackSignalWatchdogTest {
         watchdog.observe(hasSignal = false, nowMs = 3_500)
         watchdog.observe(hasSignal = false, nowMs = 4_000)
         watchdog.observe(hasSignal = true, nowMs = 4_100)
-        assertEquals(listOf("음성 인식이 되지 않습니다", null), hints)
+        assertEquals(listOf("재생 소리 대기 중", null), hints)
 
         watchdog.observe(hasSignal = false, nowMs = 5_000)
         watchdog.observe(hasSignal = true, nowMs = 7_800)
         watchdog.observe(hasSignal = false, nowMs = 8_000)
         watchdog.observe(hasSignal = false, nowMs = 10_999)
-        assertEquals(listOf("음성 인식이 되지 않습니다", null), hints)
+        assertEquals(listOf("재생 소리 대기 중", null), hints)
         watchdog.observe(hasSignal = false, nowMs = 11_000)
-        assertEquals(listOf("음성 인식이 되지 않습니다", null, "음성 인식이 되지 않습니다"), hints)
+        assertEquals(listOf("재생 소리 대기 중", null, "재생 소리 대기 중"), hints)
     }
 
     @Test fun playbackPauseClearsHintAndExcludesPausedTime() {
@@ -34,9 +34,9 @@ class PlaybackSignalWatchdogTest {
         watchdog.reset()
         watchdog.observe(hasSignal = false, nowMs = 60_000)
         watchdog.observe(hasSignal = false, nowMs = 62_999)
-        assertEquals(listOf("음성 인식이 되지 않습니다", null), hints)
+        assertEquals(listOf("재생 소리 대기 중", null), hints)
         watchdog.observe(hasSignal = false, nowMs = 63_000)
-        assertEquals(listOf("음성 인식이 되지 않습니다", null, "음성 인식이 되지 않습니다"), hints)
+        assertEquals(listOf("재생 소리 대기 중", null, "재생 소리 대기 중"), hints)
     }
 
     @Test fun missingPlaybackAndRecoveryCannotReplaceACaptureFailure() {
