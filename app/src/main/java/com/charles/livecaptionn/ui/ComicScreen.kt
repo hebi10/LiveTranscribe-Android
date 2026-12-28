@@ -109,7 +109,10 @@ internal fun ComicScreen(
                     message = ""
                 }
                 if (source == RecognitionLanguages.AUTO) {
-                    Text("페이지마다 일본어·영어·중국어를 자동으로 구분합니다.",
+                    Text("말풍선별로 일본어·영어·중국어를 구분합니다. 한자만 나와 번역이 어색하면 원문 언어를 직접 선택하세요.",
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                } else {
+                    Text("선택한 언어의 대사만 읽습니다. 영어가 함께 나오면 자동을 선택하세요.",
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
                 Text("한국어 번역", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -142,8 +145,10 @@ internal fun ComicScreen(
                         Text("만화 앱을 전체 화면으로 열어 주세요.", fontWeight = FontWeight.Bold)
                         Text("스크롤을 멈추면 한국어가 말풍선에 표시됩니다. 번역문 위에서도 페이지를 넘기거나 확대할 수 있습니다.",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("사용 시간을 누르면 다시 번역과 공유 종료가 열립니다. 시간을 끌어 조작창을 옮길 수 있습니다.",
+                        Text("사용 시간을 누르면 다시 번역과 공유 종료가 열립니다. 번역이 길면 전체 번역 보기를 누르세요. 시간을 끌어 조작창을 옮길 수 있습니다.",
                             style = MaterialTheme.typography.bodyMedium)
+                        Text("대사가 빠졌다면 다시 번역을 누르세요. 작은 글자를 확대해 다시 읽고, 새로 찾은 대사와 미번역 대사를 먼저 처리합니다.",
+                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         Text("일시정지 중에는 사용 시간만 멈춥니다. 공유는 30분 후 끝나며 알림이나 이 화면에서도 종료할 수 있습니다. 캡처가 제한된 화면은 번역할 수 없습니다.",
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }

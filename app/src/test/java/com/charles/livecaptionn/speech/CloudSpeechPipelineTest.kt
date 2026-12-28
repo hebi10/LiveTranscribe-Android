@@ -500,6 +500,37 @@ class CloudSpeechPipelineTest {
         pipeline.abort()
     }
 
+    @Test fun firstVideoAndMicLinesSurviveHandoverAndPauseWithoutReplayingTheOldStream() = scope.runTest {
+        var live = connected()
+        val expected = mutableListOf<String>()
+        for (source in listOf(AudioSource.SYSTEM, AudioSource.MIC)) {
+            for (pause in listOf(false, true)) {
+                val stale = live
+                if (pause) pipeline.pause() else pipeline.networkChanged()
+                assertTrue(stale.aborted)
+                assertFalse(pipeline.offerPcm(ByteArray(640), 640))
+                if (pause) pipeline.resume()
+                val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+                if (!pause) testScheduler.advanceTimeBy(501)
+                live = links.last()
+                assertNotSame(stale, live)
+                live.send(CloudCaptionEvent.Ready)
+                assertTrue(ready.await())
+                val length = pipeline.captureBytes(source)
+                assertEquals(if (source == AudioSource.SYSTEM) 642 else 1280, length)
+                assertTrue(pipeline.offerPcm(ByteArray(length) { 7 }, length))
+                val first = "첫 대사 ${expected.size + 1}!"
+                stale.send(CloudCaptionEvent.Delta("지난 연결!", null))
+                live.send(CloudCaptionEvent.Delta(first, null))
+                expected += first
+                assertEquals(expected, messages)
+                assertEquals(1, live.frames)
+            }
+        }
+        assertTrue(errors.isEmpty())
+        pipeline.abort()
+    }
+
     @Test fun passiveNetworkHandoverCancelsOnlyTheCurrentLinkAndWaitsForInternet() = scope.runTest {
         val old = connected()
         pipeline.networkChanged()
