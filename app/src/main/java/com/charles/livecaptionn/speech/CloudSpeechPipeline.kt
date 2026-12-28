@@ -205,6 +205,7 @@ internal class CloudSpeechPipeline(
                 connection.readyAt = nowMs()
                 connection.readiness.complete(true)
             }
+            is CloudCaptionEvent.Committed -> if (connection.ready) connection.buffer.committed(event.id)
             is CloudCaptionEvent.Delta -> if (connection.ready) {
                 connection.buffer.delta(event)
                 if (inputEnabled && connection.sync != null) checkSync(connection, event.elapsedMs)

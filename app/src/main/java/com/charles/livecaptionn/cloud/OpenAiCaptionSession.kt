@@ -174,7 +174,7 @@ internal class OpenAiCaptionSession(
                     events += event
                 }
 
-                is CloudCaptionEvent.Delta, is CloudCaptionEvent.Final -> {
+                is CloudCaptionEvent.Committed, is CloudCaptionEvent.Delta, is CloudCaptionEvent.Final -> {
                     if (event is CloudCaptionEvent.Delta && event.id == null) diagnostics?.translationReceived()
                     if (state == State.READY || state == State.FINISHING) events += event
                 }
