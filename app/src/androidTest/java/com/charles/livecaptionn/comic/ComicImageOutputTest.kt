@@ -1,6 +1,7 @@
 package com.charles.livecaptionn.comic
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.provider.MediaStore
 import android.provider.MediaStore.Images.Media
@@ -18,6 +19,60 @@ import org.junit.runner.RunWith
 class ComicImageOutputTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val resolver = context.contentResolver
+
+    @Test fun longImageKeepsSourceWidthAndDrawsASeamCrossingBalloonOnce() = kotlinx.coroutines.runBlocking {
+        val id = UUID.randomUUID().toString()
+        val strips = comicStrips(320, 9000)
+        val source = publishComicPng(context, id, 1) { stream ->
+            writeComicPng(stream, 320, 9000) { put ->
+                val row = IntArray(320) { Color.MAGENTA }
+                repeat(9000) { put(row) }
+            }
+        }
+        try {
+            val uri = ComicPageImage.open(resolver, source).use { image ->
+                var count = 0
+                val blocks = image.read { bitmap ->
+                    val strip = strips[count++]
+                    assertEquals(320, bitmap.width)
+                    assertEquals(strip.bottom - strip.top, bitmap.height)
+                    if (strip.top <= 1990 && strip.bottom >= 2106) {
+                        listOf(ComicBlock("경계", 40, 1990 - strip.top, 280, 2106 - strip.top))
+                    } else emptyList()
+                }
+                assertEquals(strips.size, count)
+                assertEquals(1990, blocks.single().top)
+                image.save(context, blocks, id, 2)
+            }
+            try {
+                val page = checkNotNull(resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) })
+                try {
+                    assertEquals(320, page.width)
+                    assertEquals(9000, page.height)
+                    assertEquals(Color.MAGENTA, page.getPixel(10, 8999))
+                    assertEquals(Color.WHITE, page.getPixel(80, 2047))
+                    assertEquals(Color.WHITE, page.getPixel(80, 2048))
+                    assertTrue((2030..2065).any { y -> (115..205).any { x -> Color.red(page.getPixel(x, y)) < 64 } })
+                } finally { page.recycle() }
+            } finally { resolver.delete(uri, null, null) }
+        } finally { resolver.delete(source, null, null) }
+    }
+
+    @Test fun warmPaperKeepsItsColourAndLongDialogueRetainsEveryLine() {
+        val page = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888)
+        try {
+            val paper = Color.rgb(251, 241, 222)
+            page.eraseColor(paper)
+            val short = ComicBlock("안녕", 40, 80, 360, 160)
+            drawComicImage(page, page.withComicBackgrounds(listOf(short)))
+            assertEquals(paper, page.getPixel(80, 120))
+            val dense = List(10) { short.copy(text = "내용이 길어도 끝까지 읽을 수 있어요. ".repeat(8)) }
+            val layout = ComicImageLayout(400, 200, dense)
+            assertTrue(layout.outputHeight > 200)
+        } finally {
+            page.recycle()
+        }
+    }
 
     @Test fun publishedPngKeepsArtworkAndUsesLightAndDarkBalloonsInImageCoordinates() {
         val page = Bitmap.createBitmap(400, 640, Bitmap.Config.ARGB_8888)

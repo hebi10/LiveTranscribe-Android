@@ -48,9 +48,15 @@ internal class ComicOcr(private val source: String, private val fullPage: Boolea
     suspend fun read(bitmap: Bitmap) = readPage(bitmap, detailed = false)
     suspend fun readDetailed(bitmap: Bitmap) = readPage(bitmap, detailed = true)
 
-    private suspend fun readPage(bitmap: Bitmap, detailed: Boolean): List<ComicBlock> = withContext(Dispatchers.Default) {
+    /** The caller owns the selected image. Results are relative to its top-left corner. */
+    suspend fun readRegion(bitmap: Bitmap): List<ComicBlock> =
+        readPage(bitmap, detailed = true, includeEdges = true)
+
+    private suspend fun readPage(
+        bitmap: Bitmap, detailed: Boolean, includeEdges: Boolean = fullPage,
+    ): List<ComicBlock> = withContext(Dispatchers.Default) {
         val stats = ComicReadStats()
-        val page = readComicPage(source, bitmap.width, bitmap.height, detailed, stats, fullPage = fullPage,
+        val page = readComicPage(source, bitmap.width, bitmap.height, detailed, stats, fullPage = includeEdges,
             recoverSmall = { language, lines, blocks ->
                 val hint = lines.firstOrNull { it.smallCandidate(bitmap.width, bitmap.height) }
                 val area = bitmap.smallArea(hint, blocks)
@@ -148,9 +154,26 @@ internal class ComicOcr(private val source: String, private val fullPage: Boolea
                 // Latin OCR can report the inset of the first glyph rather than its left edge.
                 // Include its side bearings in the backdrop without joining the adjacent bubble.
                 val bleed = if (language == "en") box.height() / 3 else 0
-                ComicBlock(line.text, box.left - bleed, box.top, box.right + bleed,
+                val block = ComicBlock(line.text, box.left - bleed, box.top, box.right + bleed,
                     box.bottom, original.isDark(box))
+                if (language == "ja" && block.text.any { it in '\u3400'..'\u9fff' } && scriptOf(block.text) == "ja") {
+                    block.separateRuby(line)
+                } else block
             }.toList()
+    }
+
+    // Compare positions in the recognizer's own coordinate space. Only the
+    // enclosing line's box is mapped back to the original frame.
+    private fun ComicBlock.separateRuby(line: Text.Line): ComicBlock {
+        fun part(value: String, rect: Rect) = ComicBlock(value, rect.left, rect.top, rect.right, rect.bottom)
+        val elements = line.elements
+        val words = elements.mapNotNull { token -> token.boundingBox?.let { part(token.text, it) } }
+        val result = withoutInlineFurigana(words)
+        if (result.hasFurigana) return result
+        val symbols = elements.flatMap { it.symbols }.mapNotNull { glyph ->
+            glyph.boundingBox?.let { part(glyph.text, it) }
+        }
+        return withoutInlineFurigana(symbols)
     }
 
     @Synchronized

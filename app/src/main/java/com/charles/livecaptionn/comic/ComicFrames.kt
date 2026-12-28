@@ -42,6 +42,8 @@ internal class ComicFrames(
     private val onPageFailed: () -> Unit = {},
     private val onDialogue: (List<ComicBlock>) -> Unit = {},
     private val onNotice: (String) -> Unit = {},
+    private val readRegion: suspend (Bitmap) -> List<ComicBlock> = readDetailed,
+    private val book: ComicBookOptions = ComicBookOptions(),
 ) : Closeable {
     private val handler = Handler(Looper.getMainLooper())
     private val motion = ComicMotion()
@@ -51,6 +53,7 @@ internal class ComicFrames(
     private var displayed = emptyList<ComicBlock>()
     private var missingOnly = false
     private var awaitingRetry = false
+    private var pendingRegion: ComicBox? = null
     private var waitingForSurface = false
     private var busy = false
     private var retryBlocked = false
@@ -71,6 +74,7 @@ internal class ComicFrames(
     private val missingRetryFrame = Runnable {
         if (awaitingRetry && active && !closed) {
             awaitingRetry = false
+            pendingRegion = null
             waitingForSurface = false
             // We cannot verify that the previous page is still visible.
             displayed = emptyList()
@@ -121,8 +125,16 @@ internal class ComicFrames(
         if (!closed) onRetryBlocked(value)
     }
 
+    fun showOriginal(original: Boolean) {
+        if (!active || closed || busy) return
+        guard {
+            if (original) overlay.hide()
+            else if (displayed.isNotEmpty()) overlay.show(displayed, reader.width, reader.height)
+        }
+    }
+
     /** The service reattaches the existing output surface after this returns true. */
-    fun retryCurrentPage(waitForSurface: Boolean = false): Boolean {
+    fun retryCurrentPage(waitForSurface: Boolean = false, region: ComicBox? = null): Boolean {
         if (closed || !active || busy || retryBlocked) return false
         guard {
             // Consume any queued page turn before backing up the visible translations.
@@ -134,6 +146,7 @@ internal class ComicFrames(
         lastHint = null
         overlay.hide()
         awaitingRetry = true
+        pendingRegion = region
         waitingForSurface = waitForSurface
         setBusy(true)
         onStatus("현재 화면의 대사를 다시 읽고 있습니다.")
@@ -235,6 +248,8 @@ internal class ComicFrames(
 
     private fun recognize(width: Int, height: Int, refresh: Boolean) {
         val page = motion.pendingId ?: return
+        val region = pendingRegion.takeIf { refresh }
+        pendingRegion = null
         recognizingPage = page
         onNotice("")
         setBusy(true)
@@ -260,7 +275,14 @@ internal class ComicFrames(
                 val blocks = motion.readPage(
                     nowMs = SystemClock::uptimeMillis,
                     capture = ::capture,
-                    recognize = if (refresh) readDetailed else readText,
+                    recognize = { bitmap ->
+                        val found = if (region != null) bitmap.readComicRegion(region, readRegion)
+                        else {
+                            val lines = if (refresh) readDetailed(bitmap) else readText(bitmap)
+                            withContext(Dispatchers.Default) { bitmap.withComicBackgrounds(lines) }
+                        }
+                        found.comicReadingOrder(book.rightToLeft)
+                    },
                     samePixels = { first, latest ->
                         withContext(Dispatchers.Default) { first.sameAs(latest) }
                     },
@@ -299,14 +321,16 @@ internal class ComicFrames(
                         }
                     }
                 }
-                val result = translator.run(blocks, refresh, missingOnly) { translated ->
+                val result = translator.run(blocks, refresh, missingOnly || region != null) { translated ->
                     // A reply can race the next scheduled 65 ms sample.
                     sample()
                     if (active && motion.current(page)) {
                         try {
                             lastHint = null
                             showingProgress = false
-                            displayed = if (refresh) mergeComicReadings(translated, displayed) else translated
+                            val lettered = book.letter(translated)
+                            displayed = if (refresh) mergeComicReadings(lettered, displayed)
+                                .comicReadingOrder(book.rightToLeft) else lettered
                             overlay.show(displayed, width, height)
                             onDialogue(displayed)
                         } catch (_: RuntimeException) {
@@ -316,11 +340,17 @@ internal class ComicFrames(
                 }
                 ensureActive()
                 if (active && motion.current(page)) {
-                    missingOnly = result.untranslated > 0
-                    if (missingOnly) {
-                        val message = if (result.displayed == 0) "원문이 그대로 남았어요. 원문 언어를 확인해 주세요."
-                            else "대사 ${result.untranslated}개는 원문을 유지했어요. 다시 번역할 수 있어요."
+                    missingOnly = result.untranslated > 0 || (region != null && missingOnly)
+                    if (result.untranslated > 0) {
+                        val message = when {
+                            result.nonKorean > 0 -> "한국어 번역을 받지 못한 대사 ${result.nonKorean}개는 원문을 유지했어요."
+                            result.displayed == 0 -> "원문이 그대로 남았어요. 원문 언어를 확인해 주세요."
+                            else -> "대사 ${result.untranslated}개는 원문을 유지했어요. 다시 번역할 수 있어요."
+                        }
                         recover(message, failed = false)
+                    } else if (result.displayed == 0 && result.retained > 0) {
+                        if (showingProgress) overlay.hide()
+                        onStatus("이름이나 약어는 원문을 유지했습니다.")
                     } else onStatus("스크롤을 멈추면 다음 대사를 번역합니다.")
                 }
             } catch (_: ComicAuthBlocked) {
@@ -387,6 +417,7 @@ internal class ComicFrames(
     }
 
     private fun invalidate() {
+        pendingRegion = null
         handler.removeCallbacks(dismissHint)
         handler.removeCallbacks(missingRetryFrame)
         awaitingRetry = false
@@ -416,6 +447,21 @@ internal class ComicFrames(
     companion object {
         private const val COLS = ComicMotion.COLS
         private const val ROWS = ComicMotion.ROWS
+    }
+}
+
+/** Keep the parent frame alive until motion detection has compared it to the last sample. */
+internal suspend fun Bitmap.readComicRegion(
+    box: ComicBox, recognize: suspend (Bitmap) -> List<ComicBlock>,
+): List<ComicBlock> = withContext(Dispatchers.Default) {
+    val crop = Bitmap.createBitmap(this@readComicRegion, box.left, box.top, box.width, box.height)
+    try {
+        crop.withComicBackgrounds(recognize(crop)).map {
+            it.copy(left = it.left + box.left, top = it.top + box.top,
+                right = it.right + box.left, bottom = it.bottom + box.top)
+        }
+    } finally {
+        if (crop !== this@readComicRegion) crop.recycle()
     }
 }
 

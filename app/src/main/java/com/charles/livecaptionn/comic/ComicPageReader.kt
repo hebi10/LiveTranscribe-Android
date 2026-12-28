@@ -21,12 +21,12 @@ internal suspend fun readComicPage(
     var blocks = groupComicText(source, width, height, regular, stats = stats, fullPage = fullPage)
     var language = if (automatic) detectComicLanguage(blocks) else source
     if (automatic) {
-        // Only request a specialist when the first pass is inconclusive or provides
-        // evidence for that script. A mixed page can need English word spacing too.
+        // A regular frame stays on the fast path. A manual retry can recover a
+        // missing language even when the primary pass only saw Japanese.
         val inconclusive = language == null
         val candidates = buildList {
-            if (inconclusive || language == "zh") add("zh")
-            if (inconclusive || blocks.any { scriptOf(it.text) == "en" }) add("en")
+            if (inconclusive || language == "zh" || (detailed && (fullPage || language == "ja"))) add("zh")
+            if (detailed || inconclusive || blocks.any { scriptOf(it.text) == "en" }) add("en")
         }
         for (candidate in candidates) {
             currentCoroutineContext().ensureActive()
@@ -34,11 +34,15 @@ internal suspend fun readComicPage(
             val specialist = lines.mapNotNull { it.cleaned(candidate, width, height, false, fullPage) }
                 .filter { scriptOf(it.text) == candidate }
             if (specialist.isEmpty()) continue
-            // A specialist may misread the other script. Keep its original coordinates.
-            val other = regular.filter { line ->
-                line.cleaned(source, width, height, false, fullPage)?.let { scriptOf(it.text) != candidate } == true
+            // A narrow fragment may be entirely inside a longer line. Overlap
+            // identifies the location but does not prove that the line is complete.
+            val annotated = blocks.filter { it.hasFurigana }
+            val retained = regular.mapNotNull { it.cleaned(source, width, height, false, fullPage) }.filter { old ->
+                scriptOf(old.text) != candidate || annotated.any { it.overlapsReading(old) } || specialist.any { newer ->
+                    newer.overlapsReading(old) && !newer.keepsDialogue(old, candidate)
+                }
             }
-            val preferred = mergeComicReadings(other, specialist)
+            val preferred = mergeComicReadings(retained, specialist)
             val corrections = preferred + regular.filter { original ->
                 preferred.none { it.overlapsReading(original) }
             }
@@ -47,7 +51,7 @@ internal suspend fun readComicPage(
             regular = corrections
             blocks = result
             language = detectComicLanguage(blocks)
-            if (inconclusive && blocks.none { scriptOf(it.text) == "en" }) break
+            if (!detailed && inconclusive && blocks.none { scriptOf(it.text) == "en" }) break
         }
     }
     currentCoroutineContext().ensureActive()

@@ -5,6 +5,128 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComicTextGroupingTest {
+    @Test fun mixedOcrLineDropsOnlyRubySymbolsAndKeepsTheNameAndFollowingKana() {
+        val line = ComicBlock("東とう京きょうへ", 200, 281, 320, 340)
+        val parts = listOf(
+            ComicBlock("東", 200, 300, 240, 340),
+            ComicBlock("と", 200, 281, 216, 297),
+            ComicBlock("う", 216, 281, 232, 297),
+            ComicBlock("京", 240, 300, 280, 340),
+            ComicBlock("き", 232, 281, 248, 297),
+            ComicBlock("ょ", 248, 281, 264, 297),
+            ComicBlock("う", 264, 281, 280, 297),
+            ComicBlock("へ", 280, 300, 320, 340),
+        )
+        assertEquals(line.copy(text = "東京へ", hasFurigana = true), line.withoutInlineFurigana(parts))
+        assertEquals(line, line.withoutInlineFurigana(parts.dropLast(1)))
+        assertEquals(line, line.withoutInlineFurigana(emptyList()))
+    }
+
+    @Test fun sameLineElementBoxesPreserveNormalKanaUnderTheKanji() {
+        val line = ComicBlock("食たべる", 300, 150, 360, 270)
+        val parts = listOf(
+            ComicBlock("食", 300, 150, 340, 190),
+            ComicBlock("た", 343, 160, 360, 177),
+            ComicBlock("べる", 300, 190, 340, 270),
+        )
+        assertEquals(line.copy(text = "食べる", hasFurigana = true), line.withoutInlineFurigana(parts))
+        val normal = line.copy(text = "食べる")
+        assertEquals(normal, normal.withoutInlineFurigana(listOf(parts.first(), parts.last())))
+    }
+
+    @Test fun removesOnlySmallKanaRightOfVerticalKanjiOrAboveHorizontalKanji() {
+        val name = ComicBlock("山田", 330, 260, 370, 340)
+        val reading = ComicBlock("やまだ", 373, 271, 390, 328)
+        val city = ComicBlock("東京", 90, 550, 170, 590)
+        val pronunciation = ComicBlock("とうきょう", 94, 532, 166, 547)
+        for (mode in listOf("auto", "ja")) {
+            for (file in listOf(false, true)) {
+                val result = groupComicText(mode, 720, 1600,
+                    listOf(reading, pronunciation, city, name), fullPage = file)
+                assertEquals(listOf(name.copy(hasFurigana = true), city.copy(hasFurigana = true)), result)
+                assertEquals("ja", detectComicLanguage(result))
+            }
+        }
+    }
+
+    @Test fun separateDialogueAndOkuriganaAreKeptWhenGeometryIsAmbiguous() {
+        val body = ComicBlock("食べる", 300, 300, 420, 340)
+        val aboveKana = ComicBlock("そう", 361, 280, 398, 297)
+        val offToLeft = ComicBlock("はい", 220, 279, 258, 296)
+        val farAbove = ComicBlock("みて", 301, 236, 335, 252)
+        val exclamation = ComicBlock("えっ！", 301, 280, 338, 297)
+        val chinese = ComicBlock("你好", 300, 700, 380, 740)
+        val noise = ComicBlock("はい", 319, 679, 354, 697)
+        for (line in listOf(aboveKana, offToLeft, farAbove, exclamation)) {
+            assertEquals(listOf(line, body), groupComicText("auto", 720, 1600, listOf(body, line)))
+        }
+        assertEquals(listOf(noise, chinese), groupComicText("auto", 720, 1600, listOf(chinese, noise)))
+        assertEquals(listOf(chinese), groupComicText("zh", 720, 1600, listOf(chinese, noise)))
+    }
+
+    @Test fun anEnlargedReadingCanIdentifyTheBaseWithoutBecomingDialogue() {
+        val name = ComicBlock("鈴木", 330, 260, 362, 324)
+        val reading = ComicBlock("すずき", 365, 271, 373, 310)
+        val result = groupComicText("auto", 1080, 1920, listOf(name), listOf(reading), enlarged = true)
+        assertEquals(listOf(name.copy(hasFurigana = true)), result)
+        val inline = name.copy(hasFurigana = true, left = name.left + 1)
+        assertEquals(listOf(name.copy(hasFurigana = true)), mergeComicReadings(
+            listOf(name), listOf(inline), preferComplete = true))
+    }
+
+    @Test fun oneDetachedKanaNeedsStrongSizeAndAlignmentEvidence() {
+        val verb = ComicBlock("来た", 120, 718, 320, 854)
+        val kanji = ComicBlock("来", 120, 718, 258, 854)
+        val ending = ComicBlock("た", 266, 755, 320, 810)
+        assertEquals(verb, verb.withoutInlineFurigana(listOf(kanji, ending)))
+        assertEquals("来た", groupComicText("auto", 1080, 1920, listOf(kanji, ending)).single().text)
+        val body = ComicBlock("食べる", 300, 300, 420, 340)
+        val ruby = ComicBlock("た", 312, 280, 328, 296)
+        val reaction = ComicBlock("え", 335, 280, 351, 296)
+        assertEquals(listOf(body.copy(hasFurigana = true)),
+            groupComicText("auto", 720, 1600, listOf(body, ruby)))
+        assertEquals(listOf(reaction, body), groupComicText("auto", 720, 1600, listOf(body, reaction)))
+    }
+
+    @Test fun readingDirectionOnlyReordersBalloonsInTheSameRow() {
+        val topLeft = ComicBlock("Wait!", 60, 130, 180, 180)
+        val topRight = ComicBlock("行こう！", 500, 100, 540, 350)
+        val bottomLeft = ComicBlock("Wait!", 60, 250, 180, 300)
+        val bottomRight = ComicBlock("Again", 300, 260, 400, 310)
+        val page = listOf(bottomLeft, topLeft, bottomRight, topRight)
+        assertEquals(listOf(topRight, topLeft, bottomRight, bottomLeft), page.comicReadingOrder(true))
+        assertEquals(listOf(topLeft, topRight, bottomLeft, bottomRight), page.comicReadingOrder(false))
+        assertEquals(listOf(bottomLeft, topLeft, bottomRight, topRight), page)
+        assertTrue(emptyList<ComicBlock>().comicReadingOrder(true).isEmpty())
+    }
+
+    @Test fun imageDialogueCanEndWithHomeButChromeAndPrivateTextStayExcluded() {
+        val go = ComicBlock("GO", 100, 300, 140, 330)
+        val home = ComicBlock("HOME", 145, 300, 230, 330)
+        val controls = listOf("HOME", "Menu", "Sign In", "user@mail.org", "www.example.com", "한글 AI")
+            .mapIndexed { i, text -> ComicBlock(text, 100, 450 + i * 90, 250, 480 + i * 90) }
+        for (language in listOf("en", "auto")) {
+            val lines = controls + go + home
+            assertEquals(listOf(go.copy(text = "GO HOME", right = 230)),
+                groupComicText(language, 720, 1600, lines, fullPage = true))
+            assertEquals(listOf(go), groupComicText(language, 720, 1600, lines))
+        }
+    }
+
+    @Test fun zoomDoesNotChangeANumberByAppendingDigits() {
+        val line = ComicBlock("Room 12", 100, 300, 280, 330)
+        val zoom = line.copy(text = "Room 120")
+        assertEquals(listOf(line), groupComicText("en", 720, 1600, listOf(line), listOf(zoom), enlarged = true))
+    }
+
+    @Test fun imageWordSpacingAccountsForTheLatinOcrSideBearings() {
+        // The recognizer adds a third of the height on each side of both words.
+        val go = ComicBlock("GO", 90, 300, 150, 330)
+        val home = ComicBlock("HOME", 135, 300, 240, 330)
+        assertEquals(listOf(go.copy(text = "GO HOME", right = 240)),
+            groupComicText("en", 720, 1600, listOf(go, home), fullPage = true))
+    }
+
     @Test fun automaticPagesKeepVerticalJapaneseChineseAndEnglishWordBoundaries() {
         val samples = listOf(
             listOf(ComicBlock("行こう！", 490, 200, 519, 316),

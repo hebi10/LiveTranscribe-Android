@@ -43,11 +43,17 @@ class ComicControlsTest {
         assertTrue(Settings.canDrawOverlays(context))
         var toggles = 0
         var retries = 0
+        var regions = 0
+        var original = false
+        var menuTop = 0
         var stops = 0
         var originalTop = 0
         lateinit var controls: ComicControls
         val running = ComicControlState(240_000, 5_160_000)
-        test.runOnMainSync { controls = ComicControls(context, { toggles++ }, { retries++ }, { stops++ }) }
+        test.runOnMainSync {
+            controls = ComicControls(context, { toggles++ }, { retries++ }, { stops++ },
+                { regions++ }, { original = it })
+        }
         try {
             test.runOnMainSync { controls.render(running) }
             test.waitForIdleSync()
@@ -74,12 +80,20 @@ class ComicControlsTest {
             test.runOnMainSync {
                 assertTrue(controls.bounds(540, 960).single().top > originalTop)
                 assertFalse(label("다시 번역").isShown)
-                label("사용 04:00").performClick()
+                menuTop = IntArray(2).also { label("메뉴").getLocationOnScreen(it) }[1]
+                label("메뉴").performClick()
             }
             test.waitForIdleSync()
             test.runOnMainSync {
                 assertTrue(label("공유 종료까지 86:00").isShown)
+                assertEquals(menuTop, IntArray(2).also { label("닫기").getLocationOnScreen(it) }[1])
+                label("영역 다시 읽기").performClick()
+                assertEquals(1, regions)
                 controls.setDialogue(listOf(ComicBlock("긴 말풍선 끝까지", 80, 100, 180, 160)))
+                label("원문 보기").performClick()
+                assertTrue(original)
+                label("번역 보기").performClick()
+                assertFalse(original)
                 label("전체 번역 보기").performClick()
                 assertTrue(label("긴 말풍선 끝까지").isShown)
                 controls.setDialogue(emptyList())
@@ -87,6 +101,7 @@ class ComicControlsTest {
                 label("다시 번역").performClick()
                 assertEquals(1, retries)
                 controls.render(running.copy(busy = true))
+                assertFalse(label("영역 다시 읽기").isEnabled)
                 assertFalse(label("다시 번역").isEnabled)
                 controls.render(running.copy(limited = true))
                 assertFalse(label("다시 번역").isEnabled)

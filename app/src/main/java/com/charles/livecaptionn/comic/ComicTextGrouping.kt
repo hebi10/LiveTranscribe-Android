@@ -42,8 +42,14 @@ internal fun groupComicText(
         small = 0
         excluded = 0
     }
+    // A tiny pronunciation may fall below the dialogue size threshold, but still
+    // identify a kanji-only line as Japanese. Look across normal and zoomed reads.
+    val ruby = if (source == AUTO || source == "ja") {
+        furiganaPairs(if (extraLines.isEmpty()) lines else lines + extraLines)
+    } else emptyMap()
+    val annotated = ruby.values.toSet()
     fun clean(input: List<ComicBlock>, zoom: Boolean): List<ComicBlock> = input.mapNotNull { line ->
-        val block = line.cleaned(source, width, height, zoom, fullPage)
+        val block = if (line in ruby) null else line.cleaned(source, width, height, zoom, fullPage)
         if (stats != null) {
             stats.lines++
             if (block == null) {
@@ -51,7 +57,7 @@ internal fun groupComicText(
                 else stats.excluded++
             }
         }
-        block
+        if (line in annotated) block?.copy(hasFurigana = true) else block
     }
     val regular = clean(lines, false)
     val extra = clean(extraLines, enlarged).sortedByDescending { it.text.length }
@@ -95,8 +101,122 @@ private val ComicBlock.width get() = right - left
 private val ComicBlock.height get() = bottom - top
 private val ComicBlock.isTall get() = height > width * 1.3f
 
+/** Remove only parts whose boxes and order account for the full original line. */
+internal fun ComicBlock.withoutInlineFurigana(parts: List<ComicBlock>): ComicBlock {
+    if (parts.size < 2 || isPrivateOrChrome(text)) return this
+    val ruby = furiganaPairs(parts, inline = true)
+    if (ruby.isEmpty()) return this
+    val original = text.filterNot(Char::isWhitespace)
+    if (parts.joinToString("") { it.text }.filterNot(Char::isWhitespace) != original) return this
+    val omit = BooleanArray(original.length)
+    var index = 0
+    for (part in parts) {
+        val end = index + part.text.count { !it.isWhitespace() }
+        if (part in ruby) omit.fill(true, index, end)
+        index = end
+    }
+    index = 0
+    val body = text.filter { it.isWhitespace() || !omit[index++] }
+    return copy(text = body, hasFurigana = true)
+}
+
+private fun furiganaPairs(
+    parts: List<ComicBlock>, inline: Boolean = false,
+): Map<ComicBlock, ComicBlock> {
+    if (parts.size < 2) return emptyMap()
+    val bases = parts.filter { part ->
+        part.text.any { it.matchesSource("zh") } && part.text.none { it in CHINESE_MARKERS }
+    }
+    if (bases.isEmpty()) return emptyMap()
+    val runs = if (inline) bases.joinAdjacent(Join.DOWN_COLUMN).joinAdjacent(Join.ACROSS_ROW) else bases
+    val pairs = mutableMapOf<ComicBlock, ComicBlock>()
+    for (part in parts) {
+        val kana = part.text.filterNot(Char::isWhitespace)
+        if (kana.all { it == 'ー' } ||
+            !kana.all { (it.matchesSource("ja") && !it.matchesSource("zh")) || it == 'ー' }) continue
+        val single = !inline && kana.length == 1
+        val body = runs.firstOrNull { base ->
+            // A lone square ideograph gives no reading direction. A smaller kana
+            // to its right can be an ending (来た), not an annotation. Require
+            // a continuation in the same column/row before dropping one glyph.
+            fun supported(vertical: Boolean): Boolean {
+                if (kana.length > 1 || base.text.trim().length > 1) return true
+                return inline && parts.any { next ->
+                    next !== part && next !== base && if (vertical) {
+                        next.top - base.bottom in -base.height / 4..base.height / 2 &&
+                            minOf(next.right, base.right) - maxOf(next.left, base.left) >= base.width * .65f
+                    } else {
+                        next.left - base.right in -base.width / 4..base.width / 2 &&
+                            minOf(next.bottom, base.bottom) - maxOf(next.top, base.top) >= base.height * .65f
+                    }
+                }
+            }
+            (part.isReadingOf(base, vertical = true, single) && supported(true)) ||
+                (part.isReadingOf(base, vertical = false, single) && supported(false))
+        }
+        if (body != null) pairs[part] = body
+    }
+    return pairs
+}
+
+/** Ruby sits just above a horizontal run or just right of a vertical one. */
+private fun ComicBlock.isReadingOf(body: ComicBlock, vertical: Boolean, single: Boolean): Boolean {
+    if (dark != body.dark) return false
+    val size = if (vertical) body.width else body.height
+    val thickness = if (vertical) width else height
+    val gap = if (vertical) left - body.right else body.top - bottom
+    if (size < 12 || thickness < maxOf(4f, size * .15f) || thickness > size * .54f ||
+        gap < -size * .1f || gap > size * .32f) return false
+    val length = if (vertical) body.height else body.width
+    val span = if (vertical) height else width
+    if (length < size * .7f || span < thickness * .6f) return false
+    val start = if (vertical) top - body.top else left - body.left
+    val end = start + span
+    // Restrict the projection to the kanji run. A neighbouring kana ending,
+    // or a small line over that ending, is part of the original dialogue.
+    val base = body.text.filterNot(Char::isWhitespace)
+    val position = (start + end) * .5f * base.length / length
+    val center = position.toInt()
+    if (base.getOrNull(center)?.matchesSource("zh") != true) return false
+    // An isolated small reaction needs stronger evidence than a glyph in the same OCR line.
+    if (single && (gap > size * .2f || thickness > size * .45f ||
+        kotlin.math.abs(position - center - .5f) > .15f)) return false
+    var first = center
+    var last = center + 1
+    while (first > 0 && base[first - 1].matchesSource("zh")) first--
+    while (last < base.length && base[last].matchesSource("zh")) last++
+    val step = length.toFloat() / base.length
+    return minOf(end.toFloat(), last * step) - maxOf(start.toFloat(), first * step) >= span * .8f
+}
+
+/** Change the horizontal order within a row without letting a tall column join two rows. */
+internal fun List<ComicBlock>.comicReadingOrder(rightToLeft: Boolean): List<ComicBlock> {
+    if (size < 2) return this
+    val byTop = sortedBy { it.top }
+    val byCenter = compareBy<ComicBlock> { it.left.toLong() + it.right }
+    val horizontal = if (rightToLeft) byCenter.reversed() else byCenter
+    return buildList(size) {
+        var start = 0
+        while (start < byTop.size) {
+            val first = byTop[start]
+            var bottom = first.bottom
+            var end = start + 1
+            while (end < byTop.size) {
+                val next = byTop[end]
+                val overlap = minOf(bottom, next.bottom) - next.top
+                if (overlap < minOf(bottom - first.top, next.height) * .5f) break
+                bottom = minOf(bottom, next.bottom)
+                end++
+            }
+            addAll(byTop.subList(start, end).sortedWith(horizontal))
+            start = end
+        }
+    }
+}
+
 /** Choose an OCR model, never a filter for the rest of the page. */
 internal fun detectComicLanguage(blocks: List<ComicBlock>): String? {
+    if (blocks.any { it.hasFurigana }) return "ja"
     val scripts = blocks.mapNotNull { scriptOf(it.text) }
     return when {
         "ja" in scripts -> "ja"
@@ -161,7 +281,10 @@ internal fun ComicBlock.cleaned(
         for (c in text) append(if (c in 'Ａ'..'Ｚ' || c in 'ａ'..'ｚ') c - 0xfee0 else c)
     } else text
     val spaced = formatting.replace(spaces.replace(ascii, " "), "").trim()
-    if (spaced.isEmpty() || isPrivateOrChrome(spaced)) return null
+    // In an image "GO HOME" can arrive as two words. Defer only that ambiguous
+    // word until grouping. A standalone HOME still fails the final chrome check.
+    val homeFragment = fullPage && spaced.equals("home", ignoreCase = true)
+    if (spaced.isEmpty() || (!homeFragment && isPrivateOrChrome(spaced))) return null
     val clean = if (source == "en") spaced else spaced.filterIndexed { i, c ->
         c != ' ' || spaced[i - 1].matchesSource("en") || spaced[i + 1].matchesSource("en")
     }
@@ -171,6 +294,23 @@ internal fun ComicBlock.cleaned(
         return null
     }
     return box.copy(text = clean)
+}
+
+private val number = Regex("""[+\-−]?\p{Nd}+(?:[.,:，．：/]\p{Nd}+)*""")
+
+private fun String.keepsNumbersFrom(old: String): Boolean {
+    if (old.none(Char::isDigit)) return true
+    fun values(text: String) = number.findAll(text).map { it.value }.toList()
+    return values(this) == values(old)
+}
+
+/** Allow Latin spacing fixes and Han spelling corrections without dropping a clause. */
+internal fun ComicBlock.keepsDialogue(old: ComicBlock, language: String): Boolean {
+    if (!text.keepsNumbersFrom(old.text)) return false
+    val before = old.text.filter(Char::isLetterOrDigit)
+    val after = text.filter(Char::isLetterOrDigit)
+    if (language == "en") return after.contains(before, ignoreCase = true)
+    return after.length >= before.length && before.none { it in "不沒没無无勿別别非" && it !in after }
 }
 
 /** Two reads can disagree on spelling. Match by location, never text alone. */
@@ -183,9 +323,14 @@ internal fun mergeComicReadings(primary: List<ComicBlock>, extra: List<ComicBloc
             combined.add(block)
         } else if (preferComplete) {
             val old = combined[index]
+            if (old.text == block.text && block.hasFurigana && !old.hasFurigana) {
+                combined[index] = old.copy(hasFurigana = true)
+                continue
+            }
             // Never replace a translation based on length. This only compares OCR lines.
             // A cropped Han-only reading may gain kana or an English name on enlargement.
             if (block.text.length > old.text.length && block.text.contains(old.text, ignoreCase = true) &&
+                block.text.keepsNumbersFrom(old.text) && (!old.hasFurigana || block.hasFurigana) &&
                 old.dark == block.dark && (old.text.length > 1 || scriptOf(old.text) != "en")) {
                 combined[index] = block
             }
@@ -222,7 +367,11 @@ private fun Join.adjacent(a: ComicBlock, b: ComicBlock): Boolean {
         Join.ACROSS_ROW -> b.left - a.right
         else -> b.top - a.bottom
     }
-    if (gap < -size * .25f || gap > size * (if (fragment) .5f else .8f)) return false
+    // A deferred HOME may touch the previous word because Latin OCR pads both boxes.
+    val maxOverlap = if (this == Join.ACROSS_ROW && b.text.equals("home", ignoreCase = true)) {
+        a.height / 3 + b.height / 3
+    } else size / 4
+    if (gap < -maxOverlap || gap > size * (if (fragment) .5f else .8f)) return false
     val overlap = if (down) minOf(a.right, b.right) - maxOf(a.left, b.left)
         else minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
     val length = if (down) minOf(a.width, b.width) else minOf(a.height, b.height)
@@ -247,7 +396,8 @@ private fun List<ComicBlock>.joinAdjacent(join: Join, separator: String = ""): L
             text = group.joinToString(separator) { it.text },
             left = group.minOf { it.left }, top = group.minOf { it.top },
             right = group.maxOf { it.right }, bottom = group.maxOf { it.bottom },
-            dark = group.first().dark
+            dark = group.first().dark,
+            hasFurigana = group.any { it.hasFurigana }
         )
     }
 }

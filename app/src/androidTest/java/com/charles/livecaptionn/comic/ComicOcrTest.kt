@@ -14,6 +14,44 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ComicOcrTest {
+    @Test fun smallReadingAboveKanjiDoesNotBecomeASecondSentence() = runBlocking {
+        val page = Bitmap.createBitmap(900, 720, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(page)
+            canvas.drawColor(Color.WHITE)
+            val brush = Paint(Paint.ANTI_ALIAS_FLAG).apply { textLocale = Locale.JAPAN }
+            brush.textSize = 34f
+            canvas.drawText("とうきょう", 145f, 285f, brush)
+            brush.textSize = 96f
+            canvas.drawText("東京へ行こう", 134f, 380f, brush)
+            ComicOcr("ja", fullPage = true).use { reader ->
+                val blocks = reader.read(page)
+                val dialogue = blocks.joinToString("") { it.text }.replace(" ", "")
+                assertTrue("Kanji and body text remain", dialogue.contains("東京") && dialogue.contains("行こう"))
+                assertTrue("Reading is not dialogue", !dialogue.contains("とうきょう"))
+            }
+        } finally { page.recycle() }
+    }
+
+    @Test fun selectedRegionIncludesEdgeDialogueAndReportsCropCoordinates() = runBlocking {
+        val crop = Bitmap.createBitmap(840, 640, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(crop)
+            canvas.drawColor(Color.WHITE)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 58f }
+            canvas.drawText("Wait for me!", 100f, 58f, paint)
+            canvas.drawText("Menu", 100f, 330f, paint)
+            ComicOcr("en").use { reader ->
+                val blocks = reader.readRegion(crop)
+                assertTrue(blocks.any { it.text.contains("Wait", true) && it.top in 0..39 })
+                assertTrue(blocks.none { it.text.equals("Menu", true) })
+                assertEquals(blocks.size, reader.lastRead.balloons)
+            }
+        } finally {
+            crop.recycle()
+        }
+    }
+
     @Test fun oneFrameContainsJapaneseKanjiEnglishAndAnIsolatedSmallLine() = runBlocking {
         val page = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
         try {

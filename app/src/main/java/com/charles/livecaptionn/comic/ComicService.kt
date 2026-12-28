@@ -60,6 +60,7 @@ internal data class ComicStatus(
     val duration: TranslationDuration = TranslationDuration.DEFAULT,
     val message: String = "",
     val stop: ComicStop? = null,
+    val book: ComicBookOptions = ComicBookOptions(),
 )
 
 /** Ephemeral state. Never store a projection token or consent across sessions. */
@@ -69,17 +70,18 @@ internal object ComicSession {
     val active get() = status.value.active
 
     fun start(context: Context, source: String, online: Boolean, personalKey: Boolean,
-              duration: TranslationDuration, permission: Intent) {
+              duration: TranslationDuration, permission: Intent, book: ComicBookOptions) {
         if (active) return
         val selected = ComicStatus(active = true, source = source, online = online,
-            personalKey = personalKey, duration = duration, message = "만화 앱으로 이동해 주세요.")
+            personalKey = personalKey, duration = duration, book = book, message = "만화 앱으로 이동해 주세요.")
         status.value = selected
         try {
             ContextCompat.startForegroundService(context, Intent(context, ComicService::class.java)
                 .putExtra("language", source).putExtra("online", online)
                 .putExtra("personalKey", personalKey).putExtra("projection", permission))
         } catch (_: RuntimeException) {
-            status.value = selected.copy(active = false, message = "화면 공유를 시작하지 못했습니다. 다시 시도해 주세요.")
+            status.value = selected.copy(active = false, book = ComicBookOptions(),
+                message = "화면 공유를 시작하지 못했습니다. 다시 시도해 주세요.")
         }
     }
 
@@ -214,10 +216,34 @@ internal class ComicService : Service() {
         renderControls()
     }
 
+    private fun chooseRegion() {
+        if (ending || retryCapture || !visible || time?.reading != true || busy || limited) return
+        val input = reader ?: return
+        val toolbar = controls ?: return
+        try {
+            // Disconnect before showing the picker. Never feed its border or prompt into OCR.
+            retryCapture = true
+            virtual?.surface = null
+            layer?.hide()
+            toolbar.selectRegion { box ->
+                retryCapture = false
+                if (ending || !visible || time?.reading != true) return@selectRegion
+                val crop = box?.project(screen.x, screen.y, input.width, input.height)
+                if (crop != null && minOf(crop.width, crop.height) >= 8) retry(crop)
+                if (!retryCapture && !ending) {
+                    frames?.showOriginal(false)
+                    visibility()
+                }
+            }
+        } catch (_: RuntimeException) {
+            end("영역을 선택할 수 없습니다. 화면 공유를 다시 시작해 주세요.")
+        }
+    }
+
     // Reuse the consented display. Never request a second projection or reuse its token.
-    private fun retry() {
+    private fun retry(region: ComicBox? = null) {
         if (ending || retryCapture || time?.reading != true || !visible) return
-        if (frames?.retryCurrentPage(waitForSurface = true) != true || ending) return
+        if (frames?.retryCurrentPage(waitForSurface = true, region = region) != true || ending) return
         retryCapture = true
         controls?.hide()
         try {
@@ -245,6 +271,7 @@ internal class ComicService : Service() {
     }
 
     private fun cancelRetryCapture() {
+        controls?.cancelSelection()
         handler.removeCallbacks(attachForRetry)
         handler.removeCallbacks(restoreControls)
         retryCapture = false
@@ -305,7 +332,8 @@ internal class ComicService : Service() {
         reader = input
         val overlay = ComicOverlay(this).also { layer = it }
         overlay.prepare()
-        val toolbar = ComicControls(this, ::togglePause, ::retry) { end(reason = ComicStopReason.TOOLBAR) }
+        val toolbar = ComicControls(this, ::togglePause, { retry() }, { end(reason = ComicStopReason.TOOLBAR) },
+            ::chooseRegion, { frames?.showOriginal(it) })
         controls = toolbar
         val recognizer = ComicOcr(session.source).also { ocr = it }
         local = !session.online
@@ -332,6 +360,8 @@ internal class ComicService : Service() {
                 if (it) pageFailed(true) else renderControls()
             },
             readDetailed = recognizer::readDetailed,
+            readRegion = recognizer::readRegion,
+            book = session.book,
             onPageFailed = { pageFailed(true) },
             onDialogue = toolbar::setDialogue,
             onNotice = {
@@ -404,7 +434,8 @@ internal class ComicService : Service() {
         if (registered) unregisterReceiver(stopReceiver)
         if (local) app.translationRepository.close()
         val detail = if (stopped.reason == ComicStopReason.APP) "" else message
-        ComicSession.status.value = ComicSession.status.value.copy(active = false, message = detail, stop = stopped)
+        ComicSession.status.value = ComicSession.status.value.copy(active = false, message = detail, stop = stopped,
+            book = ComicBookOptions())
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

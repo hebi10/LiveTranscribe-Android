@@ -87,9 +87,11 @@ internal fun HomeStudio(
                 selectors()
                 // Prioritize all three choices when a large font or a short window leaves little room.
                 if (short) placement()
-                SampleCard(settings, imageHeight, onPreview, compact = availableHeight < 405.dp)
+                val folded = scaled || availableHeight < 405.dp
+                if (folded) details()
+                SampleCard(settings, imageHeight, onPreview, compact = folded)
                 if (!short) placement()
-                details()
+                if (!folded) details()
             }
         }
     }

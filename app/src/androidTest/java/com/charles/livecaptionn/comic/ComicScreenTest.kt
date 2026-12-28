@@ -6,6 +6,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -34,17 +35,19 @@ class ComicScreenTest {
         captureTranslationUi("duration")
         compose.onNodeWithText("3시간").performScrollTo().performClick()
         compose.waitUntil(5_000L) {
-            compose.onAllNodes(hasText("180분")).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasText("3시간") and hasTestTag("translation-duration")).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(entry).performClick().assertIsSelected()
         compose.onNodeWithTag("translation-duration").performClick()
-        compose.onNodeWithText("3시간").assertIsSelected()
+        compose.onNode(hasText("3시간") and hasAnyAncestor(isDialog())).assertIsSelected()
         compose.onNodeWithText("30분").performScrollTo().performClick()
         compose.waitUntil(5_000L) {
-            compose.onAllNodes(hasText("180분")).fetchSemanticsNodes().isEmpty()
+            compose.onAllNodes(hasText("3시간")).fetchSemanticsNodes().isEmpty()
         }
         captureTranslationUi("comic")
-        compose.onNodeWithText("사용 시간을 누르면", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("영역 다시 읽기", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("오른쪽부터").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("왼쪽부터").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("일시정지 중에는 사용 시간만 멈춥니다", substring = true)
             .performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("자동").performScrollTo().assertIsSelected()

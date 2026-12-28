@@ -2,8 +2,6 @@ package com.charles.livecaptionn.comic
 
 import android.content.ContentResolver
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.ImageDecoder
 import android.net.Uri
 import com.charles.livecaptionn.di.AppContainer
 import com.charles.livecaptionn.models.OfflineModelPack
@@ -22,13 +20,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal data class ComicPhoto(val source: Uri, val saved: Uri? = null)
+
 /** Owned by MainViewModel. No persisted URI grants, image paths, OCR text or background restarts. */
 internal class ComicImages(
     private val context: Context,
     private val app: AppContainer,
     private val scope: CoroutineScope,
 ) {
-    private var selection = emptyList<Uri>()
+    private val photos = MutableStateFlow<List<ComicPhoto>>(emptyList())
+    val pages = photos.asStateFlow()
+    val book = MutableStateFlow(ComicBookOptions())
+    private var batchId = ""
     private val progress = MutableStateFlow(ComicImageProgress())
     val state = progress.asStateFlow()
     val running get() = state.value.running
@@ -36,8 +39,28 @@ internal class ComicImages(
 
     fun select(uris: List<Uri>) {
         if (running || uris.isEmpty()) return
-        selection = uris.filter { it.scheme == ContentResolver.SCHEME_CONTENT }.distinct()
-        progress.value = ComicImageProgress(selection.size)
+        val chosen = uris.filter { it.scheme == ContentResolver.SCHEME_CONTENT }.distinct()
+        if (chosen.isEmpty()) return
+        batchId = UUID.randomUUID().toString()
+        photos.value = chosen.map { ComicPhoto(it) }
+        progress.value = ComicImageProgress(chosen.size)
+    }
+
+    fun arrange(index: Int, target: Int?) {
+        if (!state.value.selected || state.value.results.isNotEmpty()) return
+        val items = photos.value.toMutableList()
+        if (index !in items.indices || (target != null && target !in items.indices)) return
+        val item = items.removeAt(index)
+        if (target != null) items.add(target, item)
+        photos.value = items
+        progress.value = ComicImageProgress(items.size)
+    }
+
+    fun retry() {
+        val prior = state.value
+        if (!running && prior.end != null && prior.retryPages.isNotEmpty()) {
+            progress.value = prior.copy(end = null, currentPage = 0, attempted = 0, planned = prior.retryPages.size)
+        }
     }
 
     fun cancel() {
@@ -46,18 +69,18 @@ internal class ComicImages(
 
     fun start(source: String, online: Boolean, personal: Boolean, duration: TranslationDuration): Boolean {
         val runtime = app.runtimeStore.state.value
-        if (running || selection.isEmpty() || source !in comicSourceChoices ||
+        val prior = state.value
+        if (!prior.selected || prior.retryPages.isEmpty() || source !in comicSourceChoices ||
             ComicSession.active || runtime.running || runtime.stopping) return false
         if (online && !app.cloudCaptionClient.accepts(personal)) return false
         if (!online && (personal || !app.offlineModels.isReady(OfflineModelPack.COMIC))) return false
 
-        val inputs = selection
-        selection = emptyList()
-        progress.value = ComicImageProgress(inputs.size, running = true)
+        val options = book.value
+        progress.value = prior.copy(running = true)
         job = scope.launch {
             try {
                 progress.value = withTimeoutOrNull(duration.millis) {
-                    withContext(Dispatchers.IO) { process(inputs, source, online, personal) }
+                    withContext(Dispatchers.IO) { process(prior, source, online, personal, options) }
                 } ?: state.value.copy(running = false, end = ImageEnd.EXPIRED)
             } catch (cancelled: CancellationException) {
                 progress.value = state.value.copy(running = false, end = ImageEnd.CANCELLED)
@@ -74,9 +97,8 @@ internal class ComicImages(
     }
 
     private suspend fun process(
-        inputs: List<Uri>, source: String, online: Boolean, personal: Boolean,
+        prior: ComicImageProgress, source: String, online: Boolean, personal: Boolean, options: ComicBookOptions,
     ): ComicImageProgress = coroutineScope {
-        val id = UUID.randomUUID().toString()
         val translator = if (online) {
             ComicTranslation(true, source) { language, texts ->
                 app.cloudCaptionClient.translateComic(language, texts, personal)
@@ -84,26 +106,33 @@ internal class ComicImages(
         } else offlineComicTranslation(this, app.translationRepository, source)
         try {
             ComicOcr(source, fullPage = true).use { ocr ->
-                runComicImageBatch(inputs.size, { progress.value = it }) { page ->
-                    val bitmap = decodeComicImage(context.contentResolver, inputs[page - 1])
-                    try {
+                runComicImageBatch(prior.total, { progress.value = it }, prior) { page ->
+                    progress.value = state.value.copy(currentPage = page)
+                    val input = photos.value[page - 1]
+                    ComicPageImage.open(context.contentResolver, input.source).use { image ->
                         currentCoroutineContext().ensureActive()
-                        val blocks = ocr.read(bitmap)
+                        val blocks = image.read(if (page in prior.results) ocr::readDetailed else ocr::read)
+                            .comicReadingOrder(options.rightToLeft)
                         if (blocks.isEmpty()) return@runComicImageBatch ImageResult.NO_TEXT
                         var translated = emptyList<ComicBlock>()
                         val result = translator.run(blocks, progressive = false) { translated = it }
-                        if (translated.isEmpty()) return@runComicImageBatch ImageResult.FAILED
+                        if (translated.isEmpty()) return@runComicImageBatch when {
+                            result.untranslated == 0 && result.retained > 0 -> ImageResult.ORIGINAL
+                            result.nonKorean > 0 -> ImageResult.NO_KOREAN
+                            else -> ImageResult.FAILED
+                        }
+                        // Keep the previous partial PNG until this attempt recovers every missing line.
+                        if (result.untranslated > 0 && input.saved != null) return@runComicImageBatch ImageResult.PARTIAL
                         currentCoroutineContext().ensureActive()
-                        try {
-                            saveComicImage(context, bitmap, translated, id, page)
+                        val saved = try {
+                            image.save(context, options.letter(translated), batchId, page)
                         } catch (_: java.io.IOException) {
                             throw ComicWriteFailure()
                         } catch (_: SecurityException) {
                             throw ComicWriteFailure()
                         }
+                        photos.value = photos.value.toMutableList().apply { set(page - 1, input.copy(saved = saved)) }
                         if (result.untranslated > 0) ImageResult.PARTIAL else ImageResult.SAVED
-                    } finally {
-                        bitmap.recycle()
                     }
                 }
             }
@@ -112,11 +141,3 @@ internal class ComicImages(
         }
     }
 }
-
-internal fun decodeComicImage(resolver: ContentResolver, uri: Uri): Bitmap =
-    ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
-        val (width, height) = comicDecodeSize(info.size.width, info.size.height)
-        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        decoder.isMutableRequired = true
-        decoder.setTargetSize(width, height)
-    }

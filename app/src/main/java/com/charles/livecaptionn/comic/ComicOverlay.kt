@@ -136,12 +136,58 @@ internal class ComicOverlay(context: Context) {
 /** Scale exported lettering to a 400 dp page, independent of the exporting phone's display settings. */
 internal fun drawComicImage(bitmap: Bitmap, translated: List<ComicBlock>) {
     require(!bitmap.isRecycled && bitmap.isMutable)
-    val bounds = Point(bitmap.width, bitmap.height)
-    val density = (minOf(bounds.x, bounds.y) / 400f).coerceAtLeast(0.5f)
-    val renderer = ComicRenderer(bounds, density) { size -> size * density }
-    val letters = renderer.arrange(translated, bounds.x, bounds.y)
-    require(letters.isNotEmpty())
-    renderer.draw(Canvas(bitmap), letters)
+    ComicImageLayout(bitmap.width, bitmap.height, translated).draw(bitmap, 0)
+}
+
+/** Use the paper tone only when the patch is fairly uniform and preserves strong contrast. */
+internal fun Bitmap.withComicBackgrounds(blocks: List<ComicBlock>) = blocks.map { block ->
+    val samples = mutableListOf<Int>()
+    for (i in 1..7) for (j in 1..5) {
+        val x = (block.left + (block.right - block.left) * i / 8).coerceIn(0, width - 1)
+        val y = (block.top + (block.bottom - block.top) * j / 6).coerceIn(0, height - 1)
+        val color = getPixel(x, y)
+        val low = minOf(Color.red(color), Color.green(color), Color.blue(color))
+        val high = maxOf(Color.red(color), Color.green(color), Color.blue(color))
+        if (Color.alpha(color) == 255 && high - low <= 65 &&
+            (if (block.dark) high <= 90 else low >= 180)) samples += color
+    }
+    if (samples.size < 14) block else block.copy(background = samples.sorted()[samples.size / 2])
+}
+
+/** Layout in the complete image's coordinate system so a seam never splits a label. */
+internal class ComicImageLayout(val width: Int, val height: Int, translated: List<ComicBlock>) {
+    private val density = (minOf(width, height) / 400f).coerceAtLeast(0.5f)
+    private val renderer = ComicRenderer(Point(width, height), density) { size -> size * density }
+    private val arranged = renderer.arrange(translated, width, height).also { require(it.isNotEmpty()) }
+    private val margin = minOf((8 * density).roundToInt(), (width - 1) / 2)
+    private val overflow = arranged.filter { letter ->
+        val layout = letter.layout
+        layout.height > letter.box.height || (0 until layout.lineCount).any { layout.getEllipsisCount(it) > 0 }
+    }
+    private val letters = if (overflow.isEmpty()) arranged else {
+        val references = overflow.withIndex().associate { (index, letter) -> letter to index + 1 }
+        arranged.map { letter ->
+            val number = references[letter]
+            if (number == null) letter else renderer.numbered(letter, number)
+        }
+    }
+    private val appendix = if (overflow.isEmpty()) null else {
+        val full = overflow.mapIndexed { i, letter -> "${i + 1}. ${letter.source.text}" }.joinToString("\n\n")
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 15f * density }
+        StaticLayout.Builder.obtain(full, 0, full.length, paint, width - 2 * margin).build()
+    }
+    val outputHeight = height + (appendix?.let { it.height + 2 * margin } ?: 0)
+
+    fun draw(bitmap: Bitmap, top: Int) {
+        val canvas = Canvas(bitmap)
+        canvas.translate(0f, -top.toFloat())
+        if (top < height) renderer.draw(canvas, letters)
+        if (top >= height && appendix != null) {
+            canvas.drawColor(Color.WHITE)
+            canvas.translate(margin.toFloat(), (height + margin).toFloat())
+            appendix.draw(canvas)
+        }
+    }
 }
 
 private class ComicRenderer(
@@ -169,7 +215,7 @@ private class ComicRenderer(
             val box = source.place(layout.inkWidth() + 2 * padding, layout.height + 2 * padding,
                 screen.x, screen.y, occupied) ?: return reflow(dialogue, padding)
             occupied += box
-            Lettering(box, layout, block.dark, source.padded(padding, screen.x, screen.y))
+            Lettering(box, layout, block, source.padded(padding, screen.x, screen.y))
         }
     }
 
@@ -183,7 +229,7 @@ private class ComicRenderer(
             val height = slot.height - 2 * inset
             val layout = typeset(block, slot.width - 2 * inset, height, height)
             val box = source.centered(layout.inkWidth() + 2 * inset, layout.height + 2 * inset, slot)
-            Lettering(box, layout, block.dark, source.padded(padding, screen.x, screen.y))
+            Lettering(box, layout, block, source.padded(padding, screen.x, screen.y))
         }
     }
 
@@ -225,14 +271,20 @@ private class ComicRenderer(
         return measure(layout.getLineForVertical(available).coerceAtLeast(1))
     }
 
+    fun numbered(letter: Lettering, number: Int): Lettering {
+        val box = letter.box
+        val source = letter.source.copy(text = "[$number] " + letter.source.text)
+        return letter.copy(layout = typeset(source, box.width, box.height, box.height))
+    }
+
     fun draw(canvas: Canvas, letters: List<Lettering>) {
         // Every original must be covered before drawing any Korean text. A later source
         // can extend underneath an earlier translation, even when the labels are disjoint.
-        for (letter in letters) drawBackground(canvas, letter.backdrop, letter.dark)
-        for ((box, layout, dark) in letters) {
+        for (letter in letters) drawBackground(canvas, letter.backdrop, letter.source)
+        for ((box, layout, source) in letters) {
             val saved = canvas.save()
             canvas.clipRect(box.left, box.top, box.right, box.bottom)
-            drawBackground(canvas, box, dark)
+            drawBackground(canvas, box, source)
             canvas.translate(box.left + (box.width - layout.width) / 2f,
                 box.top + (box.height - layout.height) / 2f)
             layout.draw(canvas)
@@ -240,15 +292,15 @@ private class ComicRenderer(
         }
     }
 
-    private fun drawBackground(canvas: Canvas, box: ComicBox, dark: Boolean) {
-        backgroundPaint.color = if (dark) Color.rgb(22, 22, 24) else Color.WHITE
+    private fun drawBackground(canvas: Canvas, box: ComicBox, source: ComicBlock) {
+        backgroundPaint.color = source.background ?: if (source.dark) Color.rgb(22, 22, 24) else Color.WHITE
         canvas.drawRoundRect(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(),
             box.bottom.toFloat(), radius, radius, backgroundPaint)
     }
 }
 
 private data class Lettering(
-    val box: ComicBox, val layout: StaticLayout, val dark: Boolean, val backdrop: ComicBox,
+    val box: ComicBox, val layout: StaticLayout, val source: ComicBlock, val backdrop: ComicBox,
 )
 
 private class LetteringView(context: Context, private val renderer: ComicRenderer) : View(context) {

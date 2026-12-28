@@ -105,7 +105,7 @@ internal fun SampleCard(
         val sample = settings.previewText(placement)
         val header: @Composable () -> Unit = {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = if (compact) 38.dp else 48.dp)
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .padding(horizontal = if (compact) 10.dp else 3.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -116,11 +116,7 @@ internal fun SampleCard(
             }
         }
         if (compact) {
-            // The expanded preview always uses the selected font size.
-            Box {
-                CaptionScene(placement, sample.copy(sizeSp = minOf(sample.sizeSp, 13f)), 100.dp, header = true)
-                Surface(color = Color(0xC4121419), contentColor = Color.White) { header() }
-            }
+            header()
         } else {
             Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
                 header()
