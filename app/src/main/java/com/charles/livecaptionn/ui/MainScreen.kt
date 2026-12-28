@@ -35,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
@@ -196,8 +197,8 @@ fun MainScreen(
     val labelWidth = with(density) { measurer.measure(page.title, style = titleStyle, softWrap = false).size.width.toDp() }
     val compactWidth = with(density) { measurer.measure(page.title, style = compactStyle, softWrap = false).size.width.toDp() }
     val comicSize = measurer.measure("만화 번역", style = comicStyle, softWrap = false).size
-    // Measure the Korean fallback glyphs at the actual font scale and leave room for
-    // fractional line metrics before the button applies its own content padding.
+    // Give measurement, drawing and accessibility the same bounded width. The
+    // label scales with the font, including fractional Korean fallback metrics.
     val comicWidth = with(density) { comicSize.width.toDp() } + 6.dp
     val comicHeight = with(density) { comicSize.height.toDp() } + 2.dp
 
@@ -262,7 +263,7 @@ fun MainScreen(
                         style = if (compact) compactStyle else titleStyle)
                 }
                 Column(Modifier.widthIn(max = contentWidth).fillMaxWidth()) {
-                    if (stacked) pageHeading(Modifier.padding(horizontal = 16.dp))
+                    if (stacked) pageHeading(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
                     Row(
                         Modifier.fillMaxWidth()
                             .heightIn(min = if (stacked) 48.dp else if (lowHeight) 52.dp else if (compact) 56.dp else 64.dp)
@@ -279,7 +280,7 @@ fun MainScreen(
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 enabled = !sessionBusy && ui.activeModelDownload == null) {
                                 Text("만화 번역", style = comicStyle, textAlign = TextAlign.Center,
-                                    modifier = Modifier.widthIn(min = comicWidth).heightIn(min = comicHeight))
+                                    modifier = Modifier.width(comicWidth).heightIn(min = comicHeight))
                             }
                             if (stacked) Box(Modifier.weight(1f))
                             IconButton(onClick = onHistory) {
