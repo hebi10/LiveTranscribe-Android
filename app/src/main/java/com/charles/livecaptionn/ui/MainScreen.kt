@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -194,7 +195,11 @@ fun MainScreen(
     val measurer = rememberTextMeasurer()
     val labelWidth = with(density) { measurer.measure(page.title, style = titleStyle, softWrap = false).size.width.toDp() }
     val compactWidth = with(density) { measurer.measure(page.title, style = compactStyle, softWrap = false).size.width.toDp() }
-    val comicWidth = with(density) { measurer.measure("만화 번역", style = comicStyle, softWrap = false).size.width.toDp() }
+    val comicSize = measurer.measure("만화 번역", style = comicStyle, softWrap = false).size
+    // Measure the Korean fallback glyphs at the actual font scale and leave room for
+    // fractional line metrics before the button applies its own content padding.
+    val comicWidth = with(density) { comicSize.width.toDp() } + 6.dp
+    val comicHeight = with(density) { comicSize.height.toDp() } + 2.dp
 
     if (showOpenAiKeyRemoval && ui.hasOpenAiApiKey && canChangeKey) {
         RemoveOpenAiApiKeyDialog(
@@ -271,8 +276,10 @@ fun MainScreen(
                         if (home) {
                             TextButton(onClick = { page = HomePage.COMIC },
                                 modifier = Modifier.heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 enabled = !sessionBusy && ui.activeModelDownload == null) {
-                                Text("만화 번역", style = comicStyle)
+                                Text("만화 번역", style = comicStyle, textAlign = TextAlign.Center,
+                                    modifier = Modifier.widthIn(min = comicWidth).heightIn(min = comicHeight))
                             }
                             if (stacked) Box(Modifier.weight(1f))
                             IconButton(onClick = onHistory) {
