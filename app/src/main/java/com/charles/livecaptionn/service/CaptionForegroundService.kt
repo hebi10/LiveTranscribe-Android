@@ -42,6 +42,7 @@ import com.charles.livecaptionn.ui.l10n.KoreanUiStrings
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
+import com.charles.livecaptionn.settings.TranslationDuration
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.speech.RecognitionStatus
@@ -88,6 +89,7 @@ class CaptionForegroundService : Service() {
     private var translationQueue: CaptionTranslationQueue<CaptionTranslationRequest>? = null
     @Volatile private var correctionJob: Job? = null
     private var setupJob: Job? = null
+    private var expiryJob: Job? = null
     private var cleanupJob: Job? = null
     private var destroyed = false
     private var ownedSessionId: Long? = null
@@ -235,6 +237,14 @@ class CaptionForegroundService : Service() {
         }
         val sessionId = app.container.runtimeStore.state.value.sessionId
         ownedSessionId = sessionId
+        val duration = TranslationDuration.fromMinutes(
+            intent.getIntExtra(EXTRA_DURATION_MINUTES, TranslationDuration.DEFAULT.minutes))
+        expiryJob = serviceScope.launch {
+            duration.awaitExpiry(SystemClock::elapsedRealtime)
+            if (isCaptureLive() && ownedSessionId == sessionId) {
+                stopFlow("설정한 ${duration.label}이 지나 자막을 종료했습니다.")
+            }
+        }
         getSystemService(NotificationManager::class.java)?.cancel(ERROR_NOTIFICATION_ID)
         observeNotificationUpdates(sessionId)
         setupJob = serviceScope.launch {
@@ -868,6 +878,8 @@ class CaptionForegroundService : Service() {
     private fun finishSession(error: String? = null, completionMessage: String? = null) {
         if (stopping) return
         stopping = true
+        expiryJob?.cancel()
+        expiryJob = null
         val engine = speechEngine as? StreamingSttEngine
         if (error == null) engine?.preventCloudInput() else engine?.abortCloud()
         correctionJob?.cancel()
@@ -1146,6 +1158,7 @@ class CaptionForegroundService : Service() {
         const val EXTRA_PROCESSING_ENGINE = "caption.extra.PROCESSING_ENGINE"
         internal const val EXTRA_DEBUG_OFFLINE_TIMING = "caption.extra.DEBUG_OFFLINE_TIMING"
         const val EXTRA_CAPTION_TASK = "caption.extra.TASK"
+        const val EXTRA_DURATION_MINUTES = "caption.extra.DURATION_MINUTES"
         const val EXTRA_OPENAI_CONSENT = "caption.extra.OPENAI_CONSENT"
         const val EXTRA_PERSONAL_ROUTE = "caption.extra.PERSONAL_ROUTE"
 

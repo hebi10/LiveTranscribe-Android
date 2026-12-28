@@ -492,7 +492,7 @@ class MainActivity : ComponentActivity() {
     private fun startCaptioning() {
         val container = (application as LiveCaptionApp).container
         val runtime = container.runtimeStore.state.value
-        if (ComicSession.active || runtime.running || runtime.stopping ||
+        if (ComicSession.active || mainViewModel.comicImages.running || runtime.running || runtime.stopping ||
             mainViewModel.state.value.openAiKeyBusy || !startGate.begin()) return
         container.runtimeStore.update(::preparedCaptionStart)
         syncStartPending()
@@ -592,6 +592,7 @@ class MainActivity : ComponentActivity() {
             putExtra(CaptionForegroundService.EXTRA_AUDIO_SOURCE, settings.audioSource.name)
             putExtra(CaptionForegroundService.EXTRA_PROCESSING_ENGINE, settings.processingEngine.name)
             putExtra(CaptionForegroundService.EXTRA_CAPTION_TASK, settings.task.name)
+            putExtra(CaptionForegroundService.EXTRA_DURATION_MINUTES, settings.duration.minutes)
             if (BuildConfig.DEBUG && !usesOpenAi) {
                 val key = CaptionForegroundService.EXTRA_DEBUG_OFFLINE_TIMING
                 val candidate = this@MainActivity.intent.getStringExtra(key)

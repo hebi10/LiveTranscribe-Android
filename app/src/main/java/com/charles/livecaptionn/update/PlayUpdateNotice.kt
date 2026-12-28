@@ -31,20 +31,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.graphics.RectangleShape
 
 @Composable
-internal fun PlayUpdateNotice(canPresent: Boolean, canInterrupt: () -> Boolean, installNotice: Boolean) {
+internal fun PlayUpdateNotice(canPresent: Boolean, canInterrupt: () -> Boolean) {
     val updates = LocalPlayUpdates.current ?: return
     val currentGuard by rememberUpdatedState(canInterrupt)
     val prompt = updates.prompt(canPresent) ?: return
-    if ((prompt == UpdatePrompt.INSTALL) != installNotice) return
 
     val dismiss = { updates.dismiss(prompt) }
     val confirm = { updates.act(prompt) { currentGuard() } }
-    if (installNotice) {
+    Dialog(onDismissRequest = dismiss) {
         UpdatePanel(prompt, updates.actionFailed, updates.busy, confirm, dismiss)
-    } else {
-        Dialog(onDismissRequest = dismiss) {
-            UpdatePanel(prompt, updates.actionFailed, updates.busy, confirm, dismiss)
-        }
     }
 }
 
@@ -64,26 +59,26 @@ private fun UpdatePanel(
         UpdatePrompt.INSTALL -> "재시작 후 설치"
     }
     Surface(
-        modifier = Modifier.padding(if (installation) 12.dp else 0.dp).widthIn(max = 336.dp).fillMaxWidth()
+        modifier = Modifier.widthIn(max = 336.dp).fillMaxWidth()
             .testTag(if (installation) "play-update-install" else "play-update-offer"),
         shape = RectangleShape,
         color = colors.surfaceContainer,
         border = BorderStroke(1.dp, colors.outline),
     ) {
-        BoxWithConstraints(Modifier.padding(if (installation) 12.dp else 20.dp)) {
+        BoxWithConstraints(Modifier.padding(20.dp)) {
             val stacked = maxWidth < 245.dp || LocalDensity.current.fontScale > 1.25f || prompt == UpdatePrompt.STORE
-            val panelContent = if (installation) Modifier else Modifier.verticalScroll(rememberScrollState())
-            Column(panelContent, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     if (installation) "업데이트 준비 완료" else "업데이트가 있어요",
                     modifier = Modifier.semantics { heading() },
                     color = colors.onSurface,
-                    style = if (installation) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleLarge,
                 )
-                if (!installation) {
-                    Text("Google Play에서 새 버전을 받을 수 있어요.", color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium)
-                }
+                Text(
+                    if (installation) "새 버전을 설치하면 앱이 다시 시작됩니다."
+                    else "Google Play에서 새 버전을 받을 수 있어요.",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+                )
                 if (failed) {
                     Text(
                         if (installation) "설치하지 못했어요. 다시 시도해 주세요."

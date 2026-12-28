@@ -34,6 +34,7 @@ import com.charles.livecaptionn.MainActivity
 import com.charles.livecaptionn.R
 import com.charles.livecaptionn.models.OfflineModelPack
 import com.charles.livecaptionn.settings.RecognitionLanguages
+import com.charles.livecaptionn.settings.TranslationDuration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,6 +57,7 @@ internal data class ComicStatus(
     val source: String = RecognitionLanguages.AUTO,
     val online: Boolean = false,
     val personalKey: Boolean = false,
+    val duration: TranslationDuration = TranslationDuration.DEFAULT,
     val message: String = "",
     val stop: ComicStop? = null,
 )
@@ -66,10 +68,11 @@ internal object ComicSession {
     val appVisible = MutableStateFlow(false)
     val active get() = status.value.active
 
-    fun start(context: Context, source: String, online: Boolean, personalKey: Boolean, permission: Intent) {
+    fun start(context: Context, source: String, online: Boolean, personalKey: Boolean,
+              duration: TranslationDuration, permission: Intent) {
         if (active) return
         val selected = ComicStatus(active = true, source = source, online = online,
-            personalKey = personalKey, message = "만화 앱으로 이동해 주세요.")
+            personalKey = personalKey, duration = duration, message = "만화 앱으로 이동해 주세요.")
         status.value = selected
         try {
             ContextCompat.startForegroundService(context, Intent(context, ComicService::class.java)
@@ -171,9 +174,10 @@ internal class ComicService : Service() {
     private val tick = object : Runnable {
         override fun run() {
             if (ending) return
-            val remaining = time?.remaining(SystemClock.elapsedRealtime()) ?: return
+            val clock = time ?: return
+            val remaining = clock.remaining(SystemClock.elapsedRealtime())
             if (remaining == 0L) {
-                end("30분이 지나 화면 공유를 종료했습니다. 다시 시작해 주세요.", ComicStopReason.TIMEOUT)
+                end("설정한 ${clock.duration.label}이 지나 화면 공유를 종료했습니다.", ComicStopReason.TIMEOUT)
                 return
             }
             renderControls()
@@ -291,7 +295,7 @@ internal class ComicService : Service() {
     }
 
     private fun begin(capture: MediaProjection, session: ComicStatus) {
-        time = ComicReadingTime(SystemClock.elapsedRealtime())
+        time = ComicReadingTime(SystemClock.elapsedRealtime(), session.duration)
         screenSize(screen)
         // Cap capture bandwidth on high-resolution phones without cropping the display.
         val scale = minOf(1f, 2240f / maxOf(screen.x, screen.y), 1200f / minOf(screen.x, screen.y))

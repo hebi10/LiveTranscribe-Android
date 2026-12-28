@@ -26,7 +26,7 @@ import kotlinx.coroutines.withContext
 private val direct = Executor { it.run() }
 
 /** Create only the bundled recognizers needed during this screen-sharing session. */
-internal class ComicOcr(private val source: String) : Closeable {
+internal class ComicOcr(private val source: String, private val fullPage: Boolean = false) : Closeable {
     private val recognizers = mutableMapOf<String, TextRecognizer>()
     private var closed = false
     var lastRead = ComicReadStats()
@@ -50,7 +50,7 @@ internal class ComicOcr(private val source: String) : Closeable {
 
     private suspend fun readPage(bitmap: Bitmap, detailed: Boolean): List<ComicBlock> = withContext(Dispatchers.Default) {
         val stats = ComicReadStats()
-        val page = readComicPage(source, bitmap.width, bitmap.height, detailed, stats,
+        val page = readComicPage(source, bitmap.width, bitmap.height, detailed, stats, fullPage = fullPage,
             recoverSmall = { language, lines, blocks ->
                 val hint = lines.firstOrNull { it.smallCandidate(bitmap.width, bitmap.height) }
                 val area = bitmap.smallArea(hint, blocks)

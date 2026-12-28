@@ -35,7 +35,8 @@ data class CaptionSettings(
     val correctionHighlightColor: String = CorrectionHighlightPalette.DEFAULT_COLOR,
     val correctionHighlightDurationMs: Int = CorrectionHighlightPalette.DEFAULT_DURATION_MS,
     val processingEngine: CaptionProcessingEngine = CaptionProcessingEngine.OPENAI,
-    val task: CaptionTask = CaptionTask.TRANSLATE
+    val task: CaptionTask = CaptionTask.TRANSLATE,
+    val duration: TranslationDuration = TranslationDuration.DEFAULT
 ) {
     companion object {
         const val DEFAULT_OVERLAY_OPACITY = 0.92f

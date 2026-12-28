@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Timer
 import com.charles.livecaptionn.comic.ComicSession
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -35,7 +35,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
@@ -48,6 +47,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Surface
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBarDefaults
@@ -58,6 +59,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.charles.livecaptionn.update.AppVersionSettings
@@ -74,6 +76,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontWeight
@@ -140,13 +144,24 @@ fun MainScreen(
         CaptionPlacement.BUBBLE -> "버블 자막"
     }
     val selectionLabel = "$placementLabel · $inputLabel · $languageLabel"
-    var page by rememberSaveable { mutableStateOf(HomePage.HOME) }
+    val images = viewModel.comicImages
+    val imageState by images.state.collectAsStateWithLifecycle()
+    val tabState = rememberSaveableStateHolder()
+    var selectedTab by rememberSaveable {
+        mutableStateOf(if (comic.active || imageState.running) HomePage.COMIC else HomePage.HOME)
+    }
+    var page by rememberSaveable { mutableStateOf(selectedTab) }
+    val atTabs = page == HomePage.HOME || page == HomePage.COMIC
+    fun switchTab(tab: HomePage) {
+        selectedTab = tab
+        page = tab
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPermissionState()
-                if (page != HomePage.COMIC && !ComicSession.active) viewModel.refreshModelPreparationState()
+                if (page != HomePage.COMIC && !ComicSession.active && !images.running) viewModel.refreshModelPreparationState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -157,12 +172,14 @@ fun MainScreen(
     var expanded by rememberSaveable { mutableStateOf(false) }
     var scrollToDetails by remember { mutableStateOf(false) }
     var showPreparation by rememberSaveable { mutableStateOf(false) }
+    var choosingTime by rememberSaveable { mutableStateOf(false) }
     val settingsScroll = rememberScrollState()
     val home = page == HomePage.HOME
     val back: () -> Unit = {
-        page = when (page) {
-            HomePage.ENGINE, HomePage.APPEARANCE, HomePage.SUBSCRIPTION -> HomePage.SETTINGS
-            else -> HomePage.HOME
+        when (page) {
+            HomePage.ENGINE, HomePage.APPEARANCE, HomePage.SUBSCRIPTION -> page = HomePage.SETTINGS
+            HomePage.COMIC -> switchTab(HomePage.HOME)
+            else -> page = selectedTab
         }
     }
     BackHandler(enabled = !home, onBack = back)
@@ -170,12 +187,12 @@ fun MainScreen(
     var showOpenAiKeyRemoval by remember { mutableStateOf(false) }
     val previewUpdate = LocalPlayUpdates.current?.isPreview == true
     fun canShowUpdate(current: MainUiState): Boolean =
-        !startPending && !ComicSession.active && allowUpdate() && (current.canStart || previewUpdate) &&
+        !choosingTime && !startPending && !ComicSession.active && !images.running && allowUpdate() && (current.canStart || previewUpdate) &&
             !current.runtime.running && !current.runtime.stopping && !current.openAiKeyBusy &&
             current.activeModelDownload == null && page == HomePage.HOME && !showOpenAiKeyRemoval && !showPreparation
     val canPresentUpdate = canShowUpdate(ui)
     val canInterruptUpdate = { canShowUpdate(viewModel.state.value) }
-    PlayUpdateNotice(canPresentUpdate, canInterruptUpdate, installNotice = false)
+    PlayUpdateNotice(canPresentUpdate, canInterruptUpdate)
     val primaryAction: () -> Unit = when (action.kind) {
         HomeActionKind.START -> onStart
         HomeActionKind.STOP -> onStop
@@ -185,22 +202,31 @@ fun MainScreen(
         HomeActionKind.PAUSE_DOWNLOAD -> onCancelModelPreparation
         HomeActionKind.BLOCKED -> { {} }
     }
-    val canChangeKey = !ui.openAiKeyBusy && !sessionBusy && !comic.active
+    val canChangeKey = !ui.openAiKeyBusy && !sessionBusy && !comic.active && !imageState.running
     val window = LocalWindowInfo.current.containerSize
     val density = LocalDensity.current
     val lowHeight = with(density) { window.height.toDp() <= 460.dp }
     val contentWidth = if (lowHeight && with(density) { window.width.toDp() >= 656.dp }) 860.dp else 704.dp
     val titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
     val compactStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-    val comicStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+    val title = if (atTabs) HomePage.HOME.title else page.title
+    val duration = ui.settings.duration
+    val durationLabel = "${duration.minutes}분"
+    val durationStyle = MaterialTheme.typography.labelLarge
+    val canSetTime = !sessionBusy && !comic.active && !imageState.running
     val measurer = rememberTextMeasurer()
-    val labelWidth = with(density) { measurer.measure(page.title, style = titleStyle, softWrap = false).size.width.toDp() }
-    val compactWidth = with(density) { measurer.measure(page.title, style = compactStyle, softWrap = false).size.width.toDp() }
-    val comicSize = measurer.measure("만화 번역", style = comicStyle, softWrap = false).size
-    // Give measurement, drawing and accessibility the same bounded width. The
-    // label scales with the font, including fractional Korean fallback metrics.
-    val comicWidth = with(density) { comicSize.width.toDp() } + 6.dp
-    val comicHeight = with(density) { comicSize.height.toDp() } + 2.dp
+    val labelWidth = with(density) { measurer.measure(title, style = titleStyle, softWrap = false).size.width.toDp() }
+    val compactWidth = with(density) { measurer.measure(title, style = compactStyle, softWrap = false).size.width.toDp() }
+    val durationWidth = with(density) {
+        measurer.measure(durationLabel, style = durationStyle, softWrap = false).size.width.toDp()
+    }
+
+    if (atTabs && choosingTime && canSetTime) {
+        TranslationDurationDialog(duration, choose = {
+            viewModel.selectDuration(it)
+            choosingTime = false
+        }, dismiss = { choosingTime = false })
+    }
 
     if (showOpenAiKeyRemoval && ui.hasOpenAiApiKey && canChangeKey) {
         RemoveOpenAiApiKeyDialog(
@@ -254,12 +280,11 @@ fun MainScreen(
                 contentAlignment = Alignment.Center
             ) {
                 val width = minOf(maxWidth, contentWidth)
-                // Reserve both 48 dp actions, the full comic label and the row/button padding.
-                val actions = if (home) 152.dp + comicWidth else 80.dp
-                val stacked = home && width < compactWidth + actions
+                val actions = if (atTabs) 168.dp + durationWidth else 80.dp
+                val stacked = atTabs && width < compactWidth + actions
                 val compact = width < labelWidth + actions
                 val pageHeading: @Composable (Modifier) -> Unit = { titleModifier ->
-                    Text(page.title, modifier = titleModifier.padding(vertical = 4.dp).semantics { heading() },
+                    Text(title, modifier = titleModifier.padding(vertical = 4.dp).semantics { heading() },
                         style = if (compact) compactStyle else titleStyle)
                 }
                 Column(Modifier.widthIn(max = contentWidth).fillMaxWidth()) {
@@ -267,22 +292,24 @@ fun MainScreen(
                     Row(
                         Modifier.fillMaxWidth()
                             .heightIn(min = if (stacked) 48.dp else if (lowHeight) 52.dp else if (compact) 56.dp else 64.dp)
-                            .padding(start = if (home && !stacked) 18.dp else 6.dp, end = 6.dp),
+                            .padding(start = if (atTabs && !stacked) 18.dp else 6.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (!home) IconButton(onClick = back) {
+                        if (!atTabs) IconButton(onClick = back) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, "뒤로 가기")
                         }
                         if (!stacked) pageHeading(Modifier.weight(1f))
-                        if (home) {
-                            TextButton(onClick = { page = HomePage.COMIC },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                enabled = !sessionBusy && ui.activeModelDownload == null) {
-                                Text("만화 번역", style = comicStyle, textAlign = TextAlign.Center,
-                                    modifier = Modifier.width(comicWidth).heightIn(min = comicHeight))
-                            }
+                        if (atTabs) {
                             if (stacked) Box(Modifier.weight(1f))
+                            TextButton(
+                                onClick = { choosingTime = true },
+                                enabled = canSetTime,
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("translation-duration")
+                                    .semantics { contentDescription = "번역 시간 ${duration.label}" },
+                            ) {
+                                Icon(Icons.Outlined.Timer, null, Modifier.size(18.dp))
+                                Text(durationLabel, style = durationStyle, modifier = Modifier.padding(start = 4.dp))
+                            }
                             IconButton(onClick = onHistory) {
                                 Icon(Icons.Outlined.History, "번역 기록")
                             }
@@ -291,15 +318,31 @@ fun MainScreen(
                             }
                         }
                     }
+                    if (atTabs) {
+                        // Give Korean fallback glyphs the full tab width. A wrap-content
+                        // text box can round fractional glyph advances down by a pixel.
+                        PrimaryTabRow(selectedTabIndex = if (home) 0 else 1) {
+                            Tab(selected = home, onClick = { switchTab(HomePage.HOME) },
+                                modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("영상 번역", modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall)
+                            }
+                            Tab(selected = !home, onClick = { switchTab(HomePage.COMIC) },
+                                enabled = !startPending && ui.activeModelDownload == null,
+                                modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("만화 번역", modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall)
+                            }
+                        }
+                    }
                 }
             }
         },
         bottomBar = {
             if (home) Column(Modifier.fillMaxWidth()) {
-                PlayUpdateNotice(canPresentUpdate, canInterruptUpdate, installNotice = true)
                 if (AdPlacementPolicy.canShowHomeBanner(
                     BuildConfig.GMA_ADS_ENABLED, consent.adsAllowed, subscription.status,
-                    comic.active || !ui.canShowHomeOffer(startPending) || showOpenAiKeyRemoval || showPreparation,
+                    comic.active || imageState.running || !ui.canShowHomeOffer(startPending) || showOpenAiKeyRemoval || showPreparation,
                     mainScreen = true
                 )) {
                     HomeAdBanner(visible = true)
@@ -308,7 +351,11 @@ fun MainScreen(
                     contentAlignment = Alignment.Center) {
                     val button = Modifier.widthIn(max = contentWidth - 32.dp).fillMaxWidth()
                         .heightIn(min = if (lowHeight) 52.dp else 56.dp)
-                    if (comic.active) {
+                    if (imageState.running) {
+                        OutlinedButton(onClick = { switchTab(HomePage.COMIC) }, modifier = button) {
+                            Text("이미지 번역 진행 상황 보기")
+                        }
+                    } else if (comic.active) {
                         OutlinedButton(onClick = { ComicSession.stop(context) }, modifier = button) {
                             Text("만화 번역 종료", style = MaterialTheme.typography.titleMedium)
                         }
@@ -329,7 +376,10 @@ fun MainScreen(
         }
     ) { padding ->
         if (page == HomePage.COMIC) {
-            ComicScreen(Modifier.fillMaxSize().padding(padding), ui, sessionBusy || ui.openAiKeyBusy, onOpenOverlaySettings)
+            tabState.SaveableStateProvider("comic") {
+                ComicScreen(Modifier.fillMaxSize().padding(padding), ui, sessionBusy || ui.openAiKeyBusy,
+                    onOpenOverlaySettings, images, imageState)
+            }
             return@Scaffold
         }
         if (page == HomePage.PREVIEW) {
@@ -407,8 +457,8 @@ fun MainScreen(
                     }
                     HomePage.SETTINGS -> {
                         if (!sessionBusy && ui.activeModelDownload == null) {
-                            SettingsEntry("만화 번역", "스크롤을 멈추면 말풍선을 한국어로 표시") {
-                                page = HomePage.COMIC
+                            SettingsEntry("만화 번역", "화면의 말풍선 번역 또는 이미지 번역과 저장") {
+                                switchTab(HomePage.COMIC)
                             }
                         }
                         Text("자막 설정", style = MaterialTheme.typography.titleMedium)
@@ -462,7 +512,7 @@ fun MainScreen(
                             page = HomePage.SUBSCRIPTION
                         }
                         HorizontalDivider()
-                        AppVersionSettings(available = ui.canShowHomeOffer(startPending) && allowUpdate())
+                        AppVersionSettings(available = !imageState.running && ui.canShowHomeOffer(startPending) && allowUpdate())
                     }
                     else -> Unit
                 }
@@ -479,8 +529,12 @@ fun MainScreen(
                     .padding(horizontal = if (maxWidth < 350.dp) 12.dp else 18.dp, vertical = if (lowHeight) 2.dp else 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (imageState.running) {
+                    SettingsEntry("이미지 번역 중", imageState.summary) { switchTab(HomePage.COMIC) }
+                    return@Column
+                }
                 if (comic.active) {
-                    SettingsEntry("만화 번역 중", comic.message) { page = HomePage.COMIC }
+                    SettingsEntry("만화 번역 중", comic.message) { switchTab(HomePage.COMIC) }
                     return@Column
                 }
                 if (sessionBusy) {

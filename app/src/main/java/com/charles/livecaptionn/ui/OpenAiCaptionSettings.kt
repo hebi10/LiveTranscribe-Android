@@ -54,7 +54,7 @@ internal fun MainUiState.captionProcessingInfo(engine: CaptionProcessingEngine):
     !onlineAvailable -> onlineUnavailableMessage(usesPersonalKey)
     usesPersonalKey -> "개인 API 키로 OpenAI에 직접 연결합니다. 본인 계정에 사용료가 청구됩니다."
     hasOpenAiApiKey -> "공용 서비스는 Google Play 인증이 필요합니다. 저장된 개인 키를 사용하려면 개인 API 키 설정에서 선택하세요."
-    else -> "앱의 공용 서비스는 Google Play 인증 후 연결됩니다. 음성을 보내기 전에 매번 동의를 받습니다."
+    else -> "공용 서비스는 Google Play 인증 후 앱 로그인이나 시간 충전 없이 이용할 수 있습니다. 음성을 보내기 전에 매번 동의를 받습니다."
 }
 
 @Composable

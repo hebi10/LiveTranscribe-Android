@@ -1,6 +1,7 @@
 package com.charles.livecaptionn.comic
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -33,7 +34,6 @@ internal class ComicOverlay(context: Context) {
         context.createDisplayContext(display).createWindowContext(LayoutParams.TYPE_APPLICATION_OVERLAY, null)
     } else context
     private val windows = checkNotNull(windowContext.getSystemService(WindowManager::class.java))
-    private val layer = LetteringView(windowContext)
     private val screen = Point().apply {
         if (Build.VERSION.SDK_INT >= 30) {
             val bounds = windows.maximumWindowMetrics.bounds
@@ -43,6 +43,10 @@ internal class ComicOverlay(context: Context) {
             display.getRealSize(this)
         }
     }
+    private val renderer = ComicRenderer(screen, windowContext.resources.displayMetrics.density) { size ->
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size.toFloat(), windowContext.resources.displayMetrics)
+    }
+    private val layer = LetteringView(windowContext, renderer)
     private var attached = false
     private var closed = false
     private var mask = emptyList<Rect>()
@@ -67,17 +71,9 @@ internal class ComicOverlay(context: Context) {
 
     fun show(blocks: List<ComicBlock>, frameWidth: Int, frameHeight: Int) {
         if (closed) return
-        val padding = (4 * layer.resources.displayMetrics.density).roundToInt()
-            .coerceAtMost((minOf(screen.x, screen.y) - 1) / 2)
         val appearing = layer.letters.isEmpty()
-        val dialogue = blocks.mapNotNull { block ->
-            if (block.text.isBlank()) return@mapNotNull null
-            val source = ComicBox(block.left, block.top, block.right, block.bottom)
-                .project(frameWidth, frameHeight, screen.x, screen.y) ?: return@mapNotNull null
-            block to source
-        }
-        if (dialogue.isEmpty()) return hide()
-        val letters = arrange(dialogue, padding)
+        val letters = renderer.arrange(blocks, frameWidth, frameHeight)
+        if (letters.isEmpty()) return hide()
 
         prepare()
         mask = letters.flatMap { it.backdrop.captureMasks(it.box) }.mapNotNull { box ->
@@ -135,11 +131,37 @@ internal class ComicOverlay(context: Context) {
             alpha = input.maximumObscuringOpacityForTouch * 0.98f
         }
     }
+}
 
-    private fun sp(size: Int) = TypedValue.applyDimension(
-        TypedValue.COMPLEX_UNIT_SP, size.toFloat(), layer.resources.displayMetrics)
+/** Scale exported lettering to a 400 dp page, independent of the exporting phone's display settings. */
+internal fun drawComicImage(bitmap: Bitmap, translated: List<ComicBlock>) {
+    require(!bitmap.isRecycled && bitmap.isMutable)
+    val bounds = Point(bitmap.width, bitmap.height)
+    val density = (minOf(bounds.x, bounds.y) / 400f).coerceAtLeast(0.5f)
+    val renderer = ComicRenderer(bounds, density) { size -> size * density }
+    val letters = renderer.arrange(translated, bounds.x, bounds.y)
+    require(letters.isNotEmpty())
+    renderer.draw(Canvas(bitmap), letters)
+}
 
-    private fun arrange(dialogue: List<Pair<ComicBlock, ComicBox>>, padding: Int): List<Lettering> {
+private class ComicRenderer(
+    private val screen: Point,
+    private val density: Float,
+    private val sp: (Int) -> Float,
+) {
+    private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val radius = 8 * density
+
+    fun arrange(blocks: List<ComicBlock>, frameWidth: Int, frameHeight: Int): List<Lettering> {
+        val padding = (4 * density).roundToInt()
+            .coerceAtMost((minOf(screen.x, screen.y) - 1) / 2)
+        val dialogue = blocks.mapNotNull { block ->
+            if (block.text.isBlank()) return@mapNotNull null
+            val source = ComicBox(block.left, block.top, block.right, block.bottom)
+                .project(frameWidth, frameHeight, screen.x, screen.y) ?: return@mapNotNull null
+            block to source
+        }
+
         val occupied = mutableListOf<ComicBox>()
         return dialogue.map { (block, source) ->
             val width = source.textWidth(block.text.length, sp(15), screen.x - 2 * padding)
@@ -202,28 +224,8 @@ internal class ComicOverlay(context: Context) {
         if (layout.height <= available) return layout
         return measure(layout.getLineForVertical(available).coerceAtLeast(1))
     }
-}
 
-private data class Lettering(
-    val box: ComicBox, val layout: StaticLayout, val dark: Boolean, val backdrop: ComicBox,
-)
-
-private class LetteringView(context: Context) : View(context) {
-    var letters = emptyList<Lettering>()
-    private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val radius = 8 * resources.displayMetrics.density
-    private val offset = IntArray(2)
-
-    init {
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        // Older systems can inset the window even when the capture includes both system bars.
-        getLocationOnScreen(offset)
-        val screen = canvas.save()
-        canvas.translate(-offset[0].toFloat(), -offset[1].toFloat())
+    fun draw(canvas: Canvas, letters: List<Lettering>) {
         // Every original must be covered before drawing any Korean text. A later source
         // can extend underneath an earlier translation, even when the labels are disjoint.
         for (letter in letters) drawBackground(canvas, letter.backdrop, letter.dark)
@@ -236,12 +238,34 @@ private class LetteringView(context: Context) : View(context) {
             layout.draw(canvas)
             canvas.restoreToCount(saved)
         }
-        canvas.restoreToCount(screen)
     }
 
     private fun drawBackground(canvas: Canvas, box: ComicBox, dark: Boolean) {
         backgroundPaint.color = if (dark) Color.rgb(22, 22, 24) else Color.WHITE
         canvas.drawRoundRect(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(),
             box.bottom.toFloat(), radius, radius, backgroundPaint)
+    }
+}
+
+private data class Lettering(
+    val box: ComicBox, val layout: StaticLayout, val dark: Boolean, val backdrop: ComicBox,
+)
+
+private class LetteringView(context: Context, private val renderer: ComicRenderer) : View(context) {
+    var letters = emptyList<Lettering>()
+    private val offset = IntArray(2)
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        // Older systems can inset the window even when the capture includes both system bars.
+        getLocationOnScreen(offset)
+        val screen = canvas.save()
+        canvas.translate(-offset[0].toFloat(), -offset[1].toFloat())
+        renderer.draw(canvas, letters)
+        canvas.restoreToCount(screen)
     }
 }

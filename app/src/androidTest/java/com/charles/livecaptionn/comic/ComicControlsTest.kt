@@ -46,7 +46,7 @@ class ComicControlsTest {
         var stops = 0
         var originalTop = 0
         lateinit var controls: ComicControls
-        val running = ComicControlState(240_000, 1_440_000)
+        val running = ComicControlState(240_000, 5_160_000)
         test.runOnMainSync { controls = ComicControls(context, { toggles++ }, { retries++ }, { stops++ }) }
         try {
             test.runOnMainSync { controls.render(running) }
@@ -78,7 +78,7 @@ class ComicControlsTest {
             }
             test.waitForIdleSync()
             test.runOnMainSync {
-                assertTrue(label("공유 종료까지 24:00").isShown)
+                assertTrue(label("공유 종료까지 86:00").isShown)
                 controls.setDialogue(listOf(ComicBlock("긴 말풍선 끝까지", 80, 100, 180, 160)))
                 label("전체 번역 보기").performClick()
                 assertTrue(label("긴 말풍선 끝까지").isShown)

@@ -44,6 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.charles.livecaptionn.LiveCaptionApp
 import com.charles.livecaptionn.comic.ComicSession
+import com.charles.livecaptionn.comic.ComicImageProgress
+import com.charles.livecaptionn.comic.ComicImages
+import com.charles.livecaptionn.comic.ImageEnd
 import com.charles.livecaptionn.comic.comicSourceChoices
 import com.charles.livecaptionn.models.OfflineModelPack
 import com.charles.livecaptionn.models.OfflineModelStage
@@ -55,7 +58,8 @@ private const val PERSONAL_COMIC_NOTICE = "개인 API 키로 인식한 대사와
 
 @Composable
 internal fun ComicScreen(
-    modifier: Modifier, ui: MainUiState, busy: Boolean, openOverlaySettings: () -> Unit
+    modifier: Modifier, ui: MainUiState, busy: Boolean, openOverlaySettings: () -> Unit,
+    images: ComicImages, imageState: ComicImageProgress,
 ) {
     val context = LocalContext.current
     val app = (context.applicationContext as LiveCaptionApp).container
@@ -67,19 +71,34 @@ internal fun ComicScreen(
     val onlineAvailable = app.cloudCaptionClient.isAvailable
     var online by rememberSaveable { mutableStateOf(if (session.active) session.online else onlineAvailable) }
     var source by rememberSaveable { mutableStateOf(session.source) }
+    var imageMode by rememberSaveable { mutableStateOf(imageState.running || imageState.selected) }
     var confirm by remember { mutableStateOf(false) }
     // Keep the route shown in the consent dialog through the system screen picker.
     var consentedPersonalKey by rememberSaveable { mutableStateOf(false) }
+    var consentedDuration by rememberSaveable { mutableStateOf(ui.settings.duration) }
     var requestPending by rememberSaveable { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     val downloading = state.stage == OfflineModelStage.DOWNLOADING
     val ready = state.stage == OfflineModelStage.READY
-    val canChange = !session.active && !busy && !requestPending && !downloading
+    val canChange = !session.active && !imageState.running && !busy && !requestPending && !downloading
     val button = Modifier.fillMaxWidth().heightIn(min = 54.dp)
     val colors = MaterialTheme.colorScheme
 
-    LaunchedEffect(online, session.active) {
-        if (!online && !session.active && !models.isReady(pack)) models.refresh(pack)
+    LaunchedEffect(online, session.active, imageState.running) {
+        if (!online && !session.active && !imageState.running && !models.isReady(pack)) models.refresh(pack)
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            images.select(uris)
+            message = if (images.state.value.selected) "" else "이미지를 열 수 없습니다. 다시 선택하세요."
+        }
+    }
+    val pickImages = {
+        try {
+            picker.launch(arrayOf("image/*"))
+        } catch (_: RuntimeException) {
+            message = "이미지 선택 화면을 열 수 없습니다."
+        }
     }
     val capture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (!requestPending) return@rememberLauncherForActivityResult
@@ -87,12 +106,12 @@ internal fun ComicScreen(
         val grant = result.data
         message = when {
             result.resultCode != Activity.RESULT_OK || grant == null -> "화면 공유를 취소했습니다."
-            busy || ComicSession.active -> "다른 번역을 종료한 뒤 다시 시작해 주세요."
+            busy || ComicSession.active || images.running -> "다른 번역을 종료한 뒤 다시 시작해 주세요."
             !Settings.canDrawOverlays(context) -> "다른 앱 위에 표시 권한이 필요합니다."
             online && !app.cloudCaptionClient.accepts(consentedPersonalKey) -> "온라인 번역 설정이 바뀌었습니다. 다시 동의해 주세요."
             !online && !models.isReady(pack) -> "번역 모델을 확인해 주세요."
             else -> {
-                ComicSession.start(context, source, online, consentedPersonalKey, grant)
+                ComicSession.start(context, source, online, consentedPersonalKey, consentedDuration, grant)
                 ""
             }
         }
@@ -102,7 +121,15 @@ internal fun ComicScreen(
         Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 18.dp)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                ComicSample(source)
+                HomeChoices(listOf(false to "화면 번역", true to "이미지 번역"), imageMode, canChange) {
+                    imageMode = it
+                    message = ""
+                }
+                if (imageMode) {
+                    ComicImageStatus(imageState, canChange, pickImages)
+                } else {
+                    ComicSample(source)
+                }
                 Text("만화 원문", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 HomeChoices(comicSourceChoices.toList(), source, canChange) {
                     source = it
@@ -125,7 +152,7 @@ internal fun ComicScreen(
                     busy -> "음성 자막을 종료한 뒤 시작해 주세요."
                     online && !onlineAvailable -> "온라인 번역을 아직 사용할 수 없습니다. 기기 내 번역을 선택해 주세요."
                     online && ui.usesPersonalKey -> PERSONAL_COMIC_NOTICE
-                    online -> "화면은 기기에서 읽습니다. 인식한 대사만 번역 서비스를 거쳐 OpenAI로 보냅니다."
+                    online -> "이미지는 기기에서 읽고 대사만 번역 서비스를 거쳐 OpenAI로 보냅니다. 공용 서비스에는 Google Play 인증이 필요합니다."
                     downloading -> "모델을 받는 중입니다. 이 화면을 나가면 다운로드가 일시 중지됩니다."
                     ready -> "기기에 저장된 번역 모델을 사용합니다. 화면과 대사는 기기에서 처리합니다."
                     state.stage == OfflineModelStage.ERROR -> state.message ?: "번역 모델을 준비하지 못했습니다."
@@ -140,7 +167,7 @@ internal fun ComicScreen(
                     progress = { (state.downloadedBytes.toFloat() / state.totalBytes.coerceAtLeast(1)).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainer) {
+                if (!imageMode) Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainer) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("만화 앱을 전체 화면으로 열어 주세요.", fontWeight = FontWeight.Bold)
                         Text("스크롤을 멈추면 한국어가 말풍선에 표시됩니다. 번역문 위에서도 페이지를 넘기거나 확대할 수 있습니다.",
@@ -149,21 +176,27 @@ internal fun ComicScreen(
                             style = MaterialTheme.typography.bodyMedium)
                         Text("대사가 빠졌다면 다시 번역을 누르세요. 작은 글자를 확대해 다시 읽고, 새로 찾은 대사와 미번역 대사를 먼저 처리합니다.",
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                        Text("일시정지 중에는 사용 시간만 멈춥니다. 공유는 30분 후 끝나며 알림이나 이 화면에서도 종료할 수 있습니다. 캡처가 제한된 화면은 번역할 수 없습니다.",
+                        Text("일시정지 중에는 사용 시간만 멈춥니다. 화면 공유는 ${ui.settings.duration.label} 후 종료됩니다. 조작창, 알림 또는 이 화면에서 먼저 종료할 수 있습니다. 캡처가 제한된 화면은 번역할 수 없습니다.",
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                 }
-                val notice = message.ifBlank { if (session.active) "" else session.message }
+                val notice = message.ifBlank { if (session.active || imageMode) "" else session.message }
                 if (notice.isNotBlank()) Text(notice, color = colors.primary)
             }
             Box(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
                 when {
+                    imageState.running -> OutlinedButton(onClick = images::cancel, modifier = button) {
+                        Text("이미지 번역 중단")
+                    }
                     session.active -> OutlinedButton(onClick = { ComicSession.stop(context) }, modifier = button) {
                         Text("만화 번역 종료")
                     }
                     downloading -> OutlinedButton(onClick = models::cancel, modifier = button) {
                         Text("다운로드 일시 중지")
                     }
+                    imageMode && !imageState.selected -> Button(
+                        onClick = pickImages, enabled = canChange, modifier = button
+                    ) { Text("이미지 선택") }
                     !online && !ready -> Button(onClick = {
                         scope.launch { models.prepare(pack) }
                     }, enabled = canChange && state.stage != OfflineModelStage.CHECKING, modifier = button) {
@@ -172,14 +205,16 @@ internal fun ComicScreen(
                     online && !onlineAvailable -> Button(onClick = { online = false }, enabled = canChange, modifier = button) {
                         Text("기기 내 번역으로 전환")
                     }
-                    !ui.overlayPermissionGranted -> Button(onClick = openOverlaySettings, enabled = canChange, modifier = button) {
+                    !imageMode && !ui.overlayPermissionGranted -> Button(onClick = openOverlaySettings, enabled = canChange, modifier = button) {
                         Text("다른 앱 위에 표시 허용")
                     }
                     else -> Button(onClick = {
                         consentedPersonalKey = online && ui.usesPersonalKey
+                        consentedDuration = ui.settings.duration
                         confirm = true
                     }, enabled = canChange, modifier = button) {
-                        Text("만화 번역 시작", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(if (imageMode) "${imageState.total}장 번역하고 저장" else "만화 번역 시작",
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -187,22 +222,39 @@ internal fun ComicScreen(
     }
 
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text(if (online) "화면 인식과 대사 전송에 동의할까요?" else "만화 화면을 읽어도 될까요?") },
+        title = { Text(when {
+            imageMode -> "이미지 ${imageState.total}장을 번역하고 저장할까요?"
+            online -> "화면 인식과 대사 전송에 동의할까요?"
+            else -> "만화 화면을 읽어도 될까요?"
+        }) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("만화 앱 하나만 공유해 주세요. 전체 화면을 선택하면 다른 앱과 알림에 있는 글자도 읽힐 수 있습니다.")
+                if (imageMode) {
+                    Text("선택한 이미지만 읽고, 번역한 이미지는 갤러리의 LiveTranscribe 앨범에 PNG로 저장합니다. 원본은 그대로 남습니다.")
+                } else {
+                    Text("만화 앱 하나만 공유해 주세요. 전체 화면을 선택하면 다른 앱과 알림에 있는 글자도 읽힐 수 있습니다.")
+                }
                 Text(when {
                     !online -> "문자 인식과 번역은 기기에서 처리합니다. 화면 이미지와 대사를 서버로 보내지 않습니다."
                     consentedPersonalKey -> PERSONAL_COMIC_NOTICE
                     else -> "인식된 외국어와 언어 설정, 인증 정보를 번역 서버로 전송합니다. OpenAI에는 번역할 글자와 언어 정보가 전달됩니다. 화면 이미지는 보내지 않습니다."
                 })
                 Text("문자 인식에는 Google ML Kit를 사용합니다. 기기와 앱 정보, 처리 시간 등 진단 정보가 Google로 전송될 수 있습니다.")
-                Text("마이크는 사용하지 않습니다. 화면과 대사는 파일이나 기록에 저장하지 않습니다. 30분 후 공유가 종료됩니다.")
+                if (imageMode) {
+                    Text("큰 이미지는 줄여서 저장할 수 있습니다. 최대 ${consentedDuration.label} 동안 처리하며 중단해도 저장한 이미지는 남습니다.")
+                } else {
+                    Text("마이크는 사용하지 않습니다. 화면과 대사는 파일이나 기록에 저장하지 않습니다. 일시정지 시간을 포함해 ${consentedDuration.label} 후 공유가 종료됩니다.")
+                }
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 confirm = false
+                if (imageMode) {
+                    message = if (canChange && images.start(source, online, consentedPersonalKey, consentedDuration)) ""
+                        else "번역 설정을 확인하고 다시 시작해 주세요."
+                    return@TextButton
+                }
                 val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 requestPending = true
                 try {
@@ -211,9 +263,44 @@ internal fun ComicScreen(
                     requestPending = false
                     message = "화면 공유를 시작하지 못했습니다."
                 }
-            }) { Text("동의하고 화면 선택") }
+            }) { Text(if (imageMode) "동의하고 번역" else "동의하고 화면 선택") }
         },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("취소") } })
+}
+
+@Composable
+private fun ComicImageStatus(state: ComicImageProgress, canChange: Boolean, pickImages: () -> Unit) {
+    val title = when {
+        state.running -> "이미지 번역 중"
+        state.selected -> "이미지 ${state.total}장 선택됨"
+        state.end == null -> "만화 이미지를 여러 장 선택하세요"
+        state.end == ImageEnd.COMPLETE && state.saved == state.total && state.partial == 0 -> "저장 완료"
+        state.end == ImageEnd.COMPLETE -> "처리 결과"
+        else -> "번역 중단"
+    }
+    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    if (state.running) {
+        LinearProgressIndicator(progress = { state.processed.toFloat() / state.total },
+            modifier = Modifier.fillMaxWidth())
+    }
+    if (state.running || state.end != null) Text(state.summary, style = MaterialTheme.typography.bodyMedium)
+    val detail = when (state.end) {
+        ImageEnd.AUTH -> "온라인 인증을 확인하거나 기기 내 번역으로 다시 시도하세요."
+        ImageEnd.BUSY -> "온라인 요청이 많습니다. 잠시 후 다시 시도하세요."
+        ImageEnd.STORAGE -> "저장 공간과 사진 저장 설정을 확인하세요."
+        ImageEnd.ENGINE -> "이 기기에서 문자 인식이나 번역을 시작할 수 없습니다."
+        ImageEnd.CANCELLED -> "중단하기 전에 저장한 이미지는 그대로 남습니다."
+        ImageEnd.EXPIRED -> "설정한 번역 시간이 끝났습니다. 저장된 이미지는 갤러리에 남습니다."
+        ImageEnd.COMPLETE -> if (state.saved > 0) "갤러리의 LiveTranscribe 앨범에서 확인하세요."
+            else "저장한 이미지가 없습니다. 원문 언어와 이미지 상태를 확인하세요."
+        null -> "말풍선에 한국어를 입혀 갤러리의 LiveTranscribe 앨범에 한 장씩 저장합니다. 화면 공유는 필요하지 않습니다."
+    }
+    Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (state.selected) {
+        OutlinedButton(onClick = pickImages, enabled = canChange, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text("다시 선택")
+        }
+    }
 }
 
 @Composable

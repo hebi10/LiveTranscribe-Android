@@ -9,6 +9,7 @@ import org.json.JSONObject
 internal const val COMIC_REQUEST_ITEMS = 12
 internal const val COMIC_LINE_CHARS = 180
 internal const val COMIC_REQUEST_CHARS = 1200
+internal const val COMIC_MAX_RETRY_MS = 30 * 60_000L
 
 internal class ComicAuthBlocked : java.io.IOException()
 

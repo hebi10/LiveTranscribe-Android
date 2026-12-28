@@ -19,12 +19,14 @@ import com.charles.livecaptionn.settings.AppThemeMode
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
+import com.charles.livecaptionn.settings.TranslationDuration
 import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.BubbleSide
 import com.charles.livecaptionn.settings.BubbleCaptionOptions
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.cloud.OpenAiKeyResult
 import com.charles.livecaptionn.comic.ComicSession
+import com.charles.livecaptionn.comic.ComicImages
 import com.charles.livecaptionn.speech.RecognitionStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +44,7 @@ class MainViewModel(
 ) : AndroidViewModel(application) {
     private val mutable = MutableStateFlow(MainUiState())
     private val captionSelection = CaptionSelection(container.settingsRepository)
+    internal val comicImages = ComicImages(application, container, viewModelScope)
 
     internal val canRepairPlay get() = container.cloudCaptionClient.canRepairPlay
     internal fun repairPlay(activity: android.app.Activity, done: (Boolean) -> Unit) =
@@ -170,6 +173,16 @@ class MainViewModel(
         }
     }
 
+    fun selectDuration(duration: TranslationDuration) {
+        viewModelScope.launch {
+            captionSelection.update {
+                val runtime = container.runtimeStore.state.value
+                if (runtime.running || runtime.stopping || ComicSession.active || comicImages.running) it
+                else it.copy(duration = duration)
+            }
+        }
+    }
+
     fun selectAudioSource(source: AudioSource) {
         if (container.runtimeStore.state.value.running) return
         viewModelScope.launch {
@@ -223,7 +236,7 @@ class MainViewModel(
 
     private fun changeApiKey(operation: suspend () -> OpenAiKeyResult) {
         val runtime = container.runtimeStore.state.value
-        if (mutable.value.openAiKeyBusy || runtime.running || runtime.stopping || ComicSession.active) return
+        if (mutable.value.openAiKeyBusy || runtime.running || runtime.stopping || ComicSession.active || comicImages.running) return
         mutable.value = mutable.value.copy(openAiKeyBusy = true, openAiKeyError = null)
         viewModelScope.launch {
             try {
