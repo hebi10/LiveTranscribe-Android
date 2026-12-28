@@ -5,6 +5,25 @@ import kotlin.math.roundToInt
 data class OverlayGeometry(val x: Int, val y: Int, val width: Int, val height: Int)
 data class OverlayBounds(val left: Int, val top: Int, val right: Int, val bottom: Int)
 
+internal data class OverlayMenuLayout(val window: OverlayGeometry, val height: Int, val below: Boolean)
+
+/** Keep the bottom of the compact caption area, including its menu button, at the same screen Y. */
+internal fun placeOverlayMenu(
+    compact: OverlayGeometry, bounds: OverlayBounds, desiredHeight: Int, minCaptionHeight: Int,
+): OverlayMenuLayout {
+    val spaceBelow = (bounds.bottom - compact.y - compact.height).coerceAtLeast(0)
+    val spaceAbove = (compact.y - bounds.top).coerceAtLeast(0)
+    val roomAbove = spaceAbove + (compact.height - minCaptionHeight).coerceAtLeast(0)
+    val below = spaceBelow >= minOf(desiredHeight, roomAbove)
+    val height = minOf(desiredHeight, if (below) spaceBelow else roomAbove)
+    val growth = if (below) height else minOf(height, spaceAbove)
+    return OverlayMenuLayout(
+        compact.copy(y = if (below) compact.y else compact.y - growth, height = compact.height + growth),
+        height,
+        below,
+    )
+}
+
 /** Positions use screen pixels; the normal window size is retained in the settings' dp units. */
 data class OverlayGeometryPreference(val x: Int, val y: Int, val widthDp: Int, val heightDp: Int) {
     fun atDensity(density: Float) = OverlayGeometry(

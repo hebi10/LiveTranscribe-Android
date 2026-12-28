@@ -51,6 +51,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -247,6 +248,10 @@ class OverlayWindowCaptureTest {
         var stopCount = 0
         var pauseCount = 0
         var minimized = false
+        lateinit var menuButton: View
+        lateinit var menuPosition: List<Int>
+
+        fun position(view: View) = IntArray(2).also(view::getLocationOnScreen).toList()
 
         fun assertFullyVisible(root: View, text: String) {
             val label = root.visibleOverlayChildren().filterIsInstance<TextView>().first { it.text.toString() == text }
@@ -319,14 +324,15 @@ class OverlayWindowCaptureTest {
                 assertTrue(resume.performClick())
                 assertEquals(2, pauseCount)
                 val pause = requireNotNull(visibleOverlayAction("자막 일시정지"))
-                val expand = requireNotNull(visibleOverlayAction("자막 조작 펼치기"))
+                menuButton = requireNotNull(visibleOverlayAction("자막 조작 펼치기"))
+                menuPosition = position(menuButton)
                 val surface = (pause.parent.parent as View).background as GradientDrawable
                 assertEquals(0, stopCount)
                 assertEquals(null, visibleOverlayAction("번역 종료"))
-                assertEquals(null, visibleOverlayAction("자막 접기"))
+                assertEquals(null, visibleOverlayAction("자막 조작 접기"))
                 val resize = requireNotNull(visibleOverlayAction("끌어서 자막 창 크기 조절"))
                 val minTarget = (pause.resources.displayMetrics.density * 48).roundToInt()
-                for (button in listOf(pause, expand, resize)) {
+                for (button in listOf(pause, menuButton, resize)) {
                     assertTrue(button.width >= minTarget && button.height >= minTarget)
                 }
                 assertTrue(resize.createAccessibilityNodeInfo().actionList.any {
@@ -336,13 +342,25 @@ class OverlayWindowCaptureTest {
                     controller!!.update(active.copy(opacity = opacity))
                     assertEquals((opacity * 255).roundToInt(), Color.alpha(requireNotNull(surface.color).defaultColor))
                 }
-                assertTrue(expand.performClick())
+                assertTrue(menuButton.performClick())
                 assertTrue(prefs.value.overlayControlsExpanded)
                 controller!!.update(paused)
             }
             capture(output, "08-popup-expanded.png")
             activity.scenario.onActivity {
-                val rows = listOf(listOf("자막 접기", "자막 다시 시작", "번역 종료"),
+                val collapse = requireNotNull(visibleOverlayAction("자막 조작 접기"))
+                assertSame(menuButton, collapse)
+                assertEquals(menuPosition, position(collapse))
+                assertEquals("메뉴 닫기", (collapse as TextView).text.toString())
+                assertEquals(null, visibleOverlayAction("자막 조작 펼치기"))
+                requireNotNull(visibleOverlayAction("끌어서 자막 창 크기 조절"))
+                val resume = requireNotNull(visibleOverlayAction("자막 다시 시작"))
+                assertEquals(menuPosition[1], position(resume)[1])
+                assertTrue(collapse.performClick())
+                assertFalse(prefs.value.overlayControlsExpanded)
+                assertSame(menuButton, visibleOverlayAction("자막 조작 펼치기"))
+                assertTrue(menuButton.performClick())
+                val rows = listOf(listOf("자막 접기", "번역 종료"),
                     listOf("원문 표시", "시청 집중 모드 켜기", "자막 목록으로 전환"))
                 val positions = rows.map { row ->
                     row.map { description ->
@@ -397,6 +415,26 @@ class OverlayWindowCaptureTest {
             activity.scenario.onActivity {
                 val badge = requireNotNull(visibleOverlayAction("재생 소리 대기 중"))
                 assertFullyVisible(badge.rootView, "소리가 들리면 자동으로 인식합니다")
+                prefs.value = prefs.value.copy(overlayY = Int.MAX_VALUE)
+                controller!!.update(active)
+            }
+            instrumentation.waitForIdleSync()
+            activity.scenario.onActivity {
+                assertSame(menuButton, visibleOverlayAction("자막 조작 펼치기"))
+                menuPosition = position(menuButton)
+                assertTrue(menuButton.performClick())
+            }
+            instrumentation.waitForIdleSync()
+            activity.scenario.onActivity {
+                val collapse = requireNotNull(visibleOverlayAction("자막 조작 접기"))
+                assertSame(menuButton, collapse)
+                assertEquals(menuPosition, position(collapse))
+                val stop = requireNotNull(visibleOverlayAction("번역 종료"))
+                assertTrue("The menu should open above the action row at the bottom", position(stop)[1] < menuPosition[1])
+                assertTrue(collapse.performClick())
+                assertFalse(prefs.value.overlayControlsExpanded)
+                assertSame(menuButton, visibleOverlayAction("자막 조작 펼치기"))
+                prefs.value = prefs.value.copy(overlayY = defaults.overlayY)
                 minimized = true
                 controller!!.update(active.copy(controlsExpanded = true, minimized = true))
             }

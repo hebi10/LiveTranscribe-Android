@@ -12,23 +12,22 @@ class OverlayLanguageSuggestionTest {
         assertEquals(CaptionPhase.STOPPING.label, overlayStatusLabel(ui.copy(stopping = true, phase = CaptionPhase.STOPPING)))
     }
 
-    @Test fun recommendationAddsTemporaryHeightOnlyWhileExpanded() {
+    @Test fun recommendationUsesTheMenuOnlyWhileExpandedAndVisible() {
         val ui = OverlayUiState(suggestedLanguageCode = "ja")
-        assertNull(overlayExpandedMinHeightDp(ui))
-        assertNull(overlayExpandedMinHeightDp(ui.copy(controlsExpanded = true, minimized = true)))
-        assertEquals(300, overlayExpandedMinHeightDp(ui.copy(controlsExpanded = true)))
-        assertEquals(220, overlayExpandedMinHeightDp(ui.copy(controlsExpanded = true, suggestedLanguageCode = null)))
+        assertFalse(overlayChromeState(ui, followingLatest = true).expandedControls)
+        val expanded = ui.copy(controlsExpanded = true)
+        assertTrue(overlayChromeState(expanded, followingLatest = true).expandedControls)
+        assertFalse(overlayChromeState(expanded.copy(minimized = true), followingLatest = true).expandedControls)
     }
 
     @Test fun suggestionExpansionDoesNotOverwriteTheUsersCompactHeight() {
         val preferred = OverlayGeometry(0, 0, 220, 160)
         val geometry = OverlayGeometryState(preferred)
         val bounds = OverlayBounds(0, 0, 400, 800)
-        val ui = OverlayUiState(controlsExpanded = true, suggestedLanguageCode = "ja")
-        assertEquals(300, geometry.display(bounds, 220, 108,
-            expandedMinHeight = overlayExpandedMinHeightDp(ui)).height)
+        val compact = geometry.display(bounds, 220, 108)
+        val menu = placeOverlayMenu(compact, bounds, desiredHeight = 180, minCaptionHeight = 140)
+        assertEquals(340, menu.window.height)
         assertEquals(preferred, geometry.preferred)
-        assertEquals(160, geometry.display(bounds, 220, 108,
-            expandedMinHeight = overlayExpandedMinHeightDp(ui.copy(controlsExpanded = false))).height)
+        assertEquals(compact, geometry.display(bounds, 220, 108))
     }
 }
