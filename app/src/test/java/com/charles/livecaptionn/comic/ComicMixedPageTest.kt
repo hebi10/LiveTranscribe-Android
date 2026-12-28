@@ -9,6 +9,36 @@ class ComicMixedPageTest {
     private val en = ComicBlock("WAIT FOR ME!", 80, 480, 430, 536)
     private val han = ComicBlock("手紙", 300, 720, 355, 829)
 
+    @Test fun zoomedRubyOverridesEarlierChineseGuessOnTheSameBubble() = runTest {
+        val calls = mutableListOf<String>()
+        val translator = ComicTranslation(true, "auto") { lang, texts ->
+            calls += lang
+            texts.map { if (lang == "ja") "편지" else "화장지" }
+        }
+        translator.run(listOf(han)) { }
+        var corrected = ""
+        translator.run(listOf(han.copy(hasFurigana = true)), refresh = true, missingOnly = true) {
+            corrected = it.single().text
+        }
+        assertEquals(listOf("zh", "ja"), calls)
+        assertEquals("편지", corrected)
+        translator.run(listOf(han), refresh = true, missingOnly = true) { corrected = it.single().text }
+        assertEquals("편지", corrected)
+        assertEquals(2, calls.size)
+    }
+
+    @Test fun kanjiRetainJapaneseHintButPronunciationIsNeverSent() = runTest {
+        val calls = mutableListOf<Pair<String, List<String>>>()
+        for (source in listOf("auto", "zh")) {
+            val translator = ComicTranslation(true, source) { lang, texts ->
+                calls += lang to texts
+                texts.map { "편지" }
+            }
+            translator.run(listOf(han.copy(hasFurigana = true))) { }
+        }
+        assertEquals(listOf("ja" to listOf("手紙"), "zh" to listOf("手紙")), calls)
+    }
+
     @Test fun autoRoutesEachBalloonAndPreservesReadingOrderAndRepeatedPositions() = runTest {
         val copy = ja.copy(top = 1050, bottom = 1215)
         val blocks = readComicPage("auto", 1080, 1920, false) { _, _ -> listOf(en, copy, han, ja) }
@@ -132,6 +162,52 @@ class ComicMixedPageTest {
         service.run(listOf(en)) { fail("Do not obscure original") }
         service.run(listOf(en)) { assertEquals("기다려!", it.single().text) }
         assertEquals(2, requests)
+    }
+
+    @Test fun nonKoreanParaphraseNeverCoversTheArtAndOnlyThatReplyIsRetried() = runTest {
+        val calls = mutableListOf<List<String>>()
+        val service = ComicTranslation(true, "auto") { _, texts ->
+            calls += texts
+            texts.map { if (it != "WAIT!") "가자!" else if (calls.size == 1) "Please wait." else "기다려!" }
+        }
+        val page = listOf(en.copy(text = "GO!"), en.copy(text = "WAIT!"))
+        var shown = emptyList<ComicBlock>()
+        val result = service.run(page) { shown = it }
+        assertEquals(1, result.untranslated)
+        assertEquals(1, result.nonKorean)
+        assertEquals(listOf("가자!"), shown.map { it.text })
+        service.run(page, refresh = true, missingOnly = true) { shown = it }
+        assertEquals(listOf("WAIT!"), calls.last())
+        assertEquals(listOf("가자!", "기다려!"), shown.map { it.text })
+    }
+
+    @Test fun unambiguousNamesAcronymsAndNumbersRemainVisibleWithoutCountingAsFailures() = runTest {
+        val service = ComicTranslation(true, "auto") { _, texts -> texts }
+        val retained = listOf("Dr. Brown", "NASA", "007", "U.S.A.").map { en.copy(text = it) }
+        val page = retained + listOf("WAIT", "GO", "NO").map { en.copy(text = it) }
+        val result = service.run(page) { fail("Do not obscure the original") }
+        assertEquals(3, result.untranslated)
+        assertEquals(0, result.nonKorean)
+        assertEquals(4, result.retained)
+        val cached = service.run(retained) { fail() }
+        assertEquals(0, cached.requested)
+        assertEquals(0, cached.untranslated)
+        assertEquals(4, cached.retained)
+    }
+
+    @Test fun aRegionRetryReusesTheDisplayedJapaneseWordEvenIfItsKanaHintWasCroppedOut() = runTest {
+        val calls = mutableListOf<String>()
+        val service = ComicTranslation(true, "auto") { language, texts ->
+            calls += language
+            texts.map { if (language == "ja") "편지" else "화장지" }
+        }
+        service.run(listOf(ja, han)) {}
+        val crop = listOf(han.copy(left = han.left + 1))
+        val result = service.run(crop, refresh = true, missingOnly = true) {
+            assertEquals(listOf(crop.single().copy(text = "편지")), it)
+        }
+        assertEquals(0, result.requested)
+        assertEquals(listOf("ja"), calls)
     }
 
     @Test fun cancelledOrRejectedSecondLanguageKeepsTheCompletedFirstOne() = runTest {

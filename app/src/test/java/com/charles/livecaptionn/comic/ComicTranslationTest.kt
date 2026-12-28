@@ -18,7 +18,7 @@ class ComicTranslationTest {
                                            autoDetect: Boolean): String {
                 assertEquals("ko", targetCode)
                 assertFalse(autoDetect)
-                return "$sourceCode $text"
+                return "번역 $sourceCode $text"
             }
         }
         val translator = offlineComicTranslation(this, repository, "auto")
@@ -33,7 +33,7 @@ class ComicTranslationTest {
             translator.run(page) { result = it }
             seen += result.map { it.text }
         }
-        assertEquals(listOf("ja 手紙", "ja ここに来て！", "en Go!", "zh 手紙", "zh 你在做什么？"), seen)
+        assertEquals(listOf("번역 ja 手紙", "번역 ja ここに来て！", "번역 en Go!", "번역 zh 手紙", "번역 zh 你在做什么？"), seen)
     }
 
     @Test fun retryRefreshesOnlyThisPageWithoutLosingTheRestOfTheCache() = runTest {
@@ -100,6 +100,91 @@ class ComicTranslationTest {
         assertTrue(retry.exceptionOrNull() is IllegalStateException)
         translator.run(page) { assertEquals(listOf("가!", "기다려!"), it.map { b -> b.text }) }
         assertEquals(4, calls)
+    }
+
+    @Test fun aFailedMissingOnlyRetryKeepsEverySuccessfulBatchForTheNextRetry() = runTest {
+        val page = List(25) { i -> first.copy(text = "Speech $i", top = i) }
+        val requests = mutableListOf<List<String>>()
+        val translator = ComicTranslation(true, "en") { _, texts ->
+            requests += texts
+            if (requests.size in listOf(2, 4)) throw java.io.IOException()
+            texts.map { "번역 $it" }
+        }
+        repeat(2) { attempt ->
+            val failure = runCatching {
+                translator.run(page, refresh = attempt > 0, missingOnly = attempt > 0) {}
+            }.exceptionOrNull()
+            assertTrue(failure is java.io.IOException)
+        }
+        var shown = emptyList<ComicBlock>()
+        val result = translator.run(page, refresh = true, missingOnly = true) { shown = it }
+        assertEquals(listOf(12, 12, 12, 1, 1), requests.map { it.size })
+        assertEquals(listOf("Speech 24"), requests.last())
+        assertEquals(1, result.requested)
+        assertEquals(page.map { it.copy(text = "번역 ${it.text}") }, shown)
+    }
+
+    @Test fun repeatedShortRepliesFollowTheirOwnContextAcrossPagesAndWithinOnePage() = runTest {
+        val right = second.copy(text = "Right!")
+        val turn = first.copy(text = "Which way should I turn?")
+        val agreement = first.copy(text = "So we agree on this?")
+        val requests = mutableListOf<List<String>>()
+        val translator = ComicTranslation(true, "en") { _, texts ->
+            requests += texts
+            texts.mapIndexed { i, text ->
+                when (text) {
+                    turn.text -> "어디로 돌죠?"
+                    agreement.text -> "우리 의견이 같은 거지?"
+                    else -> if (texts.getOrNull(i - 1) == turn.text) "오른쪽!" else "맞아!"
+                }
+            }
+        }
+        val a = listOf(turn, right)
+        val b = listOf(agreement.copy(top = 210, bottom = 280), right.copy(top = 310, bottom = 380))
+        var shown = emptyList<ComicBlock>()
+        translator.run(a) { shown = it }
+        assertEquals("오른쪽!", shown.last().text)
+        translator.run(b) { shown = it }
+        assertEquals("맞아!", shown.last().text)
+        translator.run(a.map { it.copy(top = it.top + 100, bottom = it.bottom + 100) }) { shown = it }
+        assertEquals("오른쪽!", shown.last().text)
+        assertEquals(2, requests.size)
+        translator.clear()
+        translator.run(a + b) { shown = it }
+        assertEquals((a + b).map { it.text }, requests.last())
+        assertEquals(listOf("오른쪽!", "맞아!"), listOf(shown[1].text, shown[3].text))
+        val crop = listOf(b.last().copy(top = 312, bottom = 382))
+        val retry = translator.run(crop, refresh = true, missingOnly = true) { shown = it }
+        assertEquals(0, retry.requested)
+        assertEquals("맞아!", shown.single().text)
+    }
+
+    @Test fun shortAnswerStaysWithItsQuestionAtTheBatchBoundary() = runTest {
+        val page = List(11) { first.copy(text = "Speech $it") } +
+            listOf(first.copy(text = "Where do I turn?"), second.copy(text = "Right!"))
+        val requests = mutableListOf<List<String>>()
+        val translator = ComicTranslation(true, "en") { _, texts ->
+            validateComicInput("en", texts)
+            requests += texts
+            texts.map { "번역" }
+        }
+        translator.run(page) {}
+        assertEquals(listOf("Where do I turn?", "Right!"), requests.last())
+        assertEquals(page.map { it.text }, requests.flatten())
+    }
+
+    @Test fun aFullRefreshWithAnInvalidKoreanReplacementDoesNotChangeTheGoodCache() = runTest {
+        var calls = 0
+        val translator = ComicTranslation(true, "en") { _, _ ->
+            if (++calls == 1) listOf("가!", "기다려!") else listOf("가자!", "Hold up!")
+        }
+        val page = listOf(first, second)
+        translator.run(page) {}
+        assertEquals(1, translator.run(page, refresh = true) {}.nonKorean)
+        var shown = emptyList<ComicBlock>()
+        translator.run(page) { shown = it }
+        assertEquals(listOf("가!", "기다려!"), shown.map { it.text })
+        assertEquals(2, calls)
     }
 
     @Test fun serverWaitIsNeverOverriddenByThePageBusyRetry() = runTest {
@@ -246,13 +331,13 @@ class ComicTranslationTest {
         val translator = ComicTranslation(true, "en") { language, texts ->
             comicRequest(language, texts, "c5b5327f-f45c-46ef-b91c-2c9fc7e1b56b")
             batches += texts.size
-            texts.map { it.first().toString() }
+            texts.map { "번역" + it.first() }
         }
         translator.run(listOf(second, paragraph)) { displays += it }
         assertEquals(listOf(7, 1), batches)
-        val short = second.copy(text = "W")
+        val short = second.copy(text = "번역W")
         assertEquals(listOf(short), displays.first())
-        assertEquals(listOf(short, paragraph.copy(text = "a b c d e f g")), displays.last())
+        assertEquals(listOf(short, paragraph.copy(text = "번역a 번역b 번역c 번역d 번역e 번역f 번역g")), displays.last())
         assertEquals(2, displays.size)
     }
 

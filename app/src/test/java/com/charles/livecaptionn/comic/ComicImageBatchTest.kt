@@ -6,6 +6,57 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ComicImageBatchTest {
+    @Test fun intentionalOriginalsNeedNoRetryButInvalidTranslationsDo() = runTest {
+        val result = runComicImageBatch(2, {}) { if (it == 1) ImageResult.ORIGINAL else ImageResult.NO_KOREAN }
+        assertEquals(listOf(2), result.retryPages)
+        assertEquals(0, result.saved)
+        assertTrue(result.summary.contains("원문 유지 1장"))
+        assertTrue(result.summary.contains("한국어 없음 1장"))
+    }
+
+    @Test fun everyProblemCanBeFoundEvenInALongBatch() = runTest {
+        val state = runComicImageBatch(14, {}) { if (it == 2) ImageResult.SAVED else ImageResult.NO_TEXT }
+        assertEquals((1..14).filterNot { it == 2 }, state.problemPages)
+        assertTrue(state.summary.contains("글자를 찾지 못함"))
+    }
+
+    @Test fun longStripsKeepSmallLetteringAtOriginalWidth() {
+        for ((w, h) in listOf(750 to 16000, 1080 to 30000, 1920 to 9123)) {
+            val strips = comicStrips(w, h)
+            assertTrue(strips.size > 1)
+            assertEquals(0, strips.first().start)
+            assertEquals(h, strips.last().end)
+            assertEquals(h, strips.sumOf { it.end - it.start })
+            assertTrue(strips.all { (it.bottom - it.top) * w <= 4_800_000 })
+            assertTrue(strips.zipWithNext().all { (a, b) -> a.end == b.start && a.bottom > b.top })
+        }
+        assertTrue(comicStrips(1080, 1920).isEmpty())
+    }
+
+    @Test fun interruptedBatchRetriesProblemsOnlyKeepingSourceIndices() = runTest {
+        val interrupted = runComicImageBatch(5, {}) {
+            when (it) {
+                1 -> ImageResult.NO_TEXT
+                2 -> ImageResult.PARTIAL
+                3 -> ImageResult.SAVED
+                else -> throw ComicWriteFailure()
+            }
+        }
+        assertEquals(listOf(1, 2, 4, 5), interrupted.retryPages)
+        val called = mutableListOf<Int>()
+        val finished = runComicImageBatch(5, {}, interrupted) {
+            called += it
+            if (it == 2) ImageResult.FAILED else ImageResult.SAVED
+        }
+        assertEquals(listOf(1, 2, 4, 5), called)
+        assertEquals(5, finished.saved)
+        assertEquals(1, finished.partial)
+        assertEquals(listOf(2), finished.retryPages)
+        assertEquals(5, finished.processed)
+        assertEquals(4, finished.planned)
+        assertEquals(4, finished.attempted)
+    }
+
     @Test fun importedImagesKeepEdgeDialogueWhileLiveScreenStillExcludesSystemBars() = runTest {
         val edge = listOf(ComicBlock("Go!", 10, 1, 90, 35), ComicBlock("Wait!", 52, 1170, 170, 1200))
         val live = readComicPage("en", 800, 1200, false) { _, _ -> edge }

@@ -95,6 +95,21 @@ class ComicFramesTest {
         }
     }
 
+    @Test fun selectionReadsOnlyItsCropAndReturnsFullPageCoordinates() = kotlinx.coroutines.runBlocking {
+        val page = android.graphics.Bitmap.createBitmap(800, 1200, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            page.eraseColor(Color.WHITE)
+            val result = page.readComicRegion(ComicBox(200, 100, 550, 300)) { crop ->
+                assertEquals(350, crop.width)
+                assertEquals(200, crop.height)
+                listOf(ComicBlock("手紙", 12, 10, 60, 40, hasFurigana = true))
+            }.single()
+            assertTrue(result.hasFurigana)
+            assertEquals(listOf(212, 110, 260, 140), listOf(result.left, result.top, result.right, result.bottom))
+            assertFalse(page.isRecycled)
+        } finally { page.recycle() }
+    }
+
     @Test fun recoverablePageErrorsAllowATapToRereadTheOriginalWithoutEndingSharing() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext

@@ -126,6 +126,17 @@ class UiGap07FinalCaptureTest {
             assertTrue("The home choice must fit on a single line in $name ($label)", layouts.isNotEmpty() &&
                 layouts.all { it.lineCount == 1 && !it.isLineEllipsized(0) })
         }
+        if (name.startsWith("compact-")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            val summary = compose.onNodeWithText("자동 감지 · ", substring = true, useUnmergedTree = true)
+            summary.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val visibleHeight = summary.fetchSemanticsNode().boundsInRoot.height
+            val sizes = layouts.joinToString { layout ->
+                "${layout.size}, lines=${layout.lineCount}, width=${layout.didOverflowWidth}, height=${layout.didOverflowHeight}"
+            }
+            assertTrue("Show the entire settings summary above the start button in $name ($sizes, visible=$visibleHeight)",
+                layouts.isNotEmpty() && layouts.all { !it.hasVisualOverflow && it.size.height <= visibleHeight + 1f })
+        }
         take("home")
 
         compose.onNodeWithContentDescription("설정").performClick()

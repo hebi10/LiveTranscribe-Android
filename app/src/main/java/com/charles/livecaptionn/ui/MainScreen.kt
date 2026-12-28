@@ -209,9 +209,9 @@ fun MainScreen(
     val contentWidth = if (lowHeight && with(density) { window.width.toDp() >= 656.dp }) 860.dp else 704.dp
     val titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
     val compactStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-    val title = if (atTabs) HomePage.HOME.title else page.title
+    val title = if (page == HomePage.COMIC) "만화 번역기" else page.title
     val duration = ui.settings.duration
-    val durationLabel = "${duration.minutes}분"
+    val durationLabel = duration.label
     val durationStyle = MaterialTheme.typography.labelLarge
     val canSetTime = !sessionBusy && !comic.active && !imageState.running
     val measurer = rememberTextMeasurer()
@@ -311,7 +311,7 @@ fun MainScreen(
                                 Text(durationLabel, style = durationStyle, modifier = Modifier.padding(start = 4.dp))
                             }
                             IconButton(onClick = onHistory) {
-                                Icon(Icons.Outlined.History, "번역 기록")
+                                Icon(Icons.Outlined.History, if (home) "번역 기록" else "기기 내 음성 번역 기록")
                             }
                             IconButton(onClick = { page = HomePage.SETTINGS }, enabled = !startPending) {
                                 Icon(Icons.Outlined.Settings, "설정")
@@ -323,14 +323,20 @@ fun MainScreen(
                         // text box can round fractional glyph advances down by a pixel.
                         PrimaryTabRow(selectedTabIndex = if (home) 0 else 1) {
                             Tab(selected = home, onClick = { switchTab(HomePage.HOME) },
+                                selectedContentColor = MaterialTheme.colorScheme.primary,
+                                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text("영상 번역", modifier = Modifier.fillMaxWidth(),
+                                    fontWeight = if (home) FontWeight.Bold else FontWeight.Medium,
                                     textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall)
                             }
                             Tab(selected = !home, onClick = { switchTab(HomePage.COMIC) },
+                                selectedContentColor = MaterialTheme.colorScheme.primary,
+                                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 enabled = !startPending && ui.activeModelDownload == null,
                                 modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text("만화 번역", modifier = Modifier.fillMaxWidth(),
+                                    fontWeight = if (!home) FontWeight.Bold else FontWeight.Medium,
                                     textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall)
                             }
                         }
@@ -476,7 +482,7 @@ fun MainScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     SettingToggle("이 기기에만 저장", ui.settings.saveHistory,
                                         viewModel::updateSaveHistory)
-                                    Text("오프라인 번역 기록 · 기본 꺼짐\n최대 500개, 꺼도 기존 기록 유지",
+                                    Text("기기 내 음성 번역 기록 · 기본 꺼짐\n최대 500개, 꺼도 기존 기록 유지",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     OutlinedButton(
@@ -486,7 +492,7 @@ fun MainScreen(
                                     ) { Text("저장된 번역 기록 관리") }
                             }
                         }
-                        Text("만화 번역은 화면을 기기에서 읽습니다. 온라인 번역에 동의하면 인식한 글자를 전송합니다. 화면과 대사는 기록에 저장하지 않습니다.")
+                        Text("만화는 기기에서 읽고 온라인 번역에 동의할 때만 인식한 글자를 전송합니다. 화면과 대사는 기록에 저장하지 않습니다. 저장한 이미지는 갤러리의 LiveTranscribe 앨범에서 확인하세요.")
                         Text("오프라인 자막은 기기에서 처리합니다. 온라인 자막은 매번 동의를 받고 개인 키로 OpenAI에 직접 연결하거나 공용 서비스를 거칩니다. 온라인 자막은 기록에 저장하지 않으며 음성·자막을 광고·결제 요청에 포함하지 않습니다.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -617,7 +623,9 @@ fun MainScreen(
                         ui.usesPersonalKey -> "개인 키 · 유료"
                         else -> "공용 온라인"
                     }
-                    DetailsButton("$languageLabel · $processing", expanded) {
+                    val summaryLanguage = if (density.fontScale > 1.25f) languageLabel.removePrefix("언어 ")
+                        else languageLabel
+                    DetailsButton("$summaryLanguage · $processing", expanded) {
                         expanded = !expanded
                         scrollToDetails = expanded
                     }

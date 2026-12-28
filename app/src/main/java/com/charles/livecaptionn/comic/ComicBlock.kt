@@ -5,4 +5,6 @@ internal data class ComicBlock(
     val text: String,
     val left: Int, val top: Int, val right: Int, val bottom: Int,
     val dark: Boolean = false,
+    val background: Int? = null,
+    val hasFurigana: Boolean = false,
 )

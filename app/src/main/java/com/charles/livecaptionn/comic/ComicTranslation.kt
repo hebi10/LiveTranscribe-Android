@@ -52,31 +52,63 @@ private fun comicParts(text: String): List<String> {
     return parts
 }
 
-private fun comicBatches(texts: List<String>, online: Boolean): List<List<String>> {
-    if (!online) return texts.chunked(1)
-    val batches = mutableListOf<List<String>>()
+private fun comicBatches(pieces: List<Piece>, online: Boolean): List<List<Piece>> {
+    if (!online) return pieces.chunked(1)
+    val batches = mutableListOf<List<Piece>>()
     var start = 0
     var chars = 0
-    for ((i, text) in texts.withIndex()) {
+    for ((i, piece) in pieces.withIndex()) {
+        val text = piece.text
         if (i - start == COMIC_REQUEST_ITEMS || chars + text.length > COMIC_REQUEST_CHARS) {
-            batches += texts.subList(start, i)
+            batches += pieces.subList(start, i)
             start = i
             chars = 0
         }
         chars += text.length
     }
-    if (start < texts.size) batches += texts.subList(start, texts.size)
+    if (start < pieces.size) batches += pieces.subList(start, pieces.size)
+    // Keep an answer with its cue when both are already due. Never repeat a cached
+    // line, add a request or exceed either of the relay limits to provide context.
+    for (i in 1 until batches.size) {
+        val previous = batches[i - 1]
+        val next = batches[i]
+        if (previous.size > 1 && next.size < COMIC_REQUEST_ITEMS &&
+            next.first().cue == previous.last().text &&
+            next.sumOf { it.text.length } + previous.last().text.length <= COMIC_REQUEST_CHARS) {
+            batches[i - 1] = previous.dropLast(1)
+            batches[i] = listOf(previous.last()) + next
+        }
+    }
     return batches
 }
 
-internal data class ComicResult(val requested: Int, val displayed: Int, val untranslated: Int)
+internal data class ComicResult(
+    val requested: Int, val displayed: Int, val untranslated: Int,
+    val retained: Int = 0, // intentional original, excluded from untranslated
+    val nonKorean: Int = 0, // suspicious non-Korean replacements, included in untranslated
+)
 
-private data class Piece(val language: String, val text: String) {
-    val key get() = "$language:$text"
+private data class Piece(val language: String, val text: String, val cue: String? = null) {
+    // NUL is never a valid OCR request character. Only text is sent to the provider.
+    val key get() = if (cue == null) "$language:$text" else "$language:$text\u0000$cue"
 }
 
-// An unchanged word may be a name. Leave it visible in the artwork without
-// putting it in the successful cache or spending another request automatically.
+private fun dialogueCue(language: String, reply: String, previous: String): String? {
+    // A short "Right!" can mean a direction or agreement. Ignore a bare
+    // interjection, numbered labels and long paragraphs as context.
+    if (reply.length > 16 || reply.any(Char::isDigit) || previous.length > COMIC_LINE_CHARS) return null
+    val latin = language == "en"
+    if (reply.count(Char::isLetter) > (if (latin) 8 else 4)) return null
+    val hasQuestion = previous.any { it == '?' || it == '？' }
+    return previous.takeIf { hasQuestion || previous.count(Char::isLetter) >= (if (latin) 8 else 5) }
+}
+
+// Only unambiguous signs count as intentionally retained. Capitals alone
+// would incorrectly suppress dialogue such as GO, WAIT, HELP or NO.
+private val acronyms = setOf("AI", "DNA", "FBI", "CIA", "GPS", "NASA", "TV", "UFO", "USA", "USB", "VIP")
+private val namedLabel = Regex("""(?:[A-Z]\.){2,6}|(?:Mr|Mrs|Ms|Dr|Prof)\.? [A-Z][a-z]+(?: [A-Z][a-z]+)?""")
+private fun String.hasHangul() = any { it in '가'..'힣' || it in '\u1100'..'\u11ff' || it in '\u3130'..'\u318f' }
+
 private fun unchanged(original: String, result: String): Boolean {
     val source = original.filter { it.isLetterOrDigit() }
     return source.isNotEmpty() && source.equals(result.filter { it.isLetterOrDigit() }, ignoreCase = true)
@@ -88,8 +120,16 @@ internal class ComicTranslation(
     private val translate: suspend (language: String, texts: List<String>) -> List<String>,
 ) {
     private val memory = ComicMemory()
+    private var pageKeys = emptyMap<ComicBlock, List<Piece>>()
     private var previousJapanese = false
     private var pageHint = false
+
+    // A region retry may exclude the original question or Japanese kana hint.
+    // Match the original bubble, including the normal OCR shift of a few pixels.
+    private fun previousPieces(block: ComicBlock): List<Piece>? = pageKeys[block]
+        ?: pageKeys.entries.firstOrNull { (old, _) ->
+            old.text == block.text && old.overlapsReading(block)
+        }?.value
 
     suspend fun run(
         blocks: List<ComicBlock>,
@@ -100,28 +140,58 @@ internal class ComicTranslation(
     ): ComicResult {
         currentCoroutineContext().ensureActive()
         val auto = source == RecognitionLanguages.AUTO
-        val hasKana = auto && blocks.any { scriptOf(it.text) == "ja" }
+        val hasKana = auto && blocks.any { it.hasFurigana || scriptOf(it.text) == "ja" }
         if (!refresh) pageHint = previousJapanese
-        val parts = blocks.map { block ->
-            val language = if (auto) comicLanguage(block.text, hasKana, pageHint) else source
-            if (language == null) emptyList() else {
-                require(language in comicLanguages)
-                comicParts(block.text).map { Piece(language, it) }
+        val languages = blocks.map { block ->
+            when {
+                block.text.none(Char::isLetter) -> null
+                auto && block.hasFurigana -> "ja"
+                auto -> comicLanguage(block.text, hasKana, pageHint)
+                else -> source
             }
         }
+        val parts = blocks.mapIndexed { i, block ->
+            val language = languages[i] ?: return@mapIndexed emptyList()
+            require(language in comicLanguages)
+            if (missingOnly) {
+                val cached = previousPieces(block)
+                // A closer look may reveal ruby that was invisible on the first pass.
+                // Reuse missing context, but never pin this kanji to a previous Chinese guess.
+                if (cached != null && !(auto && block.hasFurigana && cached.any { it.language != "ja" })) {
+                    return@mapIndexed cached
+                }
+            }
+            val cue = if (online && languages.getOrNull(i - 1) == language)
+                dialogueCue(language, block.text, blocks[i - 1].text) else null
+            comicParts(block.text).map { Piece(language, it, cue) }
+        }
+        if (!refresh) pageKeys = blocks.zip(parts).toMap()
+        else if (auto && blocks.any { it.hasFurigana }) {
+            val annotated = blocks.zip(parts).filter { it.first.hasFurigana }
+            pageKeys = pageKeys.filterKeys { old ->
+                annotated.none { (new, _) -> new.text == old.text && new.overlapsReading(old) }
+            } + annotated
+            previousJapanese = true
+        }
         val pieces = parts.flatten().distinct()
-        if (pieces.isEmpty()) return ComicResult(0, 0, 0)
+        val numeric = blocks.count { it.text.any(Char::isDigit) && it.text.none(Char::isLetter) }
+        if (pieces.isEmpty()) return ComicResult(0, 0, 0, retained = numeric)
         if (auto && !refresh) previousJapanese = hasKana
         val page = mutableMapOf<Piece, String>()
+        val rejected = mutableSetOf<Piece>()
         for (piece in pieces) memory[piece.key]?.let { page[piece] = it }
         // A requested reread of a complete page still forces a fresh translation.
         // When new lines appear, or a previous batch failed, reuse the good pieces.
-        if (refresh && !missingOnly && page.size == pieces.size) page.clear()
+        val fullRefresh = refresh && !missingOnly && page.size == pieces.size
+        if (fullRefresh) page.clear()
+        // A trailing number split from a long paragraph belongs in the translation.
+        for (piece in pieces) if (piece.text.none(Char::isLetter)) page[piece] = piece.text
         var published = 0
+        fun original(sequence: List<Piece>) = sequence.all { page[it] == it.text }
         fun publish() {
             val visible = blocks.mapIndexedNotNull { index, block ->
                 val sequence = parts[index]
-                if (sequence.isEmpty() || sequence.any { it !in page }) return@mapIndexedNotNull null
+                if (original(sequence) || sequence.any { it !in page }) return@mapIndexedNotNull null
                 block.copy(text = sequence.joinToString(" ") { page.getValue(it) })
             }
             if (visible.size > published) {
@@ -134,8 +204,9 @@ internal class ComicTranslation(
         var requested = 0
         val missing = pieces.filterNot { it in page }.groupBy { it.language }
         for ((language, items) in missing) {
-            for (chunk in comicBatches(items.map { it.text }, online)) {
+            for (batch in comicBatches(items, online)) {
                 currentCoroutineContext().ensureActive()
+                val chunk = batch.map { it.text }
                 val results = try {
                     translate(language, chunk)
                 } catch (busy: ComicRateLimited) {
@@ -147,27 +218,38 @@ internal class ComicTranslation(
                 currentCoroutineContext().ensureActive()
                 check(results.size == chunk.size && results.all { it.isNotBlank() })
                 requested += chunk.size
-                chunk.forEachIndexed { i, text ->
+                batch.forEachIndexed { i, piece ->
+                    val text = piece.text
                     val value = results[i].trim()
-                    if (unchanged(text, value)) return@forEachIndexed
-                    val piece = Piece(language, text)
-                    page[piece] = value
-                    if (!refresh) memory.put(piece.key, value)
+                    val verified = when {
+                        value.hasHangul() -> value
+                        !unchanged(text, value) -> {
+                            rejected += piece
+                            return@forEachIndexed
+                        }
+                        text in acronyms || namedLabel.matches(text) -> text
+                        else -> return@forEachIndexed
+                    }
+                    page[piece] = verified
+                    if (!fullRefresh) memory.put(piece.key, verified)
                 }
                 if (!refresh && progressive) publish()
             }
         }
-        if (refresh) {
+        if (fullRefresh && page.size == pieces.size) {
             // A failed/cancelled refresh must not poison the previous good translation.
             page.forEach { (piece, translated) -> memory.put(piece.key, translated) }
         }
         // A file only needs the final layout, even when local translation returns one line at a time.
         if (refresh || !progressive) publish()
-        return ComicResult(requested, published, blocks.size - published)
+        val retained = numeric + parts.count { it.isNotEmpty() && original(it) }
+        return ComicResult(requested, published, blocks.size - published - retained, retained,
+            nonKorean = parts.count { sequence -> sequence.any { it in rejected } })
     }
 
     fun clear() {
         memory.clear()
+        pageKeys = emptyMap()
         previousJapanese = false
         pageHint = false
     }
