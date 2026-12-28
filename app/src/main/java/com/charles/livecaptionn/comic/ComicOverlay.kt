@@ -156,13 +156,16 @@ internal fun Bitmap.withComicBackgrounds(blocks: List<ComicBlock>) = blocks.map 
 
 /** Layout in the complete image's coordinate system so a seam never splits a label. */
 internal class ComicImageLayout(val width: Int, val height: Int, translated: List<ComicBlock>) {
-    private val density = (minOf(width, height) / 400f).coerceAtLeast(0.5f)
+    // Gallery readers fit the page to its width. A short panel must not shrink
+    // the type a second time just because its height is less than its width.
+    private val density = (width / 400f).coerceIn(0.5f, 4.8f)
     private val renderer = ComicRenderer(Point(width, height), density) { size -> size * density }
     private val arranged = renderer.arrange(translated, width, height).also { require(it.isNotEmpty()) }
     private val margin = minOf((8 * density).roundToInt(), (width - 1) / 2)
     private val overflow = arranged.filter { letter ->
         val layout = letter.layout
-        layout.height > letter.box.height || (0 until layout.lineCount).any { layout.getEllipsisCount(it) > 0 }
+        letter.clipped || layout.height > letter.box.height ||
+            (0 until layout.lineCount).any { layout.getEllipsisCount(it) > 0 || layout.getLineWidth(it) > letter.box.width }
     }
     private val letters = if (overflow.isEmpty()) arranged else {
         val references = overflow.withIndex().associate { (index, letter) -> letter to index + 1 }
@@ -211,11 +214,11 @@ private class ComicRenderer(
         val occupied = mutableListOf<ComicBox>()
         return dialogue.map { (block, source) ->
             val width = source.textWidth(block.text.length, sp(15), screen.x - 2 * padding)
-            val layout = typeset(block, width, source.height, screen.y - 2 * padding)
+            val (layout, clipped) = typeset(block, width, source.height, screen.y - 2 * padding)
             val box = source.place(layout.inkWidth() + 2 * padding, layout.height + 2 * padding,
                 screen.x, screen.y, occupied) ?: return reflow(dialogue, padding)
             occupied += box
-            Lettering(box, layout, block, source.padded(padding, screen.x, screen.y))
+            Lettering(box, layout, block, source.padded(padding, screen.x, screen.y), clipped)
         }
     }
 
@@ -227,16 +230,18 @@ private class ComicRenderer(
             val slot = slots[i]
             val inset = minOf(padding, (minOf(slot.width, slot.height) - 1) / 2)
             val height = slot.height - 2 * inset
-            val layout = typeset(block, slot.width - 2 * inset, height, height)
+            val (layout, clipped) = typeset(block, slot.width - 2 * inset, height, height)
             val box = source.centered(layout.inkWidth() + 2 * inset, layout.height + 2 * inset, slot)
-            Lettering(box, layout, block, source.padded(padding, screen.x, screen.y))
+            Lettering(box, layout, block, source.padded(padding, screen.x, screen.y), clipped)
         }
     }
 
     // StaticLayout.width is the wrapping limit, often much wider than the centered lines.
     private fun StaticLayout.inkWidth() = ceil((0 until lineCount).maxOf { getLineWidth(it) }).toInt()
 
-    private fun typeset(block: ComicBlock, width: Int, height: Int, available: Int): StaticLayout {
+    private data class Fit(val layout: StaticLayout, val clipped: Boolean = false)
+
+    private fun typeset(block: ComicBlock, width: Int, height: Int, available: Int): Fit {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (block.dark) Color.rgb(242, 242, 242) else Color.BLACK
             typeface = Typeface.DEFAULT_BOLD
@@ -259,22 +264,23 @@ private class ComicRenderer(
                 val wrapped = comicWrap(block.text) { paint.measureText(it) <= width }
                 if (wrapped != block.text) {
                     val wholeWords = measure(text = wrapped)
-                    if (wholeWords.height <= target) return wholeWords
+                    if (wholeWords.height <= target) return Fit(wholeWords)
                 }
             }
             val layout = measure()
-            if (layout.height <= target) return layout
+            if (layout.height <= target) return Fit(layout)
         }
         paint.textSize = sp(11)
         val layout = measure()
-        if (layout.height <= available) return layout
-        return measure(layout.getLineForVertical(available).coerceAtLeast(1))
+        if (layout.height <= available) return Fit(layout)
+        // Retain the decision even if the device's StaticLayout reports no ellipsis.
+        return Fit(measure(layout.getLineForVertical(available).coerceAtLeast(1)), clipped = true)
     }
 
     fun numbered(letter: Lettering, number: Int): Lettering {
         val box = letter.box
         val source = letter.source.copy(text = "[$number] " + letter.source.text)
-        return letter.copy(layout = typeset(source, box.width, box.height, box.height))
+        return letter.copy(layout = typeset(source, box.width, box.height, box.height).layout)
     }
 
     fun draw(canvas: Canvas, letters: List<Lettering>) {
@@ -301,6 +307,7 @@ private class ComicRenderer(
 
 private data class Lettering(
     val box: ComicBox, val layout: StaticLayout, val source: ComicBlock, val backdrop: ComicBox,
+    val clipped: Boolean,
 )
 
 private class LetteringView(context: Context, private val renderer: ComicRenderer) : View(context) {

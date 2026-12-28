@@ -128,7 +128,7 @@ private fun ComicPicture(uri: Uri, large: Boolean) {
     }
     val bitmap = picture?.bitmap
     val size = if (large && bitmap != null)
-        Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height)
+        Modifier.fillMaxWidth().aspectRatio((bitmap.width.toFloat() / bitmap.height).coerceAtLeast(1f / 40f))
     else Modifier.size(96.dp)
     if (bitmap != null) Image(bitmap.asImageBitmap(), null, size)
     else Box(size, contentAlignment = Alignment.Center) {

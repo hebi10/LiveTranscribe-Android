@@ -102,6 +102,9 @@ class ComicControlsTest {
                 assertEquals(1, retries)
                 controls.render(running.copy(busy = true))
                 assertFalse(label("영역 다시 읽기").isEnabled)
+                controls.setDialogue(listOf(ComicBlock("첫 답변", 80, 100, 180, 160)))
+                assertFalse(label("원문 보기").isEnabled)
+                controls.setDialogue(emptyList())
                 assertFalse(label("다시 번역").isEnabled)
                 controls.render(running.copy(limited = true))
                 assertFalse(label("다시 번역").isEnabled)
@@ -118,6 +121,29 @@ class ComicControlsTest {
                 assertTrue(controls.bounds(540, 960).isEmpty())
                 assertEquals(View.INVISIBLE, root().visibility)
             }
+            val selected = mutableListOf<ComicBox?>()
+            for (tap in listOf(true, false)) {
+                test.runOnMainSync { controls.selectRegion { selected += it } }
+                test.waitForIdleSync()
+                test.runOnMainSync {
+                    val picker = WindowInspector.getGlobalWindowViews().filterIsInstance<ComicRegionSelector>().single()
+                    val start = SystemClock.uptimeMillis()
+                    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                        val to = !tap && action == MotionEvent.ACTION_UP
+                        val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action,
+                            if (to) 40f else 240f, if (to) 60f else 320f, 0)
+                        try { picker.dispatchTouchEvent(event) } finally { event.recycle() }
+                    }
+                }
+                test.waitForIdleSync()
+                test.runOnMainSync {
+                    assertTrue(WindowInspector.getGlobalWindowViews().none { it is ComicRegionSelector })
+                }
+            }
+            assertEquals(2, selected.size)
+            assertEquals(null, selected.first())
+            assertEquals(200, selected.last()?.width)
+            assertEquals(260, selected.last()?.height)
         } finally {
             test.runOnMainSync { controls.close() }
         }

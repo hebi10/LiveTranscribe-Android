@@ -64,11 +64,21 @@ class ComicImageOutputTest {
             val paper = Color.rgb(251, 241, 222)
             page.eraseColor(paper)
             val short = ComicBlock("안녕", 40, 80, 360, 160)
+            assertEquals(200, ComicImageLayout(400, 200, listOf(short)).outputHeight)
             drawComicImage(page, page.withComicBackgrounds(listOf(short)))
             assertEquals(paper, page.getPixel(80, 120))
             val dense = List(10) { short.copy(text = "내용이 길어도 끝까지 읽을 수 있어요. ".repeat(8)) }
             val layout = ComicImageLayout(400, 200, dense)
             assertTrue(layout.outputHeight > 200)
+            val footer = Bitmap.createBitmap(400, layout.outputHeight - 200, Bitmap.Config.ARGB_8888)
+            try {
+                layout.draw(footer, 200)
+                fun hasInk(rows: IntRange) = rows.any { y ->
+                    (0 until footer.width step 2).any { x -> Color.red(footer.getPixel(x, y)) < 100 }
+                }
+                assertTrue(hasInk(0 until minOf(60, footer.height)))
+                assertTrue(hasInk(maxOf(0, footer.height - 60) until footer.height))
+            } finally { footer.recycle() }
         } finally {
             page.recycle()
         }

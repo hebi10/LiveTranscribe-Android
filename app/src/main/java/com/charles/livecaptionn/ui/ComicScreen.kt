@@ -87,6 +87,11 @@ internal fun ComicScreen(
     val canChange = !session.active && !imageState.running && !busy && !requestPending && !downloading
     val button = Modifier.fillMaxWidth().heightIn(min = 54.dp)
     val colors = MaterialTheme.colorScheme
+    val scroll = rememberScrollState()
+
+    LaunchedEffect(imageMode, imageState.end) {
+        if (!session.active) scroll.scrollTo(0)
+    }
 
     LaunchedEffect(online, session.active, imageState.running) {
         if (!online && !session.active && !imageState.running && !models.isReady(pack)) models.refresh(pack)
@@ -95,6 +100,7 @@ internal fun ComicScreen(
         if (uris.isNotEmpty()) {
             images.select(uris)
             message = if (images.state.value.selected) "" else "이미지를 열 수 없습니다. 다시 선택하세요."
+            scope.launch { scroll.scrollTo(0) }
         }
     }
     val pickImages = {
@@ -123,7 +129,7 @@ internal fun ComicScreen(
 
     Box(modifier, contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 18.dp)) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
+            Column(Modifier.weight(1f).verticalScroll(scroll).padding(vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 HomeChoices(listOf(false to "화면 번역", true to "이미지 번역"), imageMode, canChange) {
                     imageMode = it
@@ -148,7 +154,7 @@ internal fun ComicScreen(
                     message = ""
                 }
                 if (source == RecognitionLanguages.AUTO) {
-                    Text("말풍선별로 일본어·영어·중국어를 구분합니다. 한자만 나와 번역이 어색하면 원문 언어를 직접 선택하세요.",
+                    Text("말풍선마다 일본어·영어·중국어를 구분합니다. 한자 위나 옆의 작은 발음 표기는 본문과 분리해 읽습니다.",
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 } else {
                     Text("선택한 언어의 대사만 읽습니다. 영어가 함께 나오면 자동을 선택하세요.",

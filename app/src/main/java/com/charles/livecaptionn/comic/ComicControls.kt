@@ -96,6 +96,7 @@ internal class ComicControls(
         setTextColor(OverlayColors.MINT)
     }
     private var originalShown = false
+    private var canCompare = false
     private val refreshButton = action("다시 번역") {
         resetOriginal()
         retry()
@@ -257,7 +258,7 @@ internal class ComicControls(
         val text = blocks.joinToString("\n\n") { it.text }
         if (transcript.text.toString() == text) return
         transcript.text = text
-        originalButton.isEnabled = text.isNotEmpty()
+        updateComparison()
         if (text.isEmpty()) {
             transcript.visibility = View.GONE
             sheet.scrollTo(0, 0)
@@ -270,6 +271,11 @@ internal class ComicControls(
 
     private fun readButtonLabel() {
         readButton.text = if (transcript.visibility == View.VISIBLE) "전체 번역 접기" else "전체 번역 보기"
+    }
+
+    private fun updateComparison() {
+        originalButton.isEnabled = canCompare && transcript.text.isNotEmpty()
+        originalButton.alpha = if (originalButton.isEnabled) 1f else 0.55f
     }
 
     private fun showMenu() {
@@ -300,8 +306,9 @@ internal class ComicControls(
         pauseButton.isEnabled = !state.blocked
         refreshButton.isEnabled = !state.busy && !state.paused && !state.limited && !state.blocked
         areaButton.isEnabled = refreshButton.isEnabled
-        originalButton.isEnabled = !state.busy && !state.blocked && !state.paused && transcript.text.isNotEmpty()
-        for (button in listOf(areaButton, originalButton)) button.alpha = if (button.isEnabled) 1f else 0.55f
+        canCompare = !state.busy && !state.blocked && !state.paused
+        updateComparison()
+        areaButton.alpha = if (areaButton.isEnabled) 1f else 0.55f
         val refreshText = if (state.pageNotice.isNotEmpty() && transcript.text.isNotEmpty())
             "누락만 다시 읽기" else "다시 번역"
         if (refreshButton.text != refreshText) refreshButton.text = refreshText
