@@ -236,6 +236,9 @@ class OverlayController(
         }, LinearLayout.LayoutParams(-1, -2))
         compactBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
+            // The menu label can auto-size when it changes. Align button bounds, not text baselines.
+            isBaselineAligned = false
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), 0, dp(6), dp(2))
             addView(pauseButton?.view)
             addView(menuButton?.view)
@@ -306,6 +309,7 @@ class OverlayController(
         val listRow = LinearLayout(context).apply { addView(modeButton?.view) }
         windowActions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
             setPadding(0, dp(6), 0, 0)
             addView(minButton?.view)
             addView(closeButton?.view)
