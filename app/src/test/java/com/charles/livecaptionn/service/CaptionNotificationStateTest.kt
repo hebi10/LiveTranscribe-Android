@@ -3,6 +3,7 @@ package com.charles.livecaptionn.service
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.speech.RecognitionStatus
+import com.charles.livecaptionn.speech.CAPTION_RESPONSE_WAIT
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -22,6 +23,17 @@ class CaptionNotificationStateTest {
 
         val sending = captionNotificationPresentation(cloud.copy(status = RecognitionStatus.LISTENING))
         assertEquals("OpenAI 음성 인식 · 음성 전송 중", sending.message)
+    }
+
+    @Test fun onlyAnActiveStalledOnlineSessionOffersManualReconnect() {
+        val delayed = cloud.copy(status = RecognitionStatus.LISTENING, captureHint = CAPTION_RESPONSE_WAIT)
+        assertEquals(true, captionNotificationPresentation(delayed).canReconnect)
+        for (other in listOf(delayed.copy(paused = true), delayed.copy(stopping = true),
+            delayed.copy(running = false), delayed.copy(lastError = "오류"), delayed.copy(captureHint = null),
+            delayed.copy(status = RecognitionStatus.PROCESSING),
+            delayed.copy(processingEngine = CaptionProcessingEngine.OFFLINE))) {
+            assertEquals(false, captionNotificationPresentation(other).canReconnect)
+        }
     }
 
     @Test fun cloudNotificationShowsMissingPlaybackEvenWhenTheSessionKeepsStreaming() {

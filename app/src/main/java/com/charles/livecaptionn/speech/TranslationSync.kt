@@ -1,7 +1,5 @@
 package com.charles.livecaptionn.speech
 
-import com.charles.livecaptionn.cloud.pcm16Energy
-
 /** One translation connection. Compare accepted PCM with the provider's frame clock.
  *  Never infer lag from time without text (silence, music or a long sentence).
  */
@@ -17,11 +15,9 @@ internal class TranslationSync {
     private var peakLag = 0L
     private var bestLag = Long.MAX_VALUE
 
-    fun sent(audio: ByteArray, length: Int) {
+    fun sent(length: Int, hasSignal: Boolean) {
         sentBytes += length
-        if (pcm16Energy(audio, length) >= length / 2L * 240L * 240L) {
-            lastSignal = sentBytes / BYTES_PER_MS
-        }
+        if (hasSignal) lastSignal = sentBytes / BYTES_PER_MS
     }
 
     fun shouldResync(elapsedMs: Long?, now: Long, sentenceEnd: Boolean): Boolean {

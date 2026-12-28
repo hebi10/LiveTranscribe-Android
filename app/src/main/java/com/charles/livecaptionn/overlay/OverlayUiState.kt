@@ -49,7 +49,9 @@ data class OverlayUiState(
     val suggestedLanguageCode: String? = null,
     /** Optional local font and theme identifiers; no subscriptions. */
     val themeId: String = OverlayThemeCatalog.FREE_THEME_ID,
-    val fontId: String = OverlayFontCatalog.FREE_FONT_ID
+    val fontId: String = OverlayFontCatalog.FREE_FONT_ID,
+    val remainingMinutes: Int? = null,
+    val canReconnect: Boolean = false
 )
 
 
@@ -62,6 +64,7 @@ internal val OverlayUiState.isPaused: Boolean
 
 internal const val RECOVERING_STATUS = "다시 연결 중"
 internal const val NO_SPEECH_STATUS = PLAYBACK_WAITING_HINT
+internal const val DELAYED_STATUS = "자막 응답 지연"
 
 internal fun overlayStatusLabel(ui: OverlayUiState): String {
     val detail = ui.statusDetail?.trim().orEmpty()
@@ -71,6 +74,7 @@ internal fun overlayStatusLabel(ui: OverlayUiState): String {
         ui.isPaused -> "일시정지됨"
         detail == "연결 복구 중" || detail == RECOVERING_STATUS -> RECOVERING_STATUS
         detail == NO_SPEECH_STATUS -> NO_SPEECH_STATUS
+        ui.canReconnect -> DELAYED_STATUS
         ui.suggestedLanguageCode == "en" -> "영어 전환 추천"
         ui.suggestedLanguageCode == "ja" -> "일본어 전환 추천"
         ui.translating -> "번역 중"
@@ -81,13 +85,14 @@ internal fun overlayStatusLabel(ui: OverlayUiState): String {
 
 internal fun overlayNoticeDetail(ui: OverlayUiState): String? =
     ui.statusDetail?.trim()?.takeUnless {
-        it.isBlank() || it == NO_SPEECH_STATUS || it == RECOVERING_STATUS || it == "연결 복구 중"
+        ui.canReconnect || it.isBlank() || it == NO_SPEECH_STATUS || it == RECOVERING_STATUS || it == "연결 복구 중"
     }
 
 /** Extra diagnostics belong to the open settings menu, never the floating status. */
 internal fun bubbleStatusLabel(ui: OverlayUiState): String {
     val status = overlayStatusLabel(ui)
-    if (ui.stopping || ui.isPaused || status == RECOVERING_STATUS || status == NO_SPEECH_STATUS) return status
+    if (ui.stopping || ui.isPaused || status == RECOVERING_STATUS ||
+        status == NO_SPEECH_STATUS || status == DELAYED_STATUS) return status
     val skipped = ui.skippedTranslations > 0 || ui.skippedSpeechSegments > 0
     val phase = if (ui.phase == CaptionPhase.PROCESSING) captionPhaseLabel(ui.phase, ui.recognizing, ui.translating)
         else status

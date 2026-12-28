@@ -38,6 +38,7 @@ import com.charles.livecaptionn.service.CaptionPhase
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.speech.RecognitionStatus
+import com.charles.livecaptionn.speech.CAPTION_RESPONSE_WAIT
 import com.charles.livecaptionn.ui.l10n.KoreanUiStrings
 import com.charles.livecaptionn.update.PlayUpdateDialogTest
 import java.io.File
@@ -247,6 +248,7 @@ class OverlayWindowCaptureTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         var controller: OverlayController? = null
         var stopCount = 0
+        var reconnectCount = 0
         var pauseCount = 0
         var minimized = false
         lateinit var menuButton: View
@@ -262,6 +264,7 @@ class OverlayWindowCaptureTest {
 
         val active = OverlayUiState(
             status = RecognitionStatus.LISTENING, phase = CaptionPhase.PROCESSING, translating = true,
+            remainingMinutes = 30,
             messages = listOf(OverlayCaptionMessage(1L, "We're crossing the mountains.", "이제 산을 넘어갑니다.", true)),
             opacity = defaults.overlayOpacity,
             showOriginal = true,
@@ -285,6 +288,7 @@ class OverlayWindowCaptureTest {
                         controller!!.update(next.copy(controlsExpanded = false, minimized = minimized))
                     }, onClose = { stopCount++ }, onToggleMinimize = {},
                     onAcceptLanguageSuggestion = {}, onDismissLanguageSuggestion = {},
+                    onReconnect = { reconnectCount++ },
                     uiStrings = { KoreanUiStrings.values }
                 )
                 controller!!.show(24, 420, 340, 160)
@@ -308,12 +312,15 @@ class OverlayWindowCaptureTest {
                 val pause = requireNotNull(visibleOverlayAction("자막 일시정지"))
                 val panel = pause.parent.parent as View
                 val labels = panel.visibleOverlayChildren().filterIsInstance<TextView>().map { it.text.toString() }.toList()
-                assertEquals(listOf("번역 중", "이제 산을 넘어갑니다.", "We're crossing the mountains.", "일시정지", "메뉴"), labels)
+                assertEquals(listOf("번역 중", "30분 남음", "이제 산을 넘어갑니다.", "We're crossing the mountains.", "일시정지", "메뉴"), labels)
+                assertFullyVisible(panel, "30분 남음")
                 assertFullyVisible(panel, "이제 산을 넘어갑니다.")
                 assertFullyVisible(panel, "We're crossing the mountains.")
                 assertTrue(pause.performClick())
                 assertEquals(1, pauseCount)
                 requireNotNull(visibleOverlayAction("일시정지됨"))
+                controller!!.update(paused.copy(controlsExpanded = false, remainingMinutes = 29))
+                requireNotNull(visibleOverlayAction("자동 종료까지 29분 남음"))
                 assertTrue(panel.visibleOverlayChildren().filterIsInstance<TextView>().any {
                     it.text.toString() == "이제 산을 넘어갑니다."
                 })
@@ -407,7 +414,18 @@ class OverlayWindowCaptureTest {
                     it.text.toString() == "이제 산을 넘어갑니다."
                 })
                 assertEquals(null, visibleOverlayAction("번역 중"))
+                controller!!.update(active.copy(statusDetail = CAPTION_RESPONSE_WAIT, canReconnect = true))
+            }
+            instrumentation.waitForIdleSync()
+            activity.scenario.onActivity {
+                val retry = requireNotNull(visibleOverlayAction("자막 다시 연결"))
+                assertFullyVisible(retry.rootView, "다시 연결")
+                requireNotNull(visibleOverlayAction("자막 응답 지연"))
+                assertEquals(0, reconnectCount)
+                assertTrue(retry.performClick())
+                assertEquals(1, reconnectCount)
                 controller!!.update(active.copy(statusDetail = "재생 소리 대기 중"))
+                assertEquals(null, visibleOverlayAction("자막 다시 연결"))
             }
             capture(statuses, "11-popup-silence.png")
             activity.scenario.onActivity {

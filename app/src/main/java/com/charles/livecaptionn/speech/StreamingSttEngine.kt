@@ -87,6 +87,10 @@ internal class StreamingSttEngine(
         cloud?.abort()
     }
 
+    fun retryIfDelayed() {
+        if (lifecycle.isRunning && !signals.paused) cloud?.retryIfDelayed()
+    }
+
     override fun pause() {
         if (!lifecycle.isRunning) return
         cloud?.pause()

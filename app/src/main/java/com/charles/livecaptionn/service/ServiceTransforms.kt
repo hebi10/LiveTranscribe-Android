@@ -201,6 +201,8 @@ internal fun buildOverlayUiState(runtime: CaptionRuntimeState, settings: Caption
         phase = runtime.phase,
         stopping = runtime.stopping,
         statusDetail = runtime.actionableNotice,
+        remainingMinutes = runtime.remainingMinutes,
+        canReconnect = runtime.canReconnect,
         information = runtime.information,
         skippedTranslations = runtime.skippedTranslations,
         skippedSpeechSegments = runtime.skippedSpeechSegments,

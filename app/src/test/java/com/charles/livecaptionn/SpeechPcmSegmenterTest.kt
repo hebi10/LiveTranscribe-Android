@@ -138,10 +138,37 @@ class SpeechPcmSegmenterTest {
         assertNull(segmenter.finish())
     }
 
+    @Test fun aShortAnswerNeedsConsecutiveSpeechEvidenceAndEnoughEnergy() {
+        fun answer(ms: Int, signal: Int = 1000, vad: Boolean? = true, gap: Boolean = false): ByteArray? {
+            val segmenter = SpeechPcmSegmenter()
+            repeat(ms / 100) {
+                if (it > 0 && gap) segmenter.feed(pcm(1600, 0), speechDetected = false)
+                segmenter.feed(pcm(1600, signal), speechDetected = vad)
+            }
+            return segmenter.finish()
+        }
+        assertNull(answer(100))
+        assertArrayEquals(pcm(3200, 1000), answer(200))
+        assertNull(answer(200, vad = null))
+        assertNull(answer(200, vad = false))
+        assertNull(answer(200, signal = 1))
+        assertNull(answer(200, gap = true))
+        assertArrayEquals(pcm(4800, 1), answer(300, signal = 1))
+    }
+
     @Test fun shortSoundWithoutMinimumSpeechDurationIsDiscarded() {
         val segmenter = SpeechPcmSegmenter()
         segmenter.feed(pcm(1600, 1000))
         repeat(10) { assertTrue(segmenter.feed(pcm(1600, 0)).isEmpty()) }
+        assertNull(segmenter.finish())
+    }
+
+    @Test fun aShortReplyAtSilenceDoesNotQualifyTheNextIsolatedNoise() {
+        val segmenter = SpeechPcmSegmenter()
+        repeat(2) { segmenter.feed(pcm(1600, 1000), speechDetected = true) }
+        val result = segmenter.feed(pcm(16000, 0), speechDetected = false)
+        assertArrayEquals(pcm(3200, 1000) + pcm(16000, 0), result.single())
+        segmenter.feed(pcm(1600, 1000), speechDetected = true)
         assertNull(segmenter.finish())
     }
 
