@@ -28,6 +28,7 @@ internal class SpeechPcmSegmenter(timing: OfflineSpeechTiming = OfflineSpeechTim
     private val audio = ByteArrayOutputStream(MAX_BYTES)
     private var leadingSilence = ByteArray(0)
     private var voicedBytes = 0
+    private var shortAnswerBytes = 0
     private var silentBytes = 0
     private var continuingSpeech = false
     private var finished = false
@@ -43,10 +44,11 @@ internal class SpeechPcmSegmenter(timing: OfflineSpeechTiming = OfflineSpeechTim
         require(length in 0..pcm.size && length % 2 == 0)
         if (length == 0) return emptyList()
         // Trust a positive speech detector for quiet voices, but never decode digital silence.
+        val amplitude = if (speechDetected == false) 0 else averageAmplitude(pcm, length)
         val voiced = when (speechDetected) {
-            true -> averageAmplitude(pcm, length) > 0
+            true -> amplitude > 0
             false -> false
-            null -> averageAmplitude(pcm, length) >= 120
+            null -> amplitude >= MIN_AMPLITUDE
         }
         val outputs = mutableListOf<SpeechAudioWindow>()
         var offset = 0
@@ -63,6 +65,12 @@ internal class SpeechPcmSegmenter(timing: OfflineSpeechTiming = OfflineSpeechTim
                 if (voiced) MAX_BYTES else silenceBytes - silentBytes)
             audio.write(pcm, offset, count)
             offset += count
+            // A very short standalone reply needs consecutive VAD-positive reads
+            // at normal amplitude. One click or several isolated bursts do not qualify.
+            if (shortAnswerBytes < SHORT_ANSWER_BYTES) {
+                shortAnswerBytes = if (speechDetected == true && amplitude >= MIN_AMPLITUDE)
+                    shortAnswerBytes + minOf(count, PCM_BYTES_PER_SECOND / 10) else 0
+            }
             if (voiced) {
                 voicedBytes += count
                 silentBytes = 0
@@ -113,7 +121,8 @@ internal class SpeechPcmSegmenter(timing: OfflineSpeechTiming = OfflineSpeechTim
     }
 
     private fun drain(continueUtterance: Boolean = false): SpeechAudioWindow? {
-        val qualifiedSpeech = voicedBytes >= MIN_SPEECH_BYTES || (continuingSpeech && voicedBytes > 0)
+        val qualifiedSpeech = voicedBytes >= MIN_SPEECH_BYTES || shortAnswerBytes >= SHORT_ANSWER_BYTES ||
+            (continuingSpeech && voicedBytes > 0)
         val result = if (qualifiedSpeech) SpeechAudioWindow(windowId, audio.toByteArray(), isFinal = true) else null
         // A duration split continues the same utterance, including a short voiced
         // tail. Silence/pause/stop ends that eligibility for independent sounds.
@@ -123,6 +132,7 @@ internal class SpeechPcmSegmenter(timing: OfflineSpeechTiming = OfflineSpeechTim
         previewAnchorBytes = 0
         lastPreviewVoicedBytes = 0
         voicedBytes = 0
+        shortAnswerBytes = 0
         if (!continueUtterance) silentBytes = 0
         return result
     }
@@ -151,6 +161,8 @@ internal class SpeechPcmSegmenter(timing: OfflineSpeechTiming = OfflineSpeechTim
         const val MAX_BYTES = PCM_BYTES_PER_SECOND * 8
         const val LEADING_BYTES = 16000
         const val MIN_SPEECH_BYTES = 8000
+        const val SHORT_ANSWER_BYTES = PCM_BYTES_PER_SECOND / 5
+        const val MIN_AMPLITUDE = 120
         const val PREVIEW_BYTES = 64000
     }
 }

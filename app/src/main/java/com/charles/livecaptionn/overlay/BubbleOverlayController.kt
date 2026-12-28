@@ -49,7 +49,8 @@ class BubbleOverlayController(
     private val scope: CoroutineScope,
     private val settingsRepository: SettingsRepository,
     private val onPauseResume: () -> Unit,
-    private val onStop: () -> Unit
+    private val onStop: () -> Unit,
+    private val onReconnect: () -> Unit = {}
 ) {
     private val context = bubbleWindowContext(sourceContext)
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -222,6 +223,7 @@ class BubbleOverlayController(
         scope.launch { settingsRepository.update { it.copy(readingFocusMode = next) } }
     }
     private val pauseAction = menuAction("일시정지") { onPauseResume() }
+    private val reconnectAction = menuAction("다시 연결") { onReconnect() }.apply { visibility = View.GONE }
     private val stopAction = menuAction("번역 종료") { onStop() }
     private val resetAction = menuAction("버블 위치 초기화") {
         side = BubbleSide.RIGHT
@@ -266,7 +268,7 @@ class BubbleOverlayController(
                 menuContent.setPadding(dp(8), dp(8), dp(8), dp(8))
                 statusText.textSize = 14f
                 for (action in listOf(durationAction, textSizeAction, originalAction,
-                    focusAction, resetAction, pauseAction, stopAction)) {
+                    focusAction, resetAction, reconnectAction, pauseAction, stopAction)) {
                     action.textSize = 14f
                     action.minHeight = dp(48)
                     action.setPadding(dp(8), dp(4), dp(8), dp(4))
@@ -283,6 +285,7 @@ class BubbleOverlayController(
 
     init {
         menuContent.addView(statusText)
+        menuContent.addView(reconnectAction)
         menuContent.addView(durationAction)
         menuContent.addView(textSizeAction)
         menuContent.addView(originalAction)
@@ -413,7 +416,7 @@ class BubbleOverlayController(
         val width = bubbleCaptionWidth(displayWidth() - insets.left - insets.right, density)
         val state = latestUi?.let(::overlayStatusLabel)
         val showNotice = !settingsOpen && !draggingBubble &&
-            (state == NO_SPEECH_STATUS || state == RECOVERING_STATUS)
+            (state == NO_SPEECH_STATUS || state == RECOVERING_STATUS || state == DELAYED_STATUS)
         notice.visibility = if (showNotice) View.VISIBLE else View.GONE
         floatingContent.visibility = if (hasCaption || showNotice) View.VISIBLE else View.GONE
         floatingContent.gravity = if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START
@@ -438,6 +441,7 @@ class BubbleOverlayController(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) toggle.stateDescription = if (selected) "켜짐" else "꺼짐"
         }
         pauseAction.text = if (latestUi?.isPaused == true) "$action 재개" else "일시정지"
+        reconnectAction.visibility = if (latestUi?.canReconnect == true) View.VISIBLE else View.GONE
         pauseAction.setTextColor(OverlayColors.MINT)
         stopAction.text = "$action 종료"
         pauseAction.isEnabled = latestUi?.stopping != true

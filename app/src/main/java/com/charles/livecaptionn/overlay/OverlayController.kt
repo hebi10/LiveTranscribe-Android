@@ -54,6 +54,7 @@ class OverlayController(
     private val onToggleMinimize: () -> Unit,
     private val onAcceptLanguageSuggestion: (String) -> Unit,
     private val onDismissLanguageSuggestion: (String) -> Unit,
+    private val onReconnect: () -> Unit = {},
     private val uiStrings: () -> UiStrings = { UiStrings.EMPTY }
 ) {
     // A service context does not track the configuration of the overlay's display area.
@@ -67,6 +68,8 @@ class OverlayController(
     private var minimizedCloseButton: PopupActionButton? = null
     private var minimizedRestoreButton: PopupActionButton? = null
     private var statusText: OverlayStatusView? = null
+    private var remainingTime: TextView? = null
+    private var reconnectButton: PopupActionButton? = null
     private var grip: View? = null
     private var compactBar: LinearLayout? = null
     private var speechHelpButton: ImageButton? = null
@@ -226,11 +229,21 @@ class OverlayController(
             speechHelpOpen = !speechHelpOpen
             update(current)
         }.apply { visibility = View.GONE }
+        remainingTime = TextView(context).apply {
+            textSize = 13f
+            setTextColor(OverlayColors.SUBTLE)
+            setPaddingRelative(0, 0, dp(8), 0)
+            visibility = View.GONE
+        }
+        reconnectButton = PopupActionButton(context, "다시 연결", "자막 다시 연결",
+            weight = 0.8f, onClick = onReconnect).also { it.view.visibility = View.GONE }
         header.addView(grip)
         header.addView(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(statusText)
+            addView(remainingTime)
+            addView(reconnectButton?.view)
             addView(latestAction)
             addView(speechHelpButton)
         }, LinearLayout.LayoutParams(-1, -2))
@@ -496,6 +509,14 @@ class OverlayController(
         }
         (container.foreground as? GradientDrawable)?.cornerRadius = radius
         statusText?.show(ui)
+        reconnectButton?.view?.visibility = if (ui.canReconnect) View.VISIBLE else View.GONE
+        remainingTime?.apply {
+            val minutes = ui.remainingMinutes
+            if (minutes != null && minutes != previous?.remainingMinutes) {
+                text = "${minutes}분 남음"
+                contentDescription = "자동 종료까지 ${minutes}분 남음"
+            }
+        }
         statusDetail?.apply {
             setTextColor(withAlpha(theme.textRgb, 200))
             setTypefaceIfChanged(this, font.typeface)
@@ -504,7 +525,10 @@ class OverlayController(
             contentDescription = detail
         }
         statusInformation?.apply {
-            val information = ui.information.orEmpty()
+            // Keep time available in the menu when a notice occupies the compact header.
+            val information = if (ui.remainingMinutes != null && showsOverlayNotice(ui)) {
+                listOfNotNull("자동 종료까지 ${ui.remainingMinutes}분 남음", ui.information).joinToString("\n")
+            } else ui.information.orEmpty()
             setTextColor(withAlpha(theme.textRgb, 200))
             setTypefaceIfChanged(this, font.typeface)
             setTextIfChanged(this, information)
@@ -768,13 +792,11 @@ class OverlayController(
     }
 
     private fun updateLatestAction() {
-        val chrome = latestUi?.let { overlayChromeState(it, followingLatest) }
-        latestAction?.visibility = when {
-            chrome?.latestAction == true -> View.VISIBLE
-            // Balance the collapse button so the status stays centered while reading.
-            chrome?.expandedControls == true -> View.INVISIBLE
-            else -> View.GONE
-        }
+        val ui = latestUi ?: return
+        val chrome = overlayChromeState(ui, followingLatest)
+        latestAction?.visibility = if (chrome.latestAction) View.VISIBLE else View.GONE
+        remainingTime?.visibility = if (ui.remainingMinutes != null && !ui.stopping &&
+            !showsOverlayNotice(ui) && !chrome.latestAction) View.VISIBLE else View.GONE
     }
 
     fun hide() {
@@ -799,6 +821,8 @@ class OverlayController(
         minimizedCloseButton = null
         minimizedRestoreButton = null
         statusText = null
+        remainingTime = null
+        reconnectButton = null
         statusDetail = null
         statusInformation = null
         grip = null
@@ -859,6 +883,10 @@ class OverlayController(
         }
         moveHandle?.layoutParams?.apply { width = dp(48); height = dp(48) }
         moveHandle?.textSize = 12f
+        remainingTime?.apply {
+            textSize = 13f
+            setPaddingRelative(0, 0, dp(8), 0)
+        }
         controlsViewport?.getChildAt(0)?.setPadding(dp(8), 0, dp(8), dp(4))
         windowActions?.setPadding(0, dp(6), 0, 0)
         for (button in buttons) {
@@ -867,7 +895,7 @@ class OverlayController(
             // CENTER_INSIDE uses drawable intrinsic pixels, which also depend on density.
             (button.tag as? Int)?.let { button.setImageDrawable(context.getDrawable(it)) }
         }
-        listOfNotNull(pauseButton, menuButton, modeButton, minButton, closeButton,
+        listOfNotNull(pauseButton, menuButton, modeButton, minButton, closeButton, reconnectButton,
             minimizedPauseButton, minimizedRestoreButton, minimizedCloseButton)
             .forEach { it.refreshDimensions() }
         listOfNotNull(sourceToggle, focusToggle).forEach(::sizeMenuToggle)

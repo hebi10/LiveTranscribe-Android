@@ -13,11 +13,20 @@ enum class TranslationDuration(val minutes: Int, val label: String) {
 
     val millis: Long get() = minutes * 60_000L
 
-    internal suspend fun awaitExpiry(nowMs: () -> Long) {
+    internal suspend fun awaitExpiry(
+        onMinutesRemaining: (Int) -> Unit = {},
+        nowMs: () -> Long
+    ) {
         val deadline = nowMs() + millis
+        var lastMinutes = 0
         while (true) {
             val remaining = deadline - nowMs()
             if (remaining <= 0L) return
+            val minutesLeft = ((remaining + 59_999L) / 60_000L).toInt()
+            if (minutesLeft != lastMinutes) {
+                lastMinutes = minutesLeft
+                onMinutesRemaining(minutesLeft)
+            }
             // Handler delay uses uptime. Recheck elapsed time after the device wakes.
             delay(minOf(remaining, 1_000L))
         }

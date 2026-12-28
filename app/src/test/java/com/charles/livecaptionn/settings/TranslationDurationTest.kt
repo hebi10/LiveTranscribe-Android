@@ -42,4 +42,25 @@ class TranslationDurationTest {
         testScheduler.advanceUntilIdle()
         assertTrue(job.isCancelled)
     }
+
+    @Test fun remainingMinutesFollowTheDeadlineThroughSleepWithoutPerSecondUpdates() = runTest {
+        val minutes = mutableListOf<Int>()
+        var sleepMs = 0L
+        val timer = launch {
+            TranslationDuration.DEFAULT.awaitExpiry(onMinutesRemaining = { minutes += it }) {
+                testScheduler.currentTime + sleepMs
+            }
+        }
+        testScheduler.advanceTimeBy(60_000)
+        assertEquals(listOf(30), minutes)
+        testScheduler.runCurrent()
+        assertEquals(listOf(30, 29), minutes)
+        sleepMs = 27 * 60_000L
+        testScheduler.advanceTimeBy(1_001)
+        assertEquals(listOf(30, 29, 2), minutes)
+        testScheduler.advanceUntilIdle()
+        assertTrue(timer.isCompleted)
+        assertEquals(180_000L, testScheduler.currentTime)
+        assertEquals(listOf(30, 29, 2, 1), minutes)
+    }
 }

@@ -5,6 +5,7 @@ import com.charles.livecaptionn.cloud.CloudCaptionEvent
 import com.charles.livecaptionn.cloud.CloudCaptionSession
 import com.charles.livecaptionn.cloud.CloudCaptionTask
 import com.charles.livecaptionn.cloud.RELAY_STARTUP_TIMEOUT_MS
+import com.charles.livecaptionn.cloud.pcm16Energy
 import com.charles.livecaptionn.settings.AudioSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,13 +21,15 @@ internal class CloudSpeechPipeline(
     private val discardDrafts: () -> Unit,
     private val onFailure: (String) -> Unit,
     private val onResync: () -> Unit = {},
+    private val onResponseStall: (Boolean) -> Unit = {},
     val diagnostics: CaptionConnectionDiagnostics? = null,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
     private class Connection(
         val buffer: CloudCaptionBuffer,
         val captureAllowed: () -> Boolean,
-        val sync: TranslationSync?
+        val sync: TranslationSync?,
+        val response: CaptionResponseWatchdog
     ) {
         val readiness = CompletableDeferred<Boolean>()
         lateinit var session: CloudCaptionSession
@@ -131,7 +134,8 @@ internal class CloudSpeechPipeline(
 
     private fun startConnection(captureAllowed: () -> Boolean): Connection {
         val connection = Connection(CloudCaptionBuffer(task, nextId, publish), captureAllowed,
-            if (task == CloudCaptionTask.TRANSLATE) TranslationSync() else null)
+            if (task == CloudCaptionTask.TRANSLATE) TranslationSync() else null,
+            CaptionResponseWatchdog(onResponseStall))
         connection.session = createSession(task, language) { event -> receive(connection, event) }
         current = connection
         if (!connection.session.start()) fail(connection, "config")
@@ -142,11 +146,24 @@ internal class CloudSpeechPipeline(
         val connection = current ?: return@synchronized false
         if (!inputEnabled || !connection.ready) return@synchronized false
         if (connection.session.offerPcm(audio, length)) {
-            connection.sync?.sent(audio, length)
+            val hasSignal = pcm16Energy(audio, length) >= length / 2L * 240L * 240L
+            connection.sync?.sent(length, hasSignal)
+            connection.response.sent(length, hasSignal)
             return@synchronized true
         }
         fail(connection, "connection")
         false
+    }
+
+    // Only a current user action may interrupt a healthy socket waiting for captions.
+    // The capture loop owns the replacement, including its network and permission checks.
+    fun retryIfDelayed(): Boolean = synchronized(lock) {
+        val connection = current ?: return@synchronized false
+        if (!inputEnabled || !connection.ready || !connection.response.delayed ||
+            !connection.captureAllowed()) return@synchronized false
+        if (connection.buffer.atSentenceEnd) connection.buffer.finish()
+        fail(connection, "connection", resync = true)
+        true
     }
 
     fun pause() = synchronized(lock) {
@@ -209,10 +226,14 @@ internal class CloudSpeechPipeline(
             }
             is CloudCaptionEvent.Committed -> if (connection.ready) connection.buffer.committed(event.id)
             is CloudCaptionEvent.Delta -> if (connection.ready) {
+                if (event.text.isNotBlank()) connection.response.clear()
                 connection.buffer.delta(event)
                 if (inputEnabled && connection.sync != null) checkSync(connection, event.elapsedMs)
             }
-            is CloudCaptionEvent.Final -> if (connection.ready) connection.buffer.final(event)
+            is CloudCaptionEvent.Final -> if (connection.ready) {
+                if (event.text.isNotBlank()) connection.response.clear()
+                connection.buffer.final(event)
+            }
             CloudCaptionEvent.Closed -> {
                 if (inputEnabled) {
                     fail(connection, "connection")
@@ -255,6 +276,9 @@ internal class CloudSpeechPipeline(
         if (stable) cancelRecovery()
         val retry = recovery ?: Recovery().also { recovery = it }
         if (stable && cause == "renew") {
+            // A trailing Korean period is still a draft until the next space arrives.
+            // Preserve its existing line ID, never an unfinished word or a pending decimal.
+            if (connection.buffer.atSentenceEnd) connection.buffer.finish()
             // A scheduled socket rotation is not a failed attempt. Keep the normal
             // permission and network checks, and back off if the replacement fails.
             retry.nextAttemptAt = now
@@ -286,6 +310,7 @@ internal class CloudSpeechPipeline(
     private fun detach() {
         val connection = current ?: return
         current = null
+        connection.response.clear()
         connection.readiness.complete(false)
         if (!connection.closed) connection.session.abort()
     }

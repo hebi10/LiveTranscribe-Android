@@ -37,6 +37,8 @@ class CloudSpeechPipelineTest {
 
     private val links = mutableListOf<Link>()
     private val messages = mutableListOf<String>()
+    private val finalized = mutableListOf<Pair<Long, String>>()
+    private val stalls = mutableListOf<Boolean>()
     private val errors = mutableListOf<String>()
     private var draftsCleared = 0
     private var lineId = 0L
@@ -46,8 +48,12 @@ class CloudSpeechPipelineTest {
         task = CloudCaptionTask.TRANSLATE,
         language = "auto",
         nextId = { ++lineId },
-        publish = { _, text, _ -> messages += text },
+        publish = { id, text, final ->
+            messages += text
+            if (final) finalized += id to text
+        },
         discardDrafts = { draftsCleared++ },
+        onResponseStall = stalls::add,
         onFailure = errors::add,
         nowMs = { scope.testScheduler.currentTime }
     )
@@ -728,6 +734,105 @@ class CloudSpeechPipelineTest {
         assertTrue(start.await())
         assertEquals(listOf("연결 복구 중"), notices)
         assertTrue(errors.isEmpty())
+        pipeline.abort()
+    }
+
+    @Test fun aLongResponseGapWarnsOnlyForSustainedSignalAndNeverRestartsAutomatically() = scope.runTest {
+        val link = connected()
+        capture(22_000, silent = true)
+        repeat(8) {
+            capture(200)
+            capture(2_200, silent = true)
+        }
+        capture(19_800)
+        assertTrue(stalls.isEmpty())
+        assertFalse(pipeline.retryIfDelayed())
+        capture(4_200)
+        assertEquals(listOf(true), stalls)
+        assertTrue(pipeline.isReady)
+        assertFalse(link.aborted)
+        link.caption("늦은 도착!", "null")
+        assertEquals(listOf(true, false), stalls)
+        assertFalse(pipeline.retryIfDelayed())
+        capture(20_000)
+        capture(3_000, silent = true)
+        assertEquals(listOf(true, false, true, false), stalls)
+        assertEquals(1, links.size)
+        pipeline.abort()
+    }
+
+    @Test fun transcriptionNoticesWaitForTextAndIgnoreCommitAcknowledgements() = scope.runTest {
+        val transcription = CloudSpeechPipeline(
+            createSession = { _, _, send -> Link(send).also { links += it } },
+            task = CloudCaptionTask.TRANSCRIBE, language = "auto", nextId = { ++lineId },
+            publish = { _, _, _ -> }, discardDrafts = {}, onFailure = errors::add,
+            onResponseStall = stalls::add, nowMs = { testScheduler.currentTime }
+        )
+        val start = async(start = CoroutineStart.UNDISPATCHED) { transcription.awaitReady() }
+        val link = links.single()
+        link.send(CloudCaptionEvent.Ready)
+        assertTrue(start.await())
+        val samples = ByteArray(3200) { 4 }
+        repeat(200) { assertTrue(transcription.offerPcm(samples, samples.size)) }
+        link.send(CloudCaptionEvent.Committed("1"))
+        link.send(CloudCaptionEvent.Delta(" ", "1"))
+        assertEquals(listOf(true), stalls)
+        link.send(CloudCaptionEvent.Final("여기 있어요.", "1"))
+        assertEquals(listOf(true, false), stalls)
+        assertFalse(transcription.retryIfDelayed())
+        assertTrue(transcription.finish())
+    }
+
+    @Test fun manualReconnectRequiresCurrentDelayAndPermissionAndNeverReplaysAudio() = scope.runTest {
+        var allowed = true
+        val start = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady(captureAllowed = { allowed }) }
+        val old = links.single()
+        old.send(CloudCaptionEvent.Ready)
+        assertTrue(start.await())
+        capture(20_000)
+        allowed = false
+        assertFalse(pipeline.retryIfDelayed())
+        allowed = true
+        assertTrue(pipeline.retryIfDelayed())
+        assertFalse(pipeline.retryIfDelayed())
+        assertTrue(old.aborted)
+        assertEquals(listOf(true, false), stalls)
+        assertFalse(pipeline.offerPcm(ByteArray(640), 640))
+        val fresh = connected()
+        assertEquals(0, fresh.frames)
+        old.caption("오래된 문장!", "null")
+        fresh.caption("첫 자막!", "null")
+        assertEquals(listOf("첫 자막!"), messages)
+        capture(20_000)
+        pipeline.pause()
+        assertFalse(pipeline.retryIfDelayed())
+        pipeline.resume()
+        assertFalse(pipeline.retryIfDelayed())
+        connected()
+        capture(20_000)
+        pipeline.endInput()
+        assertFalse(pipeline.retryIfDelayed())
+        assertTrue(pipeline.finish())
+        assertTrue(errors.isEmpty())
+    }
+
+    @Test fun scheduledRotationKeepsOnlyCompleteKoreanSentencesWithoutReplayingAudio() = scope.runTest {
+        val first = connected()
+        first.caption("도착했습니다.", "0")
+        assertTrue(finalized.isEmpty())
+        testScheduler.advanceTimeBy(1_800_000)
+        first.send(CloudCaptionEvent.Error("renew"))
+        assertEquals(listOf(1L to "도착했습니다."), finalized)
+        first.caption("늦은 응답!", "0")
+        val second = connected()
+        assertEquals(0, second.frames)
+        second.caption("출발합니다!가격은 3.", "0")
+        testScheduler.advanceTimeBy(1_800_000)
+        second.send(CloudCaptionEvent.Error("renew"))
+        val third = connected()
+        third.caption("아직 미완성", "0")
+        third.send(CloudCaptionEvent.Error("renew"))
+        assertEquals(listOf(1L to "도착했습니다.", 2L to "출발합니다!"), finalized)
         pipeline.abort()
     }
 

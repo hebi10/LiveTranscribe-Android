@@ -6,6 +6,7 @@ import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.overlay.MAX_OVERLAY_MESSAGES
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.speech.RecognitionStatus
+import com.charles.livecaptionn.speech.CAPTION_RESPONSE_WAIT
 import com.charles.livecaptionn.speech.normalizeRecognizedTranscript
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -85,8 +86,13 @@ data class CaptionRuntimeState(
     val recognitionLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
     val translationLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
     val processingEngine: CaptionProcessingEngine = CaptionProcessingEngine.OFFLINE,
-    val captionTask: CaptionTask = CaptionTask.TRANSLATE
+    val captionTask: CaptionTask = CaptionTask.TRANSLATE,
+    val remainingMinutes: Int? = null
 ) {
+    internal val canReconnect: Boolean get() = running && !paused && !stopping &&
+        processingEngine == CaptionProcessingEngine.OPENAI && status == RecognitionStatus.LISTENING &&
+        lastError.isNullOrBlank() && captureHint == CAPTION_RESPONSE_WAIT
+
     val phase: CaptionPhase get() = when {
         stopping -> CaptionPhase.STOPPING
         status == RecognitionStatus.ERROR -> CaptionPhase.ERROR
@@ -137,7 +143,8 @@ internal enum class CaptionNotificationPauseAction { PAUSE, RESUME }
 
 internal data class CaptionNotificationPresentation(
     val message: String,
-    val pauseAction: CaptionNotificationPauseAction?
+    val pauseAction: CaptionNotificationPauseAction?,
+    val canReconnect: Boolean = false
 )
 
 internal fun captionNotificationPresentation(runtime: CaptionRuntimeState): CaptionNotificationPresentation {
@@ -156,7 +163,7 @@ internal fun captionNotificationPresentation(runtime: CaptionRuntimeState): Capt
         runtime.status != RecognitionStatus.LISTENING -> "$task 준비 중"
         else -> "$task 중"
     }
-    return CaptionNotificationPresentation(message, CaptionNotificationPauseAction.PAUSE)
+    return CaptionNotificationPresentation(message, CaptionNotificationPauseAction.PAUSE, runtime.canReconnect)
 }
 
 private fun captionProcessingTimesMessage(recognitionMs: Long, translationMs: Long): String? {
