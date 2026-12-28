@@ -40,12 +40,15 @@ internal class ComicFrames(
     private val onRetryBlocked: (Boolean) -> Unit = {},
     private val readDetailed: suspend (Bitmap) -> List<ComicBlock> = readText,
     private val onPageFailed: () -> Unit = {},
+    private val onDialogue: (List<ComicBlock>) -> Unit = {},
+    private val onNotice: (String) -> Unit = {},
 ) : Closeable {
     private val handler = Handler(Looper.getMainLooper())
     private val motion = ComicMotion()
     private var pending: Image? = null
     private var exclusions = emptyList<Rect>()
     private var displayed = emptyList<ComicBlock>()
+    private var missingOnly = false
     private var awaitingRetry = false
     private var waitingForSurface = false
     private var busy = false
@@ -70,6 +73,8 @@ internal class ComicFrames(
             waitingForSurface = false
             // We cannot verify that the previous page is still visible.
             displayed = emptyList()
+            onDialogue(emptyList())
+            onNotice("화면을 다시 읽지 못했어요.")
             onPageFailed()
             onStatus("현재 화면을 읽지 못했어요. 다시 번역을 눌러 주세요.")
             setBusy(false)
@@ -226,14 +231,20 @@ internal class ComicFrames(
     private fun recognize(width: Int, height: Int, refresh: Boolean) {
         val page = motion.pendingId ?: return
         recognizingPage = page
+        onNotice("")
         setBusy(true)
         translating = scope.launch {
+            var reading = true
             var progress: Job? = null
             var showingProgress = false
             fun recover(message: String, failed: Boolean = true) {
                 if (active && motion.current(page)) guard { sample() }
                 if (!active || closed || (!motion.current(page) && motion.pendingId != page)) return
-                if (failed) onPageFailed()
+                if (failed) {
+                    if (!refresh && displayed.isNotEmpty()) missingOnly = true
+                    onPageFailed()
+                }
+                if (failed || displayed.isNotEmpty()) onNotice(message)
                 if (showingProgress) overlay.hide()
                 if (refresh && displayed.isNotEmpty() && overlay.covered.isEmpty()) {
                     guard { overlay.show(displayed, width, height) }
@@ -260,6 +271,7 @@ internal class ComicFrames(
                     recover("대사를 찾지 못했어요. 원문 언어를 확인하거나 글씨를 확대해 보세요.", failed = false)
                     return@launch
                 }
+                reading = false
                 if (retryBlocked) {
                     recover("번역 요청이 많아요. 잠시 후 다시 시도해 주세요.")
                     return@launch
@@ -282,7 +294,7 @@ internal class ComicFrames(
                         }
                     }
                 }
-                translator.run(blocks, refresh) { translated ->
+                val result = translator.run(blocks, refresh, missingOnly) { translated ->
                     // A reply can race the next scheduled 65 ms sample.
                     sample()
                     if (active && motion.current(page)) {
@@ -291,11 +303,20 @@ internal class ComicFrames(
                             showingProgress = false
                             displayed = if (refresh) mergeComicReadings(translated, displayed) else translated
                             overlay.show(displayed, width, height)
-                            onStatus("스크롤을 멈추면 다음 대사를 번역합니다.")
+                            onDialogue(displayed)
                         } catch (_: RuntimeException) {
                             onFailure("다른 앱 위에 표시 권한을 확인해 주세요.")
                         }
                     }
+                }
+                ensureActive()
+                if (active && motion.current(page)) {
+                    missingOnly = result.untranslated > 0
+                    if (missingOnly) {
+                        val message = if (result.displayed == 0) "원문이 그대로 남았어요. 원문 언어를 확인해 주세요."
+                            else "대사 ${result.untranslated}개는 원문을 유지했어요. 다시 번역할 수 있어요."
+                        recover(message, failed = false)
+                    } else onStatus("스크롤을 멈추면 다음 대사를 번역합니다.")
                 }
             } catch (_: ComicAuthBlocked) {
                 if (active && motion.current(page)) {
@@ -320,7 +341,11 @@ internal class ComicFrames(
                 ensureActive()
                 recover("번역이 끊겼어요. 다시 번역을 눌러 주세요.")
             } catch (_: Exception) {
-                recover("번역이 끊겼어요. 다시 번역을 눌러 주세요.")
+                recover(when {
+                    reading -> "글자를 읽지 못했어요. 화면을 맞추고 다시 번역해 주세요."
+                    displayed.isNotEmpty() -> "일부 번역을 받지 못했어요. 다시 번역을 눌러 주세요."
+                    else -> "번역이 끊겼어요. 다시 번역을 눌러 주세요."
+                })
             } catch (_: LinkageError) {
                 if (motion.current(page) || motion.pendingId == page) {
                     onFailure("이 기기에서 문자 인식 모델을 열지 못했습니다.")
@@ -362,6 +387,9 @@ internal class ComicFrames(
         awaitingRetry = false
         waitingForSurface = false
         displayed = emptyList()
+        missingOnly = false
+        onNotice("")
+        onDialogue(emptyList())
         recognizingPage = null
         discardPending()
         translating?.cancel()

@@ -1,6 +1,7 @@
 package com.charles.livecaptionn.comic
 
 import com.charles.livecaptionn.settings.RecognitionLanguages
+import java.text.Normalizer
 
 private val spaces = Regex("""[\s\p{Z}]+""")
 private val formatting = Regex("""[\p{Cf}\p{Cc}]""")
@@ -13,39 +14,65 @@ private val chrome = Regex(
 private val readerCounter = Regex("""(?i)(?:(?:タブ|タップ|ドラッグ|拡大|縮小|tap|drag|zoom)\d+){2,}|(?:page|p|第)?\d+(?:/|／|of)\d+(?:ページ|页|頁)?""")
 private val links = Regex("""(?i)https?://|www\.|\w+\.(?:com|net|org|jp|cn)\b|\S+@\S+\.\S+""")
 
-/** Input is OCR lines. Keep all output bounds in the original frame's pixel space. */
+/** Counters only, scoped to one read. No image, text, location or persistent logging. */
+internal class ComicReadStats {
+    var lines = 0
+    var small = 0
+    var excluded = 0
+    var enlarged = false
+    var balloons = 0
+}
+
+private const val AUTO = RecognitionLanguages.AUTO
+
 internal fun groupComicText(
     source: String,
     width: Int,
     height: Int,
     lines: List<ComicBlock>,
     extraLines: List<ComicBlock> = emptyList(),
+    stats: ComicReadStats? = null,
+    enlarged: Boolean = false,
 ): List<ComicBlock> {
     if (width <= 0 || height <= 0) return emptyList()
-    if (source == RecognitionLanguages.AUTO) {
-        // Compare only usable dialogue. A reader menu or a clipped status line must
-        // not select the language. The Japanese grouping also accepts Han-only text.
-        val cjk = groupComicText("ja", width, height, lines, extraLines)
-        val latin = groupComicText("en", width, height, lines, extraLines)
-        return when (detectComicLanguage(cjk + latin)) {
-            "en" -> latin
-            "ja", "zh" -> cjk
-            else -> emptyList()
-        }
+    // Count the final set of candidates once, even if a specialist pass ran.
+    stats?.apply {
+        this.lines = 0
+        small = 0
+        excluded = 0
     }
-    // Merge scales before building paragraphs so a newly detected second line of an
-    // existing bubble survives. Exclude viewer controls before matching locations.
-    val regular = lines.mapNotNull { it.cleaned(source, width, height) }
-    val extra = extraLines.mapNotNull { it.cleaned(source, width, height) }.sortedByDescending { it.text.length }
-    val candidates = mergeComicReadings(regular, extra).sortedByDescending { it.text.length }
+    fun clean(input: List<ComicBlock>, zoom: Boolean): List<ComicBlock> = input.mapNotNull { line ->
+        val block = line.cleaned(source, width, height, zoom)
+        if (stats != null) {
+            stats.lines++
+            if (block == null) {
+                if (minOf(line.width, line.height) < minimumSide(width, height)) stats.small++
+                else stats.excluded++
+            }
+        }
+        block
+    }
+    val regular = clean(lines, false)
+    val extra = clean(extraLines, enlarged).sortedByDescending { it.text.length }
+    val candidates = mergeComicReadings(regular, extra, preferComplete = true).sortedByDescending { it.text.length }
     val distinct = mutableListOf<ComicBlock>()
     for (line in candidates) {
         if (distinct.none { it.containsReading(line) }) distinct += line
     }
+    // Classify each line once. Keep embedded names and acronyms in the surrounding sentence.
+    val result = if (source == AUTO) {
+        val (latin, cjk) = distinct.partition { scriptOf(it.text) == "en" }
+        cjk.balloons("ja") + latin.balloons("en")
+    } else distinct.balloons(source)
+    return result.filterNot { isPrivateOrChrome(it.text) }.sortedBy { it.top }.also {
+        stats?.balloons = it.size
+    }
+}
 
+private fun List<ComicBlock>.balloons(source: String): List<ComicBlock> {
     // A single CJK character can be a fragment of either writing direction. Try a
     // column first, then pass unpaired square characters back to horizontal rows.
-    val (upright, wide) = distinct.partition { source != "en" && it.height >= it.width * .8f }
+    val (upright, wide) = partition { source != "en" && it.height >= it.width * .8f }
     val runs = upright.joinAdjacent(Join.DOWN_COLUMN)
     val (columns, singles) = runs.partition { run ->
         run.isTall || runs.any { neighbor ->
@@ -56,8 +83,10 @@ internal fun groupComicText(
     val rows = (wide + singles).joinAdjacent(Join.ACROSS_ROW, separator)
     val balloons = columns.joinAdjacent(Join.COLUMNS) + rows.joinAdjacent(Join.ROWS, separator)
     return balloons.sortedBy { it.top }.filter { block ->
-        val letters = block.text.count { it.matchesSource(source) }
-        (letters >= 2 || block.text.any { it in "?!？！…" }) && letters * 4 >= block.text.length
+        val letters = block.text.count { it.matchesSource(source) || it.matchesSource("en") }
+        val single = source != "en" && block.text.length == 1 && letters == 1 &&
+            minOf(block.width, block.height) >= 16 && maxOf(block.width, block.height) <= 2 * minOf(block.width, block.height)
+        (single || letters >= 2 || block.text.any { it in "?!？！…" }) && letters * 4 >= block.text.length
     }
 }
 
@@ -65,26 +94,30 @@ private val ComicBlock.width get() = right - left
 private val ComicBlock.height get() = bottom - top
 private val ComicBlock.isTall get() = height > width * 1.3f
 
-/** Determine the dominant script on this page only. A Han-only page is ambiguous:
- * default to Chinese and allow the reader to explicitly select Japanese. */
+/** Choose an OCR model, never a filter for the rest of the page. */
 internal fun detectComicLanguage(blocks: List<ComicBlock>): String? {
-    var kana = 0
-    var han = 0
-    var latin = 0
-    for (block in blocks) for (ch in block.text) {
-        when {
-            ch.matchesSource("en") -> latin++
-            ch.matchesSource("zh") -> han++
-            ch.matchesSource("ja") -> kana++
-        }
-    }
+    val scripts = blocks.mapNotNull { scriptOf(it.text) }
     return when {
-        // One full-width character takes roughly two Latin letter widths.
-        latin > (han + kana) * 2 -> "en"
-        kana > 0 -> "ja"
-        han > 0 -> "zh"
+        "ja" in scripts -> "ja"
+        "zh" in scripts -> "zh"
+        "en" in scripts -> "en"
         else -> null
     }
+}
+
+internal fun scriptOf(text: String): String? = when {
+    text.any { it.matchesSource("ja") && !it.matchesSource("zh") } -> "ja"
+    text.any { it.matchesSource("zh") } -> "zh"
+    text.any { it.matchesSource("en") } -> "en"
+    else -> null
+}
+
+private const val CHINESE_MARKERS = "你您这们吗么说还对过为开见听让从给问谁经该时发"
+internal fun comicLanguage(text: String, hasKana: Boolean, previousJapanese: Boolean): String? {
+    val script = scriptOf(text)
+    if (script != "zh" || text.any { it in CHINESE_MARKERS }) return script
+    // A single short ambiguous label can follow a confirmed Japanese page.
+    return if (hasKana || previousJapanese && text.count { it.matchesSource("zh") } <= 3) "ja" else "zh"
 }
 
 private fun Char.matchesSource(source: String): Boolean = when (source) {
@@ -95,38 +128,70 @@ private fun Char.matchesSource(source: String): Boolean = when (source) {
     else -> false
 }
 
-private fun ComicBlock.cleaned(source: String, frameWidth: Int, frameHeight: Int): ComicBlock? {
+private fun isPrivateOrChrome(text: String): Boolean {
+    val normalized = Normalizer.normalize(text, Normalizer.Form.NFKC)
+    val compact = spaces.replace(normalized, "")
+    return hangul.containsMatchIn(normalized) || chrome.matches(compact) ||
+        links.containsMatchIn(normalized) || links.containsMatchIn(compact)
+}
+
+private fun minimumSide(width: Int, height: Int) = maxOf(6, minOf(width, height) / 120)
+
+internal fun ComicBlock.smallCandidate(width: Int, height: Int) =
+    minOf(this.width, this.height) in 5..maxOf(12, minimumSide(width, height) + 2) &&
+        maxOf(this.width, this.height) >= 15 && top >= minOf(width, height) / 16 &&
+        bottom <= height - 2 && !isPrivateOrChrome(text) && scriptOf(text) != null
+
+internal fun ComicBlock.cleaned(source: String, frameWidth: Int, frameHeight: Int, zoom: Boolean): ComicBlock? {
     val shortEdge = minOf(frameWidth, frameHeight)
     val box = copy(
         left = left.coerceIn(0, frameWidth), right = right.coerceIn(0, frameWidth),
         top = top.coerceIn(0, frameHeight), bottom = bottom.coerceIn(0, frameHeight)
     )
-    if (minOf(box.width, box.height) < maxOf(6, shortEdge / 120)) return null
+    // Enlarged OCR boxes have already been mapped back into the original frame.
+    val minimum = minimumSide(frameWidth, frameHeight)
+    if (minOf(box.width, box.height) < (if (zoom) maxOf(5, (minimum + 1) / 2) else minimum)) return null
     // Skip clipped dialogue and the reader's page/gesture counters.
     if (box.top < shortEdge / 16 || box.bottom > frameHeight - 2 ||
         box.bottom <= shortEdge / 12 || box.top >= frameHeight - shortEdge / 16) return null
-    val clean = formatting.replace(spaces.replace(text, if (source == "en") " " else ""), "").trim()
-    if (clean.isEmpty()) return null
+    val ascii = if (text.any { it in 'Ａ'..'Ｚ' || it in 'ａ'..'ｚ' }) buildString {
+        for (c in text) append(if (c in 'Ａ'..'Ｚ' || c in 'ａ'..'ｚ') c - 0xfee0 else c)
+    } else text
+    val spaced = formatting.replace(spaces.replace(ascii, " "), "").trim()
+    if (spaced.isEmpty() || isPrivateOrChrome(spaced)) return null
+    val clean = if (source == "en") spaced else spaced.filterIndexed { i, c ->
+        c != ' ' || spaced[i - 1].matchesSource("en") || spaced[i + 1].matchesSource("en")
+    }
     if (box.top >= frameHeight * .87 && readerCounter.matches(clean.replace(" ", ""))) return null
     val punctuation = source != "en" && clean.length <= 3 && clean.all { it in "?!？！…。、" }
-    if (!punctuation && clean.none { it.matchesSource(source) }) return null
-    if (hangul.containsMatchIn(clean) || links.containsMatchIn(clean) || chrome.matches(clean.replace(" ", ""))) {
+    if (!punctuation && (if (source == AUTO) scriptOf(clean) == null else clean.none { it.matchesSource(source) })) {
         return null
     }
     return box.copy(text = clean)
 }
 
 /** Two reads can disagree on spelling. Match by location, never text alone. */
-internal fun mergeComicReadings(primary: List<ComicBlock>, extra: List<ComicBlock>): List<ComicBlock> {
+internal fun mergeComicReadings(primary: List<ComicBlock>, extra: List<ComicBlock>, preferComplete: Boolean = false): List<ComicBlock> {
     if (extra.isEmpty()) return primary
     val combined = primary.toMutableList()
     for (block in extra) {
-        if (combined.none { it.overlapsReading(block) }) combined.add(block)
+        val index = combined.indexOfFirst { it.overlapsReading(block) }
+        if (index < 0) {
+            combined.add(block)
+        } else if (preferComplete) {
+            val old = combined[index]
+            // Never replace a translation based on length. This only compares OCR lines.
+            // A cropped Han-only reading may gain kana or an English name on enlargement.
+            if (block.text.length > old.text.length && block.text.contains(old.text, ignoreCase = true) &&
+                old.dark == block.dark && (old.text.length > 1 || scriptOf(old.text) != "en")) {
+                combined[index] = block
+            }
+        }
     }
     return combined.sortedBy { it.top }
 }
 
-private fun ComicBlock.overlapsReading(other: ComicBlock): Boolean {
+internal fun ComicBlock.overlapsReading(other: ComicBlock): Boolean {
     val w = minOf(right, other.right) - maxOf(left, other.left)
     val h = minOf(bottom, other.bottom) - maxOf(top, other.top)
     return w > 0 && h > 0 && w * h >= .75f * minOf(width * height, other.width * other.height)
@@ -145,13 +210,16 @@ private fun Join.adjacent(a: ComicBlock, b: ComicBlock): Boolean {
     val sizeA = if (vertical) a.width else a.height
     val sizeB = if (vertical) b.width else b.height
     val size = minOf(sizeA, sizeB)
-    if (maxOf(sizeA, sizeB) > size * 1.8f || a.dark != b.dark) return false
+    val fragment = (this == Join.DOWN_COLUMN || this == Join.ACROSS_ROW) &&
+        a.text.length == 1 && b.text.length == 1 && a.text[0].matchesSource("ja") && b.text[0].matchesSource("ja")
+    val limit = if (fragment) 2.6f else 1.8f
+    if (maxOf(sizeA, sizeB) > size * limit || a.dark != b.dark) return false
     val gap = when (this) {
         Join.COLUMNS -> a.left - b.right
         Join.ACROSS_ROW -> b.left - a.right
         else -> b.top - a.bottom
     }
-    if (gap < -size * .25f || gap > size * .8f) return false
+    if (gap < -size * .25f || gap > size * (if (fragment) .5f else .8f)) return false
     val overlap = if (down) minOf(a.right, b.right) - maxOf(a.left, b.left)
         else minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
     val length = if (down) minOf(a.width, b.width) else minOf(a.height, b.height)

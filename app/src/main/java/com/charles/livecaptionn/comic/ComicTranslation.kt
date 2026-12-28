@@ -28,7 +28,7 @@ internal fun offlineComicTranslation(
         }
     }
     return ComicTranslation(online = false, source = source) { language, texts ->
-        listOf(repository.translate(texts.single(), language, "ko", false))
+        listOf(repository.translateComic(texts.single(), language))
     }
 }
 
@@ -69,70 +69,104 @@ private fun comicBatches(texts: List<String>, online: Boolean): List<List<String
     return batches
 }
 
+internal data class ComicResult(val requested: Int, val displayed: Int, val untranslated: Int)
+
+private data class Piece(val language: String, val text: String) {
+    val key get() = "$language:$text"
+}
+
+// An unchanged word may be a name. Leave it visible in the artwork without
+// putting it in the successful cache or spending another request automatically.
+private fun unchanged(original: String, result: String): Boolean {
+    val source = original.filter { it.isLetterOrDigit() }
+    return source.isNotEmpty() && source.equals(result.filter { it.isLetterOrDigit() }, ignoreCase = true)
+}
+
 internal class ComicTranslation(
     private val online: Boolean,
     private val source: String,
     private val translate: suspend (language: String, texts: List<String>) -> List<String>,
 ) {
     private val memory = ComicMemory()
+    private var previousJapanese = false
+    private var pageHint = false
 
-    suspend fun run(blocks: List<ComicBlock>, refresh: Boolean = false, display: (List<ComicBlock>) -> Unit) {
+    suspend fun run(
+        blocks: List<ComicBlock>,
+        refresh: Boolean = false,
+        missingOnly: Boolean = false,
+        display: (List<ComicBlock>) -> Unit,
+    ): ComicResult {
         currentCoroutineContext().ensureActive()
-        // Resolve once on the confirmed page, before splitting or looking up cached
-        // text. The same Han characters can mean different things across languages.
-        val language = if (source == RecognitionLanguages.AUTO) detectComicLanguage(blocks) ?: return else source
-        require(language in comicLanguages)
-        fun cacheKey(text: String) = "$language:$text"
-        val parts = blocks.map { it.text }.distinct().associateWith(::comicParts)
-        val texts = parts.values.flatten().distinct()
-        // The bounded session cache can evict early entries while this page is still visible.
-        val page = mutableMapOf<String, String>()
-        if (!refresh) {
-            for (text in texts) memory[cacheKey(text)]?.let { page[text] = it }
+        val auto = source == RecognitionLanguages.AUTO
+        val hasKana = auto && blocks.any { scriptOf(it.text) == "ja" }
+        if (!refresh) pageHint = previousJapanese
+        val parts = blocks.map { block ->
+            val language = if (auto) comicLanguage(block.text, hasKana, pageHint) else source
+            if (language == null) emptyList() else {
+                require(language in comicLanguages)
+                comicParts(block.text).map { Piece(language, it) }
+            }
         }
+        val pieces = parts.flatten().distinct()
+        if (pieces.isEmpty()) return ComicResult(0, 0, 0)
+        if (auto && !refresh) previousJapanese = hasKana
+        val page = mutableMapOf<Piece, String>()
+        for (piece in pieces) memory[piece.key]?.let { page[piece] = it }
+        // A requested reread of a complete page still forces a fresh translation.
+        // When new lines appear, or a previous batch failed, reuse the good pieces.
+        if (refresh && !missingOnly && page.size == pieces.size) page.clear()
         var published = 0
         fun publish() {
-            val visible = blocks.mapNotNull { block ->
-                val pieces = parts.getValue(block.text)
-                // Never obscure the original until we can display the whole bubble.
-                if (pieces.any { it !in page }) return@mapNotNull null
-                block.copy(text = pieces.joinToString(" ") { page.getValue(it) })
+            val visible = blocks.mapIndexedNotNull { index, block ->
+                val sequence = parts[index]
+                if (sequence.isEmpty() || sequence.any { it !in page }) return@mapIndexedNotNull null
+                block.copy(text = sequence.joinToString(" ") { page.getValue(it) })
             }
             if (visible.size > published) {
                 published = visible.size
                 display(visible)
             }
         }
-        publish()
-        val missing = texts.filterNot { it in page }
+        if (!refresh) publish()
         var retried = false
-        for (chunk in comicBatches(missing, online)) {
-            currentCoroutineContext().ensureActive()
-            val results = try {
-                translate(language, chunk)
-            } catch (busy: ComicRateLimited) {
-                // A cancelled HTTP call can still occupy the relay's single slot for this installation.
-                // Retry only the current page once, with a fresh proof and nonce.
-                if (!online || retried || !busy.retryAllowed || busy.retryAfterMs > 0) throw busy
-                retried = true
-                delay(1_250L)
-                translate(language, chunk)
+        var requested = 0
+        val missing = pieces.filterNot { it in page }.groupBy { it.language }
+        for ((language, items) in missing) {
+            for (chunk in comicBatches(items.map { it.text }, online)) {
+                currentCoroutineContext().ensureActive()
+                val results = try {
+                    translate(language, chunk)
+                } catch (busy: ComicRateLimited) {
+                    if (!online || retried || !busy.retryAllowed || busy.retryAfterMs > 0) throw busy
+                    retried = true
+                    delay(1_250L)
+                    translate(language, chunk)
+                }
+                currentCoroutineContext().ensureActive()
+                check(results.size == chunk.size && results.all { it.isNotBlank() })
+                requested += chunk.size
+                chunk.forEachIndexed { i, text ->
+                    val value = results[i].trim()
+                    if (unchanged(text, value)) return@forEachIndexed
+                    val piece = Piece(language, text)
+                    page[piece] = value
+                    if (!refresh) memory.put(piece.key, value)
+                }
+                if (!refresh) publish()
             }
-            currentCoroutineContext().ensureActive()
-            check(results.size == chunk.size && results.all { it.isNotBlank() })
-            chunk.forEachIndexed { i, text ->
-                page[text] = results[i]
-                if (!refresh) memory.put(cacheKey(text), results[i])
-            }
-            if (!refresh) publish()
         }
         if (refresh) {
-            // Commit an explicit refresh only after every batch has passed validation.
-            // A failure or cancellation must not poison the previous good translation.
-            page.forEach { (text, translated) -> memory.put(cacheKey(text), translated) }
+            // A failed/cancelled refresh must not poison the previous good translation.
+            page.forEach { (piece, translated) -> memory.put(piece.key, translated) }
             publish()
         }
+        return ComicResult(requested, published, blocks.size - published)
     }
 
-    fun clear() = memory.clear()
+    fun clear() {
+        memory.clear()
+        previousJapanese = false
+        pageHint = false
+    }
 }

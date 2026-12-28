@@ -29,6 +29,8 @@ private val direct = Executor { it.run() }
 internal class ComicOcr(private val source: String) : Closeable {
     private val recognizers = mutableMapOf<String, TextRecognizer>()
     private var closed = false
+    var lastRead = ComicReadStats()
+        private set
 
     @Synchronized
     private fun recognizer(language: String): TextRecognizer {
@@ -47,8 +49,56 @@ internal class ComicOcr(private val source: String) : Closeable {
     suspend fun readDetailed(bitmap: Bitmap) = readPage(bitmap, detailed = true)
 
     private suspend fun readPage(bitmap: Bitmap, detailed: Boolean): List<ComicBlock> = withContext(Dispatchers.Default) {
-        readComicPage(source, bitmap.width, bitmap.height, detailed) { language, enlarged ->
-            if (enlarged) readStrips(bitmap, language) else recognize(bitmap, bitmap, null, language)
+        val stats = ComicReadStats()
+        val page = readComicPage(source, bitmap.width, bitmap.height, detailed, stats,
+            recoverSmall = { language, lines, blocks ->
+                val hint = lines.firstOrNull { it.smallCandidate(bitmap.width, bitmap.height) }
+                val area = bitmap.smallArea(hint, blocks)
+                if (area == null) emptyList() else {
+                    val mixed = blocks.any { scriptOf(it.text) == "en" }
+                    val model = when {
+                        source != "auto" -> language
+                        hint != null -> scriptOf(hint.text) ?: language
+                        mixed && area.width() > area.height() -> "en"
+                        else -> language
+                    }
+                    readArea(bitmap, area, model)
+                }
+            }) { language, enlarged ->
+            if (!enlarged) recognize(bitmap, bitmap, null, language) else {
+                val zoom = readStrips(bitmap, language)
+                if (!detailed) zoom else zoom + readReduced(bitmap, language)
+            }
+        }
+        lastRead = stats
+        page
+    }
+
+    // A manual reread also fits oversized lettering into one view across strip seams.
+    // Only large boxes can contribute, so this pass cannot add small background noise.
+    private suspend fun readReduced(bitmap: Bitmap, language: String): List<ComicBlock> {
+        currentCoroutineContext().ensureActive()
+        if (minOf(bitmap.width, bitmap.height) < 320) return emptyList()
+        val reduced = Bitmap.createScaledBitmap(bitmap, bitmap.width / 2, bitmap.height / 2, true)
+        return try {
+            recognize(reduced, reduced, null, language).filter {
+                minOf(it.right - it.left, it.bottom - it.top) >= 32
+            }.map {
+                it.copy(left = it.left * 2, top = it.top * 2, right = it.right * 2, bottom = it.bottom * 2)
+            }
+        } finally {
+            reduced.recycle()
+        }
+    }
+
+    private suspend fun readArea(bitmap: Bitmap, area: Rect, language: String): List<ComicBlock> {
+        currentCoroutineContext().ensureActive()
+        val zoom = Bitmap.createBitmap(area.width() * 2, area.height() * 2, Bitmap.Config.ARGB_8888)
+        try {
+            Canvas(zoom).drawBitmap(bitmap, area, Rect(0, 0, zoom.width, zoom.height), Paint(Paint.FILTER_BITMAP_FLAG))
+            return recognize(zoom, bitmap, area, language)
+        } finally {
+            zoom.recycle()
         }
     }
 
@@ -61,19 +111,12 @@ internal class ComicOcr(private val source: String) : Closeable {
         val length = maxOf(width, height)
         val count = (length + 959) / 960
         val lines = mutableListOf<ComicBlock>()
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
         for (index in 0 until count) {
             currentCoroutineContext().ensureActive()
             val start = maxOf(0, length * index / count - 64)
             val end = minOf(length, length * (index + 1) / count + 64)
             val area = if (height >= width) Rect(0, start, width, end) else Rect(start, 0, end, height)
-            val zoom = Bitmap.createBitmap(area.width() * 2, area.height() * 2, Bitmap.Config.ARGB_8888)
-            try {
-                Canvas(zoom).drawBitmap(bitmap, area, Rect(0, 0, zoom.width, zoom.height), paint)
-                lines += recognize(zoom, bitmap, area, language)
-            } finally {
-                zoom.recycle()
-            }
+            lines += readArea(bitmap, area, language)
         }
         return lines
     }
@@ -131,4 +174,62 @@ private fun Bitmap.isDark(box: Rect): Boolean {
         }
     }
     return dark > 17
+}
+
+/**
+ * Rescue at most one crop on an otherwise readable page. When the recognizer missed
+ * the line entirely, look for repeated strokes between two quiet margins. Reuse
+ * three scan lines, not a full bitmap. A pixel hint never supplies text for a request.
+ */
+private suspend fun Bitmap.smallArea(hint: ComicBlock?, blocks: List<ComicBlock>): Rect? {
+    fun region(x: Int, y: Int, vertical: Boolean): Rect {
+        val dx = if (vertical) 96 else 256
+        val dy = if (vertical) 256 else 96
+        return Rect(maxOf(0, x - dx), maxOf(0, y - dy), minOf(width, x + dx), minOf(height, y + dy))
+    }
+    if (hint != null) return region(((hint.left + hint.right) / 2).coerceIn(0, width - 1),
+        ((hint.top + hint.bottom) / 2).coerceIn(0, height - 1), hint.bottom - hint.top > hint.right - hint.left)
+    if (width < 80 || height < 80 || config == Bitmap.Config.HARDWARE) return null
+    val span = maxOf(width, height)
+    val before = IntArray(span)
+    val middle = IntArray(span)
+    val after = IntArray(span)
+    val edge = minOf(width, height) / 16
+    for (vertical in listOf(false, true)) {
+        val length = if (vertical) height else width
+        val limit = if (vertical) width else height
+        fun line(position: Int, buffer: IntArray) {
+            if (vertical) getPixels(buffer, 0, 1, position, 0, 1, length)
+            else getPixels(buffer, 0, length, 0, position, length, 1)
+        }
+        val inset = if (vertical) 12 else maxOf(edge, 12)
+        for (row in inset until limit - inset step 4) {
+            currentCoroutineContext().ensureActive()
+            line(row - 12, before)
+            line(row, middle)
+            line(row + 12, after)
+            var transitions = 0
+            var first = 0
+            var last = 0
+            for (i in 1 until length) {
+                if (i - last > 9 || kotlin.math.abs(Color.green(before[i]) - Color.green(after[i])) > 45 ||
+                    kotlin.math.abs(Color.green(before[i]) - Color.green(before[i - 1])) > 45 ||
+                    kotlin.math.abs(Color.green(after[i]) - Color.green(after[i - 1])) > 45) {
+                    transitions = 0
+                }
+                if (kotlin.math.abs(Color.green(middle[i]) - Color.green(middle[i - 1])) < 62) continue
+                if (transitions++ == 0) first = i
+                last = i
+                if (transitions < 9 || i - first < 16) continue
+                val along = (first + last) / 2
+                val x = if (vertical) row else along
+                val y = if (vertical) along else row
+                if (y in edge until height - edge && blocks.none {
+                    x in it.left - 6..it.right + 6 && y in it.top - 6..it.bottom + 6
+                }) return region(x, y, vertical)
+                transitions = 0
+            }
+        }
+    }
+    return null
 }

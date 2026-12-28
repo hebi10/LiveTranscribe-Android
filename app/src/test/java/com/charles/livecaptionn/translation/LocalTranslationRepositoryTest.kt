@@ -15,6 +15,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalTranslationRepositoryTest {
+    @Test fun comicKanjiUsesTheConfirmedLanguageWithoutChangingVoicePrompts() = runBlocking {
+        val backend = FakeBackend()
+        val repository = repository(backend)
+        try {
+            for ((code, name) in listOf("ja" to "Japanese", "zh" to "Chinese")) {
+                repository.translateComic("手紙", code)
+                assertTrue(backend.prompt.contains("source language is $name."))
+                assertTrue(backend.prompt.endsWith("\n\n手紙"))
+            }
+            repository.translate("手紙", "ja", "ko", false)
+            assertFalse(backend.prompt.contains("source language"))
+        } finally {
+            repository.close()
+        }
+    }
+
     @Test fun blankAndIdentityDoNotLoadModel() = runBlocking {
         val backend = FakeBackend()
         val repository = repository(backend)

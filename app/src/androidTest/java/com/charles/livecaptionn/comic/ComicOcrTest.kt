@@ -14,6 +14,30 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ComicOcrTest {
+    @Test fun oneFrameContainsJapaneseKanjiEnglishAndAnIsolatedSmallLine() = runBlocking {
+        val page = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(page)
+            canvas.drawColor(Color.WHITE)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 76f; textLocale = Locale.JAPAN }
+            canvas.drawText("こんにちは世界", 150f, 310f, paint)
+            paint.textLocale = Locale.US
+            paint.textSize = 68f
+            canvas.drawText("Wait for me!", 140f, 740f, paint)
+            paint.textSize = 10f
+            canvas.drawText("Hello again", 488f, 1260f, paint)
+            ComicOcr("auto").use { reader ->
+                val blocks = reader.read(page)
+                assertTrue("Japanese dialogue", blocks.any { it.text.contains("こんにちは") && it.text.contains("世界") })
+                assertTrue("English dialogue", blocks.any { it.text.contains("Wait", true) })
+                assertTrue("Small dialogue", blocks.any { it.text.contains("Hello", true) && it.top in 1238..1258 })
+                assertEquals(blocks.size, reader.lastRead.balloons)
+            }
+        } finally {
+            page.recycle()
+        }
+    }
+
     @Test fun automaticReaderSwitchesLanguagesWithoutRestartingTheSession() = runBlocking {
         val bitmap = Bitmap.createBitmap(840, 480, Bitmap.Config.ARGB_8888)
         try {

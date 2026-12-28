@@ -79,6 +79,11 @@ class ComicControlsTest {
             test.waitForIdleSync()
             test.runOnMainSync {
                 assertTrue(label("공유 종료까지 24:00").isShown)
+                controls.setDialogue(listOf(ComicBlock("긴 말풍선 끝까지", 80, 100, 180, 160)))
+                label("전체 번역 보기").performClick()
+                assertTrue(label("긴 말풍선 끝까지").isShown)
+                controls.setDialogue(emptyList())
+                assertFalse(label("전체 번역 보기").isShown)
                 label("다시 번역").performClick()
                 assertEquals(1, retries)
                 controls.render(running.copy(busy = true))
