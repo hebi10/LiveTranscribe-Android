@@ -10,6 +10,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.IOException
 import java.util.UUID
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -26,7 +27,10 @@ class ComicImageOutputTest {
         val source = publishComicPng(context, id, 1) { stream ->
             writeComicPng(stream, 320, 9000) { put ->
                 val row = IntArray(320) { Color.MAGENTA }
-                repeat(9000) { put(row) }
+                repeat(9000) { y ->
+                    row[0] = Color.BLACK or y
+                    put(row)
+                }
             }
         }
         try {
@@ -42,6 +46,21 @@ class ComicImageOutputTest {
                 }
                 assertEquals(strips.size, count)
                 assertEquals(1990, blocks.single().top)
+                assertFalse(image.hasUnresolvedSeams)
+                var calls = 0
+                val tall = image.read { bitmap ->
+                    calls++
+                    val top = bitmap.getPixel(0, 0) and 0xffff
+                    val bottom = top + bitmap.height
+                    if (top >= 2350 || bottom <= 1800) emptyList()
+                    else listOf(ComicBlock(if (top <= 1800 && bottom >= 2350) "긴 대사" else "일부",
+                        40, maxOf(1800, top) - top, 280, minOf(2350, bottom) - top))
+                }
+                assertEquals(strips.size + 1, calls)
+                assertEquals("긴 대사", tall.single().text)
+                assertEquals(1800, tall.single().top)
+                assertEquals(2350, tall.single().bottom)
+                assertFalse(image.hasUnresolvedSeams)
                 image.save(context, blocks, id, 2)
             }
             try {

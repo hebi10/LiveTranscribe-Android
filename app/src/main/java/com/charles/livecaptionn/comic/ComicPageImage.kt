@@ -52,26 +52,22 @@ internal class ComicPageImage private constructor(
         }) ?: throw IOException("Cannot read page region")
     }
 
+    var hasUnresolvedSeams = false
+        private set
+
     suspend fun read(readText: suspend (Bitmap) -> List<ComicBlock>): List<ComicBlock> {
         suspend fun recognize(bitmap: Bitmap) = bitmap.withComicBackgrounds(readText(bitmap))
         single?.let { return recognize(it) }
-        val height = checkNotNull(decoder).height
-        var page = emptyList<ComicBlock>()
-        for (strip in strips) {
-            currentCoroutineContext().ensureActive()
-            val bitmap = band(strip.top, strip.bottom)
+        val result = readComicStrips(strips) { top, bottom ->
+            val bitmap = band(top, bottom)
             try {
-                val blocks = recognize(bitmap).mapNotNull { block ->
-                    if ((strip.top > 0 && block.top < 3) ||
-                        (strip.bottom < height && block.bottom >= bitmap.height - 2)) null
-                    else block.copy(top = block.top + strip.top, bottom = block.bottom + strip.top)
-                }
-                page = mergeComicReadings(page, blocks, preferComplete = true)
+                recognize(bitmap)
             } finally {
                 bitmap.recycle()
             }
         }
-        return page
+        hasUnresolvedSeams = result.incomplete
+        return result.blocks
     }
 
     suspend fun save(context: Context, translated: List<ComicBlock>, id: String, page: Int): Uri {

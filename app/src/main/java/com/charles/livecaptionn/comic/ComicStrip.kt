@@ -6,6 +6,8 @@ import java.io.OutputStream
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.DeflaterOutputStream
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** Output rows [start,end) are disjoint. OCR reads the shared margins [top,bottom). */
 internal data class ComicStrip(val start: Int, val end: Int, val top: Int, val bottom: Int)
@@ -20,6 +22,47 @@ internal fun comicStrips(width: Int, height: Int): List<ComicStrip> {
         val end = minOf(height, start + rows)
         ComicStrip(start, end, maxOf(0, start - 192), minOf(height, end + 192))
     }
+}
+
+internal data class ComicStripReadings(val blocks: List<ComicBlock>, val incomplete: Boolean)
+
+internal suspend fun readComicStrips(
+    strips: List<ComicStrip>, recognize: suspend (Int, Int) -> List<ComicBlock>,
+): ComicStripReadings {
+    val height = strips.last().end
+    var page = emptyList<ComicBlock>()
+    val clipped = mutableMapOf<Int, MutableList<ComicBlock>>()
+    suspend fun read(top: Int, bottom: Int, strip: ComicStrip? = null): List<ComicBlock> {
+        currentCoroutineContext().ensureActive()
+        return recognize(top, bottom).mapNotNull { block ->
+            val mapped = block.copy(top = block.top + top, bottom = block.bottom + top)
+            val cutTop = top > 0 && mapped.top < top + 3
+            val cutBottom = bottom < height && mapped.bottom >= bottom - 2
+            if (strip != null) {
+                if (cutTop) clipped.getOrPut(strip.start) { mutableListOf() }.add(mapped)
+                if (cutBottom) clipped.getOrPut(strip.end) { mutableListOf() }.add(mapped)
+            }
+            mapped.takeUnless { cutTop || cutBottom }
+        }
+    }
+    for (strip in strips) {
+        page = mergeComicReadings(page, read(strip.top, strip.bottom, strip), preferComplete = true)
+    }
+    // Only retry if the adjacent strip did not already contain the entire balloon.
+    // One bounded band per seam, even when several columns straddle it.
+    fun covered(fragment: ComicBlock) = page.any {
+        it.top <= fragment.top + 3 && it.bottom >= fragment.bottom - 3 && it.overlapsReading(fragment)
+    }
+    val limit = strips.maxOf { it.bottom - it.top }
+    for ((seam, fragments) in clipped) {
+        val missing = fragments.filterNot(::covered)
+        if (missing.isEmpty()) continue
+        val center = (minOf(seam, missing.minOf { it.top }) + maxOf(seam, missing.maxOf { it.bottom })) / 2
+        val top = (center - limit / 2).coerceIn(0, height - limit)
+        val recovered = read(top, top + limit).filter { block -> missing.any(block::overlapsReading) }
+        page = mergeComicReadings(page, recovered, preferComplete = true)
+    }
+    return ComicStripReadings(page, clipped.values.any { fragments -> fragments.any { !covered(it) } })
 }
 
 /** One continuous zlib stream. Retain one row and one compressed chunk, never the whole scroll. */

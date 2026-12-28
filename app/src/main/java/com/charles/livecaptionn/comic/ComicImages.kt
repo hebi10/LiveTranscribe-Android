@@ -113,16 +113,19 @@ internal class ComicImages(
                         currentCoroutineContext().ensureActive()
                         val blocks = image.read(if (page in prior.results) ocr::readDetailed else ocr::read)
                             .comicReadingOrder(options.rightToLeft)
-                        if (blocks.isEmpty()) return@runComicImageBatch ImageResult.NO_TEXT
+                        if (blocks.isEmpty()) return@runComicImageBatch if (image.hasUnresolvedSeams)
+                            ImageResult.FAILED else ImageResult.NO_TEXT
                         var translated = emptyList<ComicBlock>()
                         val result = translator.run(blocks, progressive = false) { translated = it }
                         if (translated.isEmpty()) return@runComicImageBatch when {
+                            image.hasUnresolvedSeams -> ImageResult.FAILED
                             result.untranslated == 0 && result.retained > 0 -> ImageResult.ORIGINAL
                             result.nonKorean > 0 -> ImageResult.NO_KOREAN
                             else -> ImageResult.FAILED
                         }
                         // Keep the previous partial PNG until this attempt recovers every missing line.
-                        if (result.untranslated > 0 && input.saved != null) return@runComicImageBatch ImageResult.PARTIAL
+                        val partial = result.untranslated > 0 || image.hasUnresolvedSeams
+                        if (partial && input.saved != null) return@runComicImageBatch ImageResult.PARTIAL
                         currentCoroutineContext().ensureActive()
                         val saved = try {
                             image.save(context, options.letter(translated), batchId, page)
@@ -132,7 +135,7 @@ internal class ComicImages(
                             throw ComicWriteFailure()
                         }
                         photos.value = photos.value.toMutableList().apply { set(page - 1, input.copy(saved = saved)) }
-                        if (result.untranslated > 0) ImageResult.PARTIAL else ImageResult.SAVED
+                        if (partial) ImageResult.PARTIAL else ImageResult.SAVED
                     }
                 }
             }
