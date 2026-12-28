@@ -43,7 +43,6 @@ class LongCaptionSessionTest {
         )
         repeat(3) { turn ->
             val ready = async { pipeline.awaitReady() }
-            if (turn > 0) testScheduler.advanceTimeBy(500)
             testScheduler.runCurrent()
             assertEquals(turn + 1, links.size)
             val link = links.last()

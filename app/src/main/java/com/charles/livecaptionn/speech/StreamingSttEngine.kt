@@ -230,7 +230,7 @@ internal class StreamingSttEngine(
             if (!audioBoundary.prepareRead {
                     discardPendingAudio(record, buffer, captureContext)
                 }) {
-                delay(if (signals.paused) 120 else 10)
+                if (signals.paused) signals.awaitResumeOrDrain() else delay(10)
                 continue
             }
 

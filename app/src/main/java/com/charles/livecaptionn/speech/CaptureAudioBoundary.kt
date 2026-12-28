@@ -1,8 +1,10 @@
 package com.charles.livecaptionn.speech
 
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class CaptureSignalState(
     private val onError: (String?) -> Unit,
@@ -10,8 +12,8 @@ internal class CaptureSignalState(
     private val onHint: (String?) -> Unit = onError
 ) {
     private val lock = Any()
-    @Volatile var paused = false
-        private set
+    private val pauseState = MutableStateFlow(false)
+    val paused: Boolean get() = pauseState.value
     @Volatile var pauseGeneration = 0L
         private set
     @Volatile var resumeGeneration = 0L
@@ -66,7 +68,7 @@ internal class CaptureSignalState(
 
     fun pause() = synchronized(lock) {
         if (fatalError == null) {
-            paused = true
+            pauseState.value = true
             pauseGeneration++
             onStatus(RecognitionStatus.PAUSED)
         }
@@ -74,10 +76,15 @@ internal class CaptureSignalState(
 
     fun resume(listening: Boolean = true) = synchronized(lock) {
         if (fatalError == null) {
-            paused = false
             resumeGeneration++
+            pauseState.value = false
             onStatus(if (listening && recorderReady) RecognitionStatus.LISTENING else RecognitionStatus.PROCESSING)
         }
+    }
+
+    // Keep discarding buffered audio during a pause, but wake immediately on resume.
+    suspend fun awaitResumeOrDrain() {
+        withTimeoutOrNull(120L) { pauseState.first { !it } }
     }
 
     /** Serialize the initial native start with pause; waiting remains cancellable. */
@@ -86,13 +93,13 @@ internal class CaptureSignalState(
             currentCoroutineContext().ensureActive()
             val started = synchronized(lock) { if (paused) null else start() }
             if (started != null) return started
-            delay(120)
+            pauseState.first { !it }
         }
     }
 
     fun stopped(): String? = synchronized(lock) {
         recorderReady = false
-        paused = false
+        pauseState.value = false
         if (fatalError == null) {
             onStatus(RecognitionStatus.IDLE)
         } else {

@@ -51,14 +51,16 @@ internal class CloudSpeechPipeline(
     private var lastResyncAt: Long? = null
 
     // 16 kHz mono PCM16. The 24 kHz interpolator needs one more input sample to
-    // finish each 200 ms window. Shift the first read, not the 50 frames/s cadence.
+    // finish each 200 ms window. Shift the first read, keeping the 20/40 ms cadence.
     fun captureBytes(source: AudioSource): Int = when {
         task == CloudCaptionTask.TRANSCRIBE -> 100 * 32
-        source == AudioSource.MIC -> 40 * 32
         else -> synchronized(lock) {
-            // Count accepted bytes, so reconnects and short reads do not reuse stale alignment.
+            val frame = if (source == AudioSource.MIC) 40 * 32 else 20 * 32
             val sent = current?.sync?.sentBytes ?: 0L
-            if (sent % VIDEO_FRAME_BYTES == 0L) VIDEO_FRAME_BYTES + 2 else VIDEO_FRAME_BYTES
+            val read = if (sent % frame == 0L) frame + 2 else frame
+            // A short read must not push every following window past its deadline.
+            // Stop at the next window plus one sample, using only accepted bytes.
+            if (sent == 0L) read else minOf(read, WINDOW_BYTES - ((sent - 2) % WINDOW_BYTES).toInt())
         }
     }
 
@@ -249,11 +251,18 @@ internal class CloudSpeechPipeline(
 
         // Rapid disconnects keep their backoff. A healthy session gets a quick first retry.
         val now = nowMs()
-        if (connection.readyAt?.let { now - it >= STABLE_MS } == true) cancelRecovery()
+        val stable = connection.readyAt?.let { now - it >= STABLE_MS } == true
+        if (stable) cancelRecovery()
         val retry = recovery ?: Recovery().also { recovery = it }
-        val delay = if (resync && retry.attempts == 0) 0L else RETRY_DELAYS_MS[retry.attempts]
-        retry.nextAttemptAt = now + delay
-        retry.attempts = minOf(retry.attempts + 1, RETRY_DELAYS_MS.lastIndex)
+        if (stable && cause == "renew") {
+            // A scheduled socket rotation is not a failed attempt. Keep the normal
+            // permission and network checks, and back off if the replacement fails.
+            retry.nextAttemptAt = now
+        } else {
+            val delay = if (resync && retry.attempts == 0) 0L else RETRY_DELAYS_MS[retry.attempts]
+            retry.nextAttemptAt = now + delay
+            retry.attempts = minOf(retry.attempts + 1, RETRY_DELAYS_MS.lastIndex)
+        }
         detach()
         discardDrafts()
     }
@@ -282,7 +291,7 @@ internal class CloudSpeechPipeline(
     }
 
     private companion object {
-        const val VIDEO_FRAME_BYTES = 20 * 32
+        const val WINDOW_BYTES = 200 * 32
         const val READY_TIMEOUT_MS = RELAY_STARTUP_TIMEOUT_MS + 1_000L
         const val PERMISSION_CHECK_MS = 1_000L
         const val STABLE_MS = 10_000L
