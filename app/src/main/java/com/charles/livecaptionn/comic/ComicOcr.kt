@@ -56,15 +56,39 @@ internal class ComicOcr(private val source: String) : Closeable {
                 val area = bitmap.smallArea(hint, blocks)
                 if (area == null) emptyList() else {
                     val mixed = blocks.any { scriptOf(it.text) == "en" }
-                    val model = if (source == "auto" && (hint?.let { scriptOf(it.text) } == "en" ||
-                        mixed && area.width() > area.height())) "en" else language
+                    val model = when {
+                        source != "auto" -> language
+                        hint != null -> scriptOf(hint.text) ?: language
+                        mixed && area.width() > area.height() -> "en"
+                        else -> language
+                    }
                     readArea(bitmap, area, model)
                 }
             }) { language, enlarged ->
-            if (enlarged) readStrips(bitmap, language) else recognize(bitmap, bitmap, null, language)
+            if (!enlarged) recognize(bitmap, bitmap, null, language) else {
+                val zoom = readStrips(bitmap, language)
+                if (!detailed) zoom else zoom + readReduced(bitmap, language)
+            }
         }
         lastRead = stats
         page
+    }
+
+    // A manual reread also fits oversized lettering into one view across strip seams.
+    // Only large boxes can contribute, so this pass cannot add small background noise.
+    private suspend fun readReduced(bitmap: Bitmap, language: String): List<ComicBlock> {
+        currentCoroutineContext().ensureActive()
+        if (minOf(bitmap.width, bitmap.height) < 320) return emptyList()
+        val reduced = Bitmap.createScaledBitmap(bitmap, bitmap.width / 2, bitmap.height / 2, true)
+        return try {
+            recognize(reduced, reduced, null, language).filter {
+                minOf(it.right - it.left, it.bottom - it.top) >= 32
+            }.map {
+                it.copy(left = it.left * 2, top = it.top * 2, right = it.right * 2, bottom = it.bottom * 2)
+            }
+        } finally {
+            reduced.recycle()
+        }
     }
 
     private suspend fun readArea(bitmap: Bitmap, area: Rect, language: String): List<ComicBlock> {

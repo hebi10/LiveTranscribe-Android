@@ -26,6 +26,25 @@ class ComicMixedPageTest {
         assertEquals(2, calls.size)
     }
 
+    @Test fun mixedPageAcceptsWordSpacingWithoutReplacingKanjiWithLatinGuesses() = runTest {
+        val result = readComicPage("auto", 1080, 1920, false) { language, enlarged ->
+            check(!enlarged)
+            if (language == "en") listOf(ja.copy(text = "NOISE"), en, han.copy(text = "Menu"))
+            else listOf(ja, en.copy(text = "WAITFORME!"), han)
+        }
+        assertEquals(listOf(ja, en, han), result)
+    }
+
+    @Test fun automaticRoutingRetainsAChineseLineAlongsideJapaneseAndEnglish() = runTest {
+        val calls = mutableListOf<String>()
+        val service = ComicTranslation(true, "auto") { lang, texts ->
+            calls += lang
+            texts.map { "번역" }
+        }
+        service.run(listOf(ja, en, han.copy(text = "你好"))) {}
+        assertEquals(listOf("ja", "en", "zh"), calls)
+    }
+
     @Test fun aMixedSentenceIsNotSplitAndFullWidthMenusLinksAndKoreanStayLocal() {
         val mixed = en.copy(text = "今 から GO HOME")
         val latin = en.copy(text = "ＷＡＩＴ！", top = 900, bottom = 956)

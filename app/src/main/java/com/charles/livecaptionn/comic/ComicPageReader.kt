@@ -19,22 +19,36 @@ internal suspend fun readComicPage(
     var regular = read(primary, false)
     var blocks = groupComicText(source, width, height, regular, stats = stats)
     var language = if (automatic) detectComicLanguage(blocks) else source
-    if (automatic && language != primary) {
-        val candidates = language?.let { listOf(it) } ?: listOf("zh", "en")
+    if (automatic) {
+        // Only request a specialist when the first pass is inconclusive or provides
+        // evidence for that script. A mixed page can need English word spacing too.
+        val candidates = when {
+            language == null -> listOf("zh", "en")
+            language == "en" -> listOf("en")
+            blocks.any { scriptOf(it.text) == "en" } -> listOf("en")
+            language == "zh" -> listOf("zh")
+            else -> emptyList()
+        }
         for (candidate in candidates) {
             currentCoroutineContext().ensureActive()
             val lines = read(candidate, false)
-            if (groupComicText(candidate, width, height, lines).isEmpty()) continue
-            // A specialist may mistake a different script for its own. Preserve other
-            // languages at their original coordinates before merging its corrections.
-            val other = regular.filter { scriptOf(it.text)?.let { script -> script != candidate } == true }
-            val specialist = lines.filter { scriptOf(it.text) == candidate }
-            regular = mergeComicReadings(other, specialist) + regular.filter { original ->
-                original !in other && specialist.none { it.overlapsReading(original) }
+            val specialist = lines.mapNotNull { it.cleaned(candidate, width, height, false) }
+                .filter { scriptOf(it.text) == candidate }
+            if (specialist.isEmpty()) continue
+            // A specialist may misread the other script. Keep its original coordinates.
+            val other = regular.filter { line ->
+                line.cleaned(source, width, height, false)?.let { scriptOf(it.text) != candidate } == true
             }
-            blocks = groupComicText(source, width, height, regular, stats = stats)
+            val preferred = mergeComicReadings(other, specialist)
+            val corrections = preferred + regular.filter { original ->
+                preferred.none { it.overlapsReading(original) }
+            }
+            val result = groupComicText(source, width, height, corrections, stats = stats)
+            if (result.isEmpty()) continue
+            regular = corrections
+            blocks = result
             language = detectComicLanguage(blocks)
-            if (blocks.isNotEmpty()) break
+            break
         }
     }
     currentCoroutineContext().ensureActive()

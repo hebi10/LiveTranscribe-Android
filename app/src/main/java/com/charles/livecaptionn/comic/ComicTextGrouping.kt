@@ -35,6 +35,12 @@ internal fun groupComicText(
     enlarged: Boolean = false,
 ): List<ComicBlock> {
     if (width <= 0 || height <= 0) return emptyList()
+    // Count the final set of candidates once, even if a specialist pass ran.
+    stats?.apply {
+        this.lines = 0
+        small = 0
+        excluded = 0
+    }
     fun clean(input: List<ComicBlock>, zoom: Boolean): List<ComicBlock> = input.mapNotNull { line ->
         val block = line.cleaned(source, width, height, zoom)
         if (stats != null) {
@@ -106,10 +112,10 @@ internal fun scriptOf(text: String): String? = when {
     else -> null
 }
 
-private val chineseMarkers = "这们吗么没说还对过为开见听让从给问谁经该时发"
+private const val CHINESE_MARKERS = "你您这们吗么说还对过为开见听让从给问谁经该时发"
 internal fun comicLanguage(text: String, hasKana: Boolean, previousJapanese: Boolean): String? {
     val script = scriptOf(text)
-    if (script != "zh" || text.any { it in chineseMarkers }) return script
+    if (script != "zh" || text.any { it in CHINESE_MARKERS }) return script
     // A single short ambiguous label can follow a confirmed Japanese page.
     return if (hasKana || previousJapanese && text.count { it.matchesSource("zh") } <= 3) "ja" else "zh"
 }
@@ -136,7 +142,7 @@ internal fun ComicBlock.smallCandidate(width: Int, height: Int) =
         maxOf(this.width, this.height) >= 15 && top >= minOf(width, height) / 16 &&
         bottom <= height - 2 && !isPrivateOrChrome(text) && scriptOf(text) != null
 
-private fun ComicBlock.cleaned(source: String, frameWidth: Int, frameHeight: Int, zoom: Boolean): ComicBlock? {
+internal fun ComicBlock.cleaned(source: String, frameWidth: Int, frameHeight: Int, zoom: Boolean): ComicBlock? {
     val shortEdge = minOf(frameWidth, frameHeight)
     val box = copy(
         left = left.coerceIn(0, frameWidth), right = right.coerceIn(0, frameWidth),
@@ -175,8 +181,11 @@ internal fun mergeComicReadings(primary: List<ComicBlock>, extra: List<ComicBloc
         } else if (preferComplete) {
             val old = combined[index]
             // Never replace a translation based on length. This only compares OCR lines.
+            // A cropped Han-only reading may gain kana or an English name on enlargement.
             if (block.text.length > old.text.length && block.text.contains(old.text, ignoreCase = true) &&
-                scriptOf(old.text) == scriptOf(block.text)) combined[index] = block
+                old.dark == block.dark && (old.text.length > 1 || scriptOf(old.text) != "en")) {
+                combined[index] = block
+            }
         }
     }
     return combined.sortedBy { it.top }
