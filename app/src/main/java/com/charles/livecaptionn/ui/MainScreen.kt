@@ -623,7 +623,9 @@ fun MainScreen(
                         ui.usesPersonalKey -> "개인 키 · 유료"
                         else -> "공용 온라인"
                     }
-                    DetailsButton("$languageLabel · $processing", expanded) {
+                    val summaryLanguage = if (density.fontScale > 1.25f) languageLabel.removePrefix("언어 ")
+                        else languageLabel
+                    DetailsButton("$summaryLanguage · $processing", expanded) {
                         expanded = !expanded
                         scrollToDetails = expanded
                     }
