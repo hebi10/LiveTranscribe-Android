@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.AutoStories
 import com.charles.livecaptionn.comic.ComicSession
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -35,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
@@ -190,8 +191,16 @@ fun MainScreen(
     val lowHeight = with(density) { window.height.toDp() <= 460.dp }
     val contentWidth = if (lowHeight && with(density) { window.width.toDp() >= 656.dp }) 860.dp else 704.dp
     val titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-    val titleWidth = rememberTextMeasurer().measure(page.title, style = titleStyle, softWrap = false).size.width
-    val labelWidth = with(LocalDensity.current) { titleWidth.toDp() }
+    val compactStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+    val comicStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+    val measurer = rememberTextMeasurer()
+    val labelWidth = with(density) { measurer.measure(page.title, style = titleStyle, softWrap = false).size.width.toDp() }
+    val compactWidth = with(density) { measurer.measure(page.title, style = compactStyle, softWrap = false).size.width.toDp() }
+    val comicSize = measurer.measure("만화 번역", style = comicStyle, softWrap = false).size
+    // Give measurement, drawing and accessibility the same bounded width. The
+    // label scales with the font, including fractional Korean fallback metrics.
+    val comicWidth = with(density) { comicSize.width.toDp() } + 6.dp
+    val comicHeight = with(density) { comicSize.height.toDp() } + 2.dp
 
     if (showOpenAiKeyRemoval && ui.hasOpenAiApiKey && canChangeKey) {
         RemoveOpenAiApiKeyDialog(
@@ -244,37 +253,42 @@ fun MainScreen(
                 Modifier.fillMaxWidth().windowInsetsPadding(TopAppBarDefaults.windowInsets),
                 contentAlignment = Alignment.Center
             ) {
-                val comicLabel = maxWidth >= labelWidth + 236.dp && density.fontScale <= 1.15f
-                val compact = maxWidth < labelWidth + if (home) 184.dp else 80.dp
-                Row(
-                    Modifier.widthIn(max = contentWidth).fillMaxWidth()
-                        .heightIn(min = if (lowHeight) 52.dp else if (compact) 56.dp else 64.dp)
-                        .padding(start = if (home) 18.dp else 6.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (!home) IconButton(onClick = back) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "뒤로 가기")
-                    }
-                    Text(page.title,
-                        modifier = Modifier.weight(1f).padding(vertical = 6.dp).semantics { heading() },
-                        style = if (compact) MaterialTheme.typography.titleMedium else titleStyle,
-                        fontWeight = FontWeight.Bold)
-                    if (home) {
-                        val canRead = !sessionBusy && ui.activeModelDownload == null
-                        if (comicLabel) {
-                            TextButton(onClick = { page = HomePage.COMIC }, enabled = canRead) {
-                                Text("만화 번역", fontWeight = FontWeight.Bold)
-                            }
-                        } else {
-                            IconButton(onClick = { page = HomePage.COMIC }, enabled = canRead) {
-                                Icon(Icons.Outlined.AutoStories, "만화 번역", tint = MaterialTheme.colorScheme.primary)
-                            }
+                val width = minOf(maxWidth, contentWidth)
+                // Reserve both 48 dp actions, the full comic label and the row/button padding.
+                val actions = if (home) 152.dp + comicWidth else 80.dp
+                val stacked = home && width < compactWidth + actions
+                val compact = width < labelWidth + actions
+                val pageHeading: @Composable (Modifier) -> Unit = { titleModifier ->
+                    Text(page.title, modifier = titleModifier.padding(vertical = 4.dp).semantics { heading() },
+                        style = if (compact) compactStyle else titleStyle)
+                }
+                Column(Modifier.widthIn(max = contentWidth).fillMaxWidth()) {
+                    if (stacked) pageHeading(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .heightIn(min = if (stacked) 48.dp else if (lowHeight) 52.dp else if (compact) 56.dp else 64.dp)
+                            .padding(start = if (home && !stacked) 18.dp else 6.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!home) IconButton(onClick = back) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "뒤로 가기")
                         }
-                        IconButton(onClick = onHistory) {
-                            Icon(Icons.Outlined.History, "번역 기록")
-                        }
-                        IconButton(onClick = { page = HomePage.SETTINGS }, enabled = !startPending) {
-                            Icon(Icons.Outlined.Settings, "설정")
+                        if (!stacked) pageHeading(Modifier.weight(1f))
+                        if (home) {
+                            TextButton(onClick = { page = HomePage.COMIC },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                enabled = !sessionBusy && ui.activeModelDownload == null) {
+                                Text("만화 번역", style = comicStyle, textAlign = TextAlign.Center,
+                                    modifier = Modifier.width(comicWidth).heightIn(min = comicHeight))
+                            }
+                            if (stacked) Box(Modifier.weight(1f))
+                            IconButton(onClick = onHistory) {
+                                Icon(Icons.Outlined.History, "번역 기록")
+                            }
+                            IconButton(onClick = { page = HomePage.SETTINGS }, enabled = !startPending) {
+                                Icon(Icons.Outlined.Settings, "설정")
+                            }
                         }
                     }
                 }
@@ -401,7 +415,7 @@ fun MainScreen(
                         SettingsEntry("자막과 화면 테마", "${ui.settings.textSizeSp.toInt()}sp · $placementLabel") {
                             page = HomePage.APPEARANCE
                         }
-                        SettingsEntry("사용자 용어집 · 자막 프리셋", "번역 용어와 자주 쓰는 설정", onOpenCaptionTools)
+                        SettingsEntry("사용자 용어집 · 자막 프리셋", "오프라인 번역 자막의 용어와 자주 쓰는 설정", onOpenCaptionTools)
                         SettingsEntry(HomePage.ENGINE.title, ui.settings.processingEngine.optionLabel) {
                             page = HomePage.ENGINE
                         }
@@ -544,7 +558,12 @@ fun MainScreen(
                     }
                 }
                 val details: @Composable () -> Unit = {
-                    DetailsButton("$languageLabel · ${ui.settings.processingEngine.optionLabel}", expanded) {
+                    val processing = when {
+                        !ui.usesOpenAi -> "기기 내"
+                        ui.usesPersonalKey -> "개인 키 · 유료"
+                        else -> "공용 온라인"
+                    }
+                    DetailsButton("$languageLabel · $processing", expanded) {
                         expanded = !expanded
                         scrollToDetails = expanded
                     }

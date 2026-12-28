@@ -166,9 +166,16 @@ internal fun DetailsButton(summary: String, expanded: Boolean, onClick: () -> Un
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Tune, null, Modifier.size(20.dp))
-            Text("세부 설정", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.End, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (LocalDensity.current.fontScale > 1.25f) {
+                Column(Modifier.weight(1f)) {
+                    Text("세부 설정", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                Text("세부 설정", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.End, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Icon(painterResource(if (expanded) R.drawable.ic_overlay_collapse else R.drawable.ic_overlay_expand),
                 null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }

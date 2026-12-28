@@ -105,6 +105,18 @@ class UiGap07FinalCaptureTest {
             titleLayouts.all { layout ->
                 !layout.hasVisualOverflow && (0 until layout.lineCount).none { layout.isLineEllipsized(it) }
             })
+        assertTrue("The title must not leave an isolated final syllable in $name",
+            titleLayouts.all { it.lineCount == 1 })
+        val comicLayouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("만화 번역", useUnmergedTree = true).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(comicLayouts) }
+        val comicDetails = comicLayouts.joinToString { layout ->
+            "${layout.size}, lines=${layout.lineCount}, width=${layout.didOverflowWidth}, height=${layout.didOverflowHeight}"
+        }
+        assertTrue("The complete comic action label must fit in $name ($comicDetails)",
+            comicLayouts.isNotEmpty() && comicLayouts.all {
+                it.lineCount == 1 && !it.hasVisualOverflow && !it.isLineEllipsized(0)
+            })
         for (label in listOf("원문 자막", "한국어 번역", "동영상 음성", "마이크", "분할", "팝업", "버블")) {
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()

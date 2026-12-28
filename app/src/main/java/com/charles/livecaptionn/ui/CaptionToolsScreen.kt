@@ -406,7 +406,7 @@ private fun ToolOverview(showProfiles: Boolean, count: Int?, enabled: Boolean, o
             }
             Text(
                 if (showProfiles) "인식 언어와 글자 크기, 원문 표시 설정을 저장하고 적용 전에 미리 보세요."
-                else "번역 자막에서 자주 쓰는 표현을 원하는 용어로 바꿉니다. 원문은 그대로 유지됩니다.",
+                else "오프라인 한국어 번역 자막에만 적용됩니다. 원문, 온라인 자막, 만화 번역은 그대로 유지됩니다.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
