@@ -93,10 +93,3 @@ internal fun bubbleStatusLabel(ui: OverlayUiState): String {
         else status
     return listOfNotNull(phase, "일부 자막 생략".takeIf { skipped }, overlayNoticeDetail(ui)).joinToString("\n")
 }
-
-/** Expansion is presentation-only; never save it as the user's preferred popup height. */
-internal fun overlayExpandedMinHeightDp(ui: OverlayUiState?): Int? = when {
-    ui?.controlsExpanded != true || ui.minimized -> null
-    ui.suggestedLanguageCode != null -> 300
-    else -> 220
-}

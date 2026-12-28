@@ -38,6 +38,32 @@ class OverlayGeometryTest {
     private val narrow = OverlayBounds(0, 24, 320, 500)
     private val preference = OverlayGeometry(500, 650, 600, 220)
 
+    @Test fun roomyPopupAddsMenuBelowTheUnchangedActionRow() {
+        val compact = OverlayGeometry(24, 260, 340, 160)
+        val menu = placeOverlayMenu(compact, wide, desiredHeight = 148, minCaptionHeight = 140)
+        assertEquals(OverlayMenuLayout(compact.copy(height = 308), 148, below = true), menu)
+    }
+
+    @Test fun popupAtBottomAddsMenuAboveWithoutMovingItsBottomEdge() {
+        val compact = OverlayGeometry(24, 740, 340, 160)
+        val menu = placeOverlayMenu(compact, wide, desiredHeight = 148, minCaptionHeight = 140)
+        assertEquals(OverlayMenuLayout(OverlayGeometry(24, 592, 340, 308), 148, below = false), menu)
+        assertEquals(compact.y + compact.height, menu.window.y + menu.window.height)
+    }
+
+    @Test fun tallPopupCanScrollItsMenuInTheSpaceAboveItsActionRow() {
+        val compact = OverlayGeometry(24, 24, 265, 460)
+        val menu = placeOverlayMenu(compact, narrow, desiredHeight = 400, minCaptionHeight = 140)
+        assertEquals(OverlayMenuLayout(compact, 320, below = false), menu)
+    }
+
+    @Test fun shortDisplayUsesTheLargerGapAndKeepsTheMenuInBounds() {
+        val bounds = OverlayBounds(0, 24, 360, 274)
+        val compact = OverlayGeometry(0, 44, 300, 160)
+        val menu = placeOverlayMenu(compact, bounds, desiredHeight = 148, minCaptionHeight = 140)
+        assertEquals(OverlayMenuLayout(compact.copy(height = 230), 70, below = true), menu)
+    }
+
     @Test fun narrowDisplayDoesNotReplaceWidePreference() {
         val state = OverlayGeometryState(preference)
         assertEquals(OverlayGeometry(0, 280, 320, 220), state.display(narrow, 220, 108))
