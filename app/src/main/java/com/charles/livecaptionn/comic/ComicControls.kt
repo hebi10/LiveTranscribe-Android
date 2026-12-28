@@ -32,6 +32,7 @@ internal data class ComicControlState(
     val limited: Boolean = false,
     val failed: Boolean = false,
     val blocked: Boolean = false,
+    val pageNotice: String = "",
 )
 
 /** The only touchable window. Keep it small so the reader can still pan and zoom. */
@@ -93,6 +94,16 @@ internal class ComicControls(
         visibility = View.GONE
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
+    private val transcript = label().apply {
+        gravity = Gravity.START
+        textSize = 16f
+        setTextColor(Color.WHITE)
+        visibility = View.GONE
+    }
+    private val readButton = action("전체 번역 보기") {
+        transcript.visibility = if (transcript.isShown) View.GONE else View.VISIBLE
+        readButtonLabel()
+    }.apply { visibility = View.GONE }
     private val countdown = label()
     private val menu = row(refreshButton, stopButton)
     private var expanded = false
@@ -111,6 +122,8 @@ internal class ComicControls(
         column.addView(notice)
         column.addView(countdown)
         column.addView(menu)
+        column.addView(readButton)
+        column.addView(transcript)
         timer.setOnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -175,7 +188,28 @@ internal class ComicControls(
         if (attached && !closed) windows.updateViewLayout(root, params)
     }
 
+    // A touch-through overlay cannot be read with TalkBack. Expose the complete
+    // translations on demand here, only for the current page and never in a notification.
+    fun setDialogue(blocks: List<ComicBlock>) {
+        val text = blocks.joinToString("\n\n") { it.text }
+        if (transcript.text.toString() == text) return
+        transcript.text = text
+        if (text.isEmpty()) {
+            transcript.visibility = View.GONE
+            root.scrollTo(0, 0)
+        }
+        readButton.visibility = if (expanded && text.isNotEmpty()) View.VISIBLE else View.GONE
+        readButtonLabel()
+    }
+
+    private fun readButtonLabel() {
+        readButton.text = if (transcript.visibility == View.VISIBLE) "전체 번역 접기" else "전체 번역 보기"
+    }
+
     private fun showMenu() {
+        if (!expanded) transcript.visibility = View.GONE
+        readButton.visibility = if (expanded && transcript.text.isNotEmpty()) View.VISIBLE else View.GONE
+        readButtonLabel()
         countdown.visibility = if (expanded) View.VISIBLE else View.GONE
         menu.visibility = countdown.visibility
         val arrow = if (expanded) R.drawable.ic_overlay_collapse else R.drawable.ic_overlay_expand
@@ -203,6 +237,7 @@ internal class ComicControls(
             state.blocked -> "공유를 종료하고 앱에서 인증을 확인해 주세요."
             state.paused -> "일시정지 · 화면 공유 유지 중"
             state.limited -> "요청이 많아요. 잠시 기다려 주세요."
+            state.pageNotice.isNotEmpty() -> state.pageNotice
             state.failed -> "번역이 끊겼어요. 다시 번역을 눌러 주세요."
             else -> ""
         }
@@ -236,6 +271,7 @@ internal class ComicControls(
     fun close() {
         if (closed) return
         closed = true
+        setDialogue(emptyList())
         if (attached) {
             attached = false
             windows.removeViewImmediate(root)

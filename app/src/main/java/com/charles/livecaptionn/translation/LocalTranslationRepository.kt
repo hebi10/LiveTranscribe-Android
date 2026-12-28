@@ -36,7 +36,24 @@ class LocalTranslationRepository internal constructor(
         // Automatic segments can mix languages or have an incorrect language label.
         if (source == "ko" && !autoDetect) return clean
         require(clean.length <= 4_000) { "번역할 문장이 너무 깁니다." }
-        val prompt = "Translate the following text into Korean. Note that you should only output " +
+        return translateClean(clean, "")
+    }
+
+    override suspend fun translateComic(text: String, sourceCode: String): String {
+        val language = when (sourceCode) {
+            "ja" -> "Japanese"
+            "zh" -> "Chinese"
+            "en" -> "English"
+            else -> throw IllegalArgumentException("지원하지 않는 만화 언어입니다.")
+        }
+        val clean = text.trim()
+        if (clean.isEmpty()) return clean
+        require(clean.length <= 4_000)
+        return translateClean(clean, "The source language is $language. Translate all dialogue, including mixed English. ")
+    }
+
+    private suspend fun translateClean(clean: String, hint: String): String {
+        val prompt = "Translate the following text into Korean. ${hint}Note that you should only output " +
             "the translated result without any additional explanation:\n\n$clean"
         return execute { session, request ->
             backend.translate(session, request, prompt.toByteArray(Charsets.UTF_8), 192, 15_000)

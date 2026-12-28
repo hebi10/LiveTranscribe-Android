@@ -12,6 +12,10 @@ interface TranslationRepository {
         autoDetect: Boolean
     ): String
 
+    /** Confirmed comic text has a per-balloon source, including ambiguous Han-only lines. */
+    suspend fun translateComic(text: String, sourceCode: String): String =
+        translate(text, sourceCode, "ko", false)
+
     /**
      * Eagerly download / warm up any offline assets required to translate
      * from [sourceCode] to [targetCode]. Safe to call repeatedly. Default

@@ -102,6 +102,7 @@ internal class ComicService : Service() {
     private var busy = false
     private var limited = false
     private var failed = false
+    private var pageNotice = ""
     private var authBlocked = false
     private var retryCapture = false
     private val visible get() = sourceVisible && !ComicSession.appVisible.value
@@ -190,7 +191,7 @@ internal class ComicService : Service() {
             }
             val now = SystemClock.elapsedRealtime()
             controls?.render(ComicControlState(clock.used(now), clock.remaining(now), clock.paused,
-                busy, limited, failed, authBlocked))
+                busy, limited, failed, authBlocked, pageNotice))
         } catch (_: RuntimeException) {
             end("다른 앱 위에 표시 권한을 확인하고 다시 시작해 주세요.")
         }
@@ -327,7 +328,14 @@ internal class ComicService : Service() {
                 if (it) pageFailed(true) else renderControls()
             },
             readDetailed = recognizer::readDetailed,
-            onPageFailed = { pageFailed(true) })
+            onPageFailed = { pageFailed(true) },
+            onDialogue = toolbar::setDialogue,
+            onNotice = {
+                if (pageNotice != it) {
+                    pageNotice = it
+                    renderControls()
+                }
+            })
         virtual = checkNotNull(capture.createVirtualDisplay("Comic", w, h, resources.displayMetrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, null, null, handler))
         scope.launch { ComicSession.appVisible.collect { visibility() } }
