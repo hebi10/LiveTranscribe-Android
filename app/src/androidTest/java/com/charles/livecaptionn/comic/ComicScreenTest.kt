@@ -3,14 +3,17 @@ package com.charles.livecaptionn.comic
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.charles.livecaptionn.MainActivity
+import com.charles.livecaptionn.captureTranslationUi
 import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
@@ -25,7 +28,22 @@ class ComicScreenTest {
         compose.waitUntil(timeoutMillis = 15000L) {
             compose.onAllNodes(entry).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNode(entry).performClick()
+        compose.onNodeWithText("영상 번역").assertIsSelected()
+        compose.onNodeWithTag("translation-duration").performClick()
+        compose.onNode(hasText("30분") and hasAnyAncestor(isDialog())).assertIsSelected()
+        captureTranslationUi("duration")
+        compose.onNodeWithText("3시간").performScrollTo().performClick()
+        compose.waitUntil(5_000L) {
+            compose.onAllNodes(hasText("180분")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(entry).performClick().assertIsSelected()
+        compose.onNodeWithTag("translation-duration").performClick()
+        compose.onNodeWithText("3시간").assertIsSelected()
+        compose.onNodeWithText("30분").performScrollTo().performClick()
+        compose.waitUntil(5_000L) {
+            compose.onAllNodes(hasText("180분")).fetchSemanticsNodes().isEmpty()
+        }
+        captureTranslationUi("comic")
         compose.onNodeWithText("사용 시간을 누르면", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("일시정지 중에는 사용 시간만 멈춥니다", substring = true)
             .performScrollTo().assertIsDisplayed()
@@ -39,8 +57,16 @@ class ComicScreenTest {
         compose.onNodeWithText("온라인 번역").performScrollTo().performClick()
         compose.onNodeWithText("기기 내 번역").performScrollTo().performClick()
         assertFalse(ComicSession.active)
-        compose.onNodeWithContentDescription("뒤로 가기").performClick()
+        compose.onNodeWithText("이미지 번역").performScrollTo().performClick()
+        compose.onNodeWithText("이미지 선택").assertIsDisplayed()
+        captureTranslationUi("images")
+        compose.activityRule.scenario.recreate()
+        compose.onNodeWithText("이미지 선택").assertIsDisplayed()
+        compose.onNodeWithText("영상 번역").performClick().assertIsSelected()
         compose.onNodeWithText("자막 시작").assertIsDisplayed()
+        compose.onNode(entry).performClick()
+        compose.onNodeWithText("이미지 번역").assertIsSelected()
+        compose.onNodeWithText("이미지 선택").assertIsDisplayed()
         assertFalse(ComicSession.active)
     }
 }

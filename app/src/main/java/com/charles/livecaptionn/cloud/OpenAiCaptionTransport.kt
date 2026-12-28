@@ -1,6 +1,6 @@
 package com.charles.livecaptionn.cloud
 
-import com.charles.livecaptionn.comic.COMIC_SHARE_MS
+import com.charles.livecaptionn.comic.COMIC_MAX_RETRY_MS
 import com.charles.livecaptionn.comic.ComicAuthBlocked
 import com.charles.livecaptionn.comic.ComicRateLimited
 import com.charles.livecaptionn.comic.comicHash
@@ -46,11 +46,11 @@ internal fun canRetryComic(action: String?, retryAfter: String?): Boolean =
 internal fun comicRetryDelay(header: String?, now: Long): Long {
     val value = header?.trim() ?: return 0L
     if (value.isNotEmpty() && value.all { it in '0'..'9' }) {
-        return (value.toLongOrNull() ?: Long.MAX_VALUE).coerceAtMost(COMIC_SHARE_MS / 1_000) * 1_000
+        return (value.toLongOrNull() ?: Long.MAX_VALUE).coerceAtMost(COMIC_MAX_RETRY_MS / 1_000) * 1_000
     }
     return try {
         val date = java.time.ZonedDateTime.parse(value, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
-        (date.toInstant().toEpochMilli() - now).coerceIn(0L, COMIC_SHARE_MS)
+        (date.toInstant().toEpochMilli() - now).coerceIn(0L, COMIC_MAX_RETRY_MS)
     } catch (_: java.time.DateTimeException) {
         0L
     } catch (_: ArithmeticException) {

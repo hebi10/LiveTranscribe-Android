@@ -33,6 +33,7 @@ internal fun groupComicText(
     extraLines: List<ComicBlock> = emptyList(),
     stats: ComicReadStats? = null,
     enlarged: Boolean = false,
+    fullPage: Boolean = false,
 ): List<ComicBlock> {
     if (width <= 0 || height <= 0) return emptyList()
     // Count the final set of candidates once, even if a specialist pass ran.
@@ -42,7 +43,7 @@ internal fun groupComicText(
         excluded = 0
     }
     fun clean(input: List<ComicBlock>, zoom: Boolean): List<ComicBlock> = input.mapNotNull { line ->
-        val block = line.cleaned(source, width, height, zoom)
+        val block = line.cleaned(source, width, height, zoom, fullPage)
         if (stats != null) {
             stats.lines++
             if (block == null) {
@@ -142,7 +143,9 @@ internal fun ComicBlock.smallCandidate(width: Int, height: Int) =
         maxOf(this.width, this.height) >= 15 && top >= minOf(width, height) / 16 &&
         bottom <= height - 2 && !isPrivateOrChrome(text) && scriptOf(text) != null
 
-internal fun ComicBlock.cleaned(source: String, frameWidth: Int, frameHeight: Int, zoom: Boolean): ComicBlock? {
+internal fun ComicBlock.cleaned(
+    source: String, frameWidth: Int, frameHeight: Int, zoom: Boolean, fullPage: Boolean = false,
+): ComicBlock? {
     val shortEdge = minOf(frameWidth, frameHeight)
     val box = copy(
         left = left.coerceIn(0, frameWidth), right = right.coerceIn(0, frameWidth),
@@ -152,8 +155,8 @@ internal fun ComicBlock.cleaned(source: String, frameWidth: Int, frameHeight: In
     val minimum = minimumSide(frameWidth, frameHeight)
     if (minOf(box.width, box.height) < (if (zoom) maxOf(5, (minimum + 1) / 2) else minimum)) return null
     // Skip clipped dialogue and the reader's page/gesture counters.
-    if (box.top < shortEdge / 16 || box.bottom > frameHeight - 2 ||
-        box.bottom <= shortEdge / 12 || box.top >= frameHeight - shortEdge / 16) return null
+    if (!fullPage && (box.top < shortEdge / 16 || box.bottom > frameHeight - 2 ||
+        box.bottom <= shortEdge / 12 || box.top >= frameHeight - shortEdge / 16)) return null
     val ascii = if (text.any { it in 'Ａ'..'Ｚ' || it in 'ａ'..'ｚ' }) buildString {
         for (c in text) append(if (c in 'Ａ'..'Ｚ' || c in 'ａ'..'ｚ') c - 0xfee0 else c)
     } else text

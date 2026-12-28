@@ -1,6 +1,8 @@
 package com.charles.livecaptionn.data
 
 import androidx.datastore.preferences.core.mutablePreferencesOf
+import androidx.datastore.preferences.core.intPreferencesKey
+import com.charles.livecaptionn.settings.TranslationDuration
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
@@ -8,6 +10,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SettingsDataStoreCaptionModeTest {
+    @Test fun durationDefaultsToThirtyAndSurvivesUnrelatedSettingsEdits() {
+        val preferences = mutablePreferencesOf()
+        assertEquals(30, SettingsDataStore.readSettings(preferences).duration.minutes)
+        for (minutes in listOf(30, 60, 90, 120, 150, 180)) {
+            SettingsDataStore.updatePreferences(preferences) {
+                it.copy(duration = TranslationDuration.fromMinutes(minutes))
+            }
+            SettingsDataStore.updatePreferences(preferences) { it.copy(saveHistory = !it.saveHistory) }
+            assertEquals(minutes, SettingsDataStore.readSettings(preferences).duration.minutes)
+        }
+        preferences[intPreferencesKey("translation_duration_minutes")] = 0
+        assertEquals(30, SettingsDataStore.readSettings(preferences).duration.minutes)
+    }
+
     @Test fun firstRunUsesOnlineTranslationUntilAnEngineIsSelected() {
         val preferences = mutablePreferencesOf()
         val fresh = SettingsDataStore.readSettings(preferences)

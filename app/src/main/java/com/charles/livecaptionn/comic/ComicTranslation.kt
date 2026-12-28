@@ -95,6 +95,7 @@ internal class ComicTranslation(
         blocks: List<ComicBlock>,
         refresh: Boolean = false,
         missingOnly: Boolean = false,
+        progressive: Boolean = true,
         display: (List<ComicBlock>) -> Unit,
     ): ComicResult {
         currentCoroutineContext().ensureActive()
@@ -128,7 +129,7 @@ internal class ComicTranslation(
                 display(visible)
             }
         }
-        if (!refresh) publish()
+        if (!refresh && progressive) publish()
         var retried = false
         var requested = 0
         val missing = pieces.filterNot { it in page }.groupBy { it.language }
@@ -153,14 +154,15 @@ internal class ComicTranslation(
                     page[piece] = value
                     if (!refresh) memory.put(piece.key, value)
                 }
-                if (!refresh) publish()
+                if (!refresh && progressive) publish()
             }
         }
         if (refresh) {
             // A failed/cancelled refresh must not poison the previous good translation.
             page.forEach { (piece, translated) -> memory.put(piece.key, translated) }
-            publish()
         }
+        // A file only needs the final layout, even when local translation returns one line at a time.
+        if (refresh || !progressive) publish()
         return ComicResult(requested, published, blocks.size - published)
     }
 

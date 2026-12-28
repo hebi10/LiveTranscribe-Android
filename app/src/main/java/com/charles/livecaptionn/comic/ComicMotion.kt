@@ -8,6 +8,40 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** Project each mask once, instead of checking every overlay rectangle at every sample. */
+internal class ComicSampleGrid(width: Int, height: Int) {
+    private val columns = IntArray(ComicMotion.COLS) { (2 * it + 1) * width / (2 * ComicMotion.COLS) }
+    private val rows = IntArray(ComicMotion.ROWS) { (2 * it + 1) * height / (2 * ComicMotion.ROWS) }
+    private val edge = minOf(width, height) / 16
+    private val start = rows.lowerBound(edge)
+    private val end = rows.lowerBound(height - edge)
+    val sampledRows = start until end
+    fun x(column: Int) = columns[column]
+    fun y(row: Int) = rows[row]
+
+    fun mark(mask: BooleanArray, left: Int, top: Int, right: Int, bottom: Int) {
+        val from = columns.lowerBound(left)
+        val to = columns.lowerBound(right)
+        if (from >= to) return
+        val first = maxOf(start, rows.lowerBound(top))
+        val last = minOf(end, rows.lowerBound(bottom))
+        for (row in first until last) {
+            val offset = row * columns.size
+            mask.fill(true, offset + from, offset + to)
+        }
+    }
+
+    private fun IntArray.lowerBound(pixel: Int): Int {
+        var lo = 0
+        var hi = size
+        while (lo < hi) {
+            val mid = (lo + hi) / 2
+            if (this[mid] < pixel) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+}
+
 /** Main-thread page ownership. A quiet page is claimed once, even if the display stops emitting frames. */
 internal class ComicMotion {
     private var reference: IntArray? = null

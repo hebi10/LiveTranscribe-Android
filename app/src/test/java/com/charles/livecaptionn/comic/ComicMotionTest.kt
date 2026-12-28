@@ -12,6 +12,28 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ComicMotionTest {
+    @Test fun masksMatchPixelContainmentAtClippedEdgesOverlapsAndNonIntegralScales() {
+        for ((width, height) in listOf(1080 to 2220, 1137 to 673, 60 to 84)) {
+            val grid = ComicSampleGrid(width, height)
+            val mask = BooleanArray(64 * 96)
+            val boxes = listOf(
+                ComicBox(-1, -5, 120, 180),
+                ComicBox(34, 42, width / 2, height / 2),
+                ComicBox(width / 3, height / 3, width / 2 + 16, height + 10),
+                ComicBox(width - 31, height / 2, width + 1, height),
+            )
+            boxes.forEach { grid.mark(mask, it.left, it.top, it.right, it.bottom) }
+            val edge = minOf(width, height) / 16
+            for (row in 0 until 96) for (column in 0 until 64) {
+                val x = (2 * column + 1) * width / 128
+                val y = (2 * row + 1) * height / 192
+                val expected = y in edge until height - edge &&
+                    boxes.any { x in it.left until it.right && y in it.top until it.bottom }
+                assertEquals(expected, mask[row * 64 + column])
+            }
+        }
+    }
+
     private val frame = IntArray(1024) { 120 }
     private val moved = IntArray(1024) { if (it % 9 == 0) 230 else 120 }
 

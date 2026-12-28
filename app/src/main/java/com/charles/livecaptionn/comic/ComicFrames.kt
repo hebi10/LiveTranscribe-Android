@@ -45,6 +45,7 @@ internal class ComicFrames(
 ) : Closeable {
     private val handler = Handler(Looper.getMainLooper())
     private val motion = ComicMotion()
+    private val grid = ComicSampleGrid(reader.width, reader.height)
     private var pending: Image? = null
     private var exclusions = emptyList<Rect>()
     private var displayed = emptyList<ComicBlock>()
@@ -157,6 +158,13 @@ internal class ComicFrames(
         }
     }
 
+    private fun sampleMask(bounds: List<Rect>): BooleanArray? {
+        if (bounds.isEmpty()) return null
+        val mask = BooleanArray(COLS * ROWS)
+        for (box in bounds) grid.mark(mask, box.left, box.top, box.right, box.bottom)
+        return mask
+    }
+
     private fun sample() {
         val image = reader.acquireLatestImage() ?: return
         try {
@@ -167,23 +175,20 @@ internal class ComicFrames(
             val bytes = plane.buffer
             val mask = overlay.covered
             val controls = controlBounds(image.width, image.height)
-            val controlMask = if (controls.isEmpty()) null else BooleanArray(COLS * ROWS)
-            val ignore = if (mask.isEmpty()) null else BooleanArray(COLS * ROWS)
+            val controlMask = sampleMask(controls)
+            val ignore = sampleMask(mask)
             val luma = IntArray(COLS * ROWS)
             // Status and navigation animations outside the reading area cannot change dialogue.
-            val edge = minOf(image.width, image.height) / 16
-            for (r in 0 until ROWS) {
-                val y = (2 * r + 1) * image.height / (2 * ROWS)
-                if (y < edge || y >= image.height - edge) continue
+            val rowStride = plane.rowStride
+            val pixelStride = plane.pixelStride
+            for (r in grid.sampledRows) {
+                val rowOffset = grid.y(r) * rowStride
                 for (c in 0 until COLS) {
-                    val x = (2 * c + 1) * image.width / (2 * COLS)
                     val i = r * COLS + c
-                    val offset = y * plane.rowStride + x * plane.pixelStride
+                    val offset = rowOffset + grid.x(c) * pixelStride
                     luma[i] = ((bytes.get(offset).toInt() and 255) +
                         2 * (bytes.get(offset + 1).toInt() and 255) +
                         (bytes.get(offset + 2).toInt() and 255)) / 4
-                    if (ignore != null) ignore[i] = mask.any { it.contains(x, y) }
-                    if (controlMask != null) controlMask[i] = controls.any { it.contains(x, y) }
                 }
             }
             val changed = motion.update(luma, now, ignore, controlMask)
@@ -331,7 +336,7 @@ internal class ComicFrames(
                         // Without explicit instructions allow a new page immediately, or
                         // let the reader retry the same page after one relay quota window.
                         val wait = if (waitingForServer) limited.retryAfterMs else 60_000L
-                        handler.postDelayed(endWait, wait.coerceAtMost(COMIC_SHARE_MS))
+                        handler.postDelayed(endWait, wait.coerceAtMost(COMIC_MAX_RETRY_MS))
                     }
                     recover(if (retryBlocked) "번역 요청이 많아요. 잠시 후 다시 시도해 주세요."
                         else "이전 번역이 끝나면 다시 번역을 눌러 주세요.")

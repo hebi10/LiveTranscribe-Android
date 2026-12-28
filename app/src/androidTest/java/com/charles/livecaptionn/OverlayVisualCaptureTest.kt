@@ -22,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.comic.ComicBlock
 import com.charles.livecaptionn.comic.ComicControlsTest
 import com.charles.livecaptionn.comic.ComicFramesTest
+import com.charles.livecaptionn.comic.ComicImageOutputTest
 import com.charles.livecaptionn.comic.ComicMotion
 import com.charles.livecaptionn.comic.ComicOcr
 import com.charles.livecaptionn.comic.ComicOcrTest
@@ -37,6 +38,7 @@ import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.ui.l10n.KoreanUiStrings
+import com.charles.livecaptionn.update.PlayUpdateDialogTest
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -95,11 +97,33 @@ internal fun View.visibleOverlayChildren(): Sequence<View> = sequence {
     OverlayWindowCaptureTest::class,
     ComicControlsTest::class,
     ComicFramesTest::class,
+    ComicImageOutputTest::class,
     ComicOcrTest::class,
     ComicOverlayTest::class,
     ComicScreenTest::class,
+    PlayUpdateDialogTest::class,
 )
 class OverlayVisualCaptureTest
+
+/** Save the app's idle translation screens alongside the API 35 overlay QA, outside the store set. */
+internal fun captureTranslationUi(name: String) {
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    val context = instrumentation.targetContext
+    check(context.packageName == "com.hebi.livetranslate.debug")
+    require(name in setOf("duration", "comic", "images", "restart"))
+    instrumentation.waitForIdleSync()
+    val shot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+    val file = File(context.getExternalFilesDir(null), "qa-translation-$name.png")
+    try {
+        file.outputStream().use { check(shot.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    } finally {
+        shot.recycle()
+    }
+    val folder = "/sdcard/Download/hebi-overlay-captures"
+    ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
+        "cp /sdcard/Android/data/${context.packageName}/files/${file.name} $folder/"
+    )).use { it.readBytes() }
+}
 
 /** Real WindowManager overlays with synthetic captions and comic text. No microphone, projection or network. */
 @RunWith(AndroidJUnit4::class)

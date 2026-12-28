@@ -1,6 +1,6 @@
 package com.charles.livecaptionn.comic
 
-internal const val COMIC_SHARE_MS = 30 * 60_000L
+import com.charles.livecaptionn.settings.TranslationDuration
 
 internal fun comicTime(milliseconds: Long): String {
     val seconds = milliseconds.coerceAtLeast(0L) / 1_000
@@ -8,8 +8,8 @@ internal fun comicTime(milliseconds: Long): String {
 }
 
 /** Monotonic session clock. A recoverable page error still permits reading the next page. */
-internal class ComicReadingTime(start: Long) {
-    private val deadline = start + COMIC_SHARE_MS
+internal class ComicReadingTime(start: Long, val duration: TranslationDuration = TranslationDuration.DEFAULT) {
+    private val deadline = start + duration.millis
     private var last = start
     private var total = 0L
     private var visible = false
@@ -18,7 +18,7 @@ internal class ComicReadingTime(start: Long) {
         private set
     val reading get() = visible && !paused
 
-    fun remaining(now: Long) = (deadline - now).coerceIn(0L, COMIC_SHARE_MS)
+    fun remaining(now: Long) = (deadline - now).coerceIn(0L, duration.millis)
     fun used(now: Long) = total + if (reading && !failed) (now.coerceAtMost(deadline) - last).coerceAtLeast(0L) else 0L
 
     private fun advance(now: Long) {
