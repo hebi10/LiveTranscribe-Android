@@ -1,7 +1,9 @@
 package com.charles.livecaptionn.speech
 
 import java.util.ArrayDeque
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -135,6 +137,20 @@ class CaptureAudioBoundaryTest {
         assertTrue(boundary.acceptRead())
     }
 
+    @Test fun pauseKeepsDrainingButResumeWakesTheReaderBeforeTheDrainTimeout() = runTest {
+        val signals = CaptureSignalState({}, {})
+        signals.pause()
+        val waiting = async(start = CoroutineStart.UNDISPATCHED) { signals.awaitResumeOrDrain() }
+        testScheduler.advanceTimeBy(120)
+        assertFalse(waiting.isCompleted)
+        runCurrent()
+        assertTrue(waiting.isCompleted)
+        val resumed = async(start = CoroutineStart.UNDISPATCHED) { signals.awaitResumeOrDrain() }
+        signals.resume()
+        runCurrent()
+        assertTrue(resumed.isCompleted)
+    }
+
     @Test fun pauseDuringBlockingReadRejectsPcmBeforeTheNextPausedLoop() {
         val signals = CaptureSignalState({}, {})
         var utteranceBoundaries = 0
@@ -147,7 +163,7 @@ class CaptureAudioBoundaryTest {
         assertEquals(1, utteranceBoundaries)
     }
 
-    @Test fun pausedInitializationWaitsForResumeBeforeStartingAudio() = runTest {
+    @Test fun pausedInitializationStartsOnResumeWithoutWaitingForTheNextPoll() = runTest {
         val signals = CaptureSignalState({}, {})
         val lifecycle = CaptureLifecycle(this)
         var starts = 0
@@ -159,8 +175,8 @@ class CaptureAudioBoundaryTest {
             }
             runCurrent()
             assertEquals(0, starts)
+            testScheduler.advanceTimeBy(1)
             signals.resume()
-            testScheduler.advanceTimeBy(120)
             runCurrent()
             assertEquals(1, starts)
         } finally {

@@ -79,6 +79,24 @@ class CloudSpeechPipelineTest {
         pipeline.abort()
     }
 
+    @Test fun aShortVideoReadDoesNotShiftAllFollowingTranslationWindows() = scope.runTest {
+        connected()
+        val frame = ByteArray(3_200) { 7 }
+        var sent = 0
+        var delivered = 0
+        val reachedSamples = mutableListOf<Int>()
+        repeat(22) { index ->
+            val read = if (index == 0) 512 else pipeline.captureBytes(AudioSource.SYSTEM)
+            assertTrue(pipeline.offerPcm(frame, read))
+            val message = decoder.offerPcm(frame, read).outbound.single()
+            delivered += Base64.getDecoder().decode(JSONObject(message).getString("audio")).size
+            sent += read
+            if (delivered >= (reachedSamples.size + 1) * 9_600) reachedSamples += sent / 2
+        }
+        assertEquals(listOf(3_201, 6_401), reachedSamples)
+        pipeline.abort()
+    }
+
     @Test fun onlyFreshVideoStreamsNeedLookaheadAndShortReadsUseActualBytes() = scope.runTest {
         val frame = ByteArray(3_200)
         fun checkFreshVideo() {
@@ -117,10 +135,15 @@ class CloudSpeechPipelineTest {
         val link = links.single()
         link.send(CloudCaptionEvent.Ready)
         assertTrue(ready.await())
-        val frame = ByteArray(pipeline.captureBytes(AudioSource.MIC))
-        assertEquals(40 * 32, frame.size) // 16 kHz mono PCM16.
+        val frame = ByteArray(3_200)
+        var delivered = 0
         repeat(25) { index ->
-            assertTrue(pipeline.offerPcm(frame, frame.size))
+            val read = pipeline.captureBytes(AudioSource.MIC)
+            assertEquals(if (index == 0) 1_282 else 1_280, read)
+            assertTrue(pipeline.offerPcm(frame, read))
+            val message = decoder.offerPcm(frame, read).outbound.single()
+            delivered += Base64.getDecoder().decode(JSONObject(message).getString("audio")).size
+            if (index % 5 == 4) assertTrue(delivered >= (index / 5 + 1) * 9_600)
             testScheduler.advanceTimeBy(40)
             if (index % 5 == 0) {
                 link.send(CloudCaptionEvent.Delta("새", null))
@@ -517,7 +540,7 @@ class CloudSpeechPipelineTest {
                 live.send(CloudCaptionEvent.Ready)
                 assertTrue(ready.await())
                 val length = pipeline.captureBytes(source)
-                assertEquals(if (source == AudioSource.SYSTEM) 642 else 1280, length)
+                assertEquals(if (source == AudioSource.SYSTEM) 642 else 1282, length)
                 assertTrue(pipeline.offerPcm(ByteArray(length) { 7 }, length))
                 val first = "첫 대사 ${expected.size + 1}!"
                 stale.send(CloudCaptionEvent.Delta("지난 연결!", null))
@@ -704,6 +727,25 @@ class CloudSpeechPipelineTest {
         links.last().send(CloudCaptionEvent.Ready)
         assertTrue(start.await())
         assertEquals(listOf("연결 복구 중"), notices)
+        assertTrue(errors.isEmpty())
+        pipeline.abort()
+    }
+
+    @Test fun scheduledRotationStartsImmediatelyAndOnlyFailuresConsumeBackoff() = scope.runTest {
+        val old = connected()
+        testScheduler.advanceTimeBy(1_800_000)
+        old.send(CloudCaptionEvent.Error("renew"))
+        val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
+        assertTrue(old.aborted)
+        assertEquals(2, links.size)
+        assertFalse(pipeline.offerPcm(ByteArray(640), 640))
+        links.last().send(CloudCaptionEvent.Error("server"))
+        testScheduler.advanceTimeBy(500)
+        assertEquals(2, links.size)
+        testScheduler.runCurrent()
+        assertEquals(3, links.size)
+        links.last().send(CloudCaptionEvent.Ready)
+        assertTrue(ready.await())
         assertTrue(errors.isEmpty())
         pipeline.abort()
     }
