@@ -131,7 +131,8 @@ class UiGap07FinalCaptureTest {
             val summary = compose.onNodeWithText("자동 감지 · ", substring = true, useUnmergedTree = true)
             summary.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val visibleHeight = summary.fetchSemanticsNode().boundsInRoot.height
-            assertTrue("Show the entire settings summary above the start button in $name", layouts.isNotEmpty() &&
+            val sizes = layouts.map { it.size }
+            assertTrue("Show the entire settings summary above the start button in $name ($sizes, visible=$visibleHeight)", layouts.isNotEmpty() &&
                 layouts.all { !it.hasVisualOverflow && it.size.height <= visibleHeight + 1f })
         }
         take("home")

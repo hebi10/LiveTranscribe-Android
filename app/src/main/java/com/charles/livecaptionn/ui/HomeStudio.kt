@@ -86,10 +86,11 @@ internal fun HomeStudio(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(gap)) {
                 selectors()
-                // Prioritize all three choices when a large font or a short window leaves little room.
-                if (short) placement()
+                // Keep the language and processing mode together above the fixed start button.
                 val folded = scaled || availableHeight < 405.dp
-                if (folded) details()
+                if (compactText) details()
+                if (short) placement()
+                if (folded && !compactText) details()
                 SampleCard(settings, imageHeight, onPreview, compact = folded)
                 if (!short) placement()
                 if (!folded) details()
@@ -164,19 +165,20 @@ private fun AudioPicker(
 
 @Composable
 internal fun DetailsButton(summary: String, expanded: Boolean, onClick: () -> Unit) {
+    val largeText = LocalDensity.current.fontScale > 1.25f
     Surface(onClick = onClick, shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.semantics { stateDescription = if (expanded) "펼쳐짐" else "접힘" }) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = 6.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = if (largeText) 2.dp else 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Tune, null, Modifier.size(20.dp))
-            if (LocalDensity.current.fontScale > 1.25f) {
+            if (largeText) {
                 Column(Modifier.weight(1f)) {
                     Text("세부 설정", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
+                Icon(Icons.Outlined.Tune, null, Modifier.size(20.dp))
                 Text("세부 설정", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.End, color = MaterialTheme.colorScheme.onSurfaceVariant)
