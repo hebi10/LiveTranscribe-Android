@@ -319,15 +319,19 @@ fun MainScreen(
                         }
                     }
                     if (atTabs) {
+                        // Give Korean fallback glyphs the full tab width. A wrap-content
+                        // text box can round fractional glyph advances down by a pixel.
                         PrimaryTabRow(selectedTabIndex = if (home) 0 else 1) {
                             Tab(selected = home, onClick = { switchTab(HomePage.HOME) },
                                 modifier = Modifier.heightIn(min = 48.dp)) {
-                                Text("영상 번역", style = MaterialTheme.typography.titleSmall)
+                                Text("영상 번역", modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall)
                             }
                             Tab(selected = !home, onClick = { switchTab(HomePage.COMIC) },
                                 enabled = !startPending && ui.activeModelDownload == null,
                                 modifier = Modifier.heightIn(min = 48.dp)) {
-                                Text("만화 번역", style = MaterialTheme.typography.titleSmall)
+                                Text("만화 번역", modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall)
                             }
                         }
                     }
