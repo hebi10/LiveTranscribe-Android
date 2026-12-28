@@ -20,6 +20,21 @@ internal class CloudCaptionBuffer(
         return text.endsWith('.') && text.getOrNull(text.lastIndex - 1)?.isLetter() == true
     }
 
+    // Commit acknowledgements precede transcription results. Reserve the same
+    // monotonically increasing ID used by the UI without publishing an empty row.
+    fun committed(key: String) {
+        if (task == CloudCaptionTask.TRANSCRIBE && key !in speech) {
+            speech[key] = Line(nextId())
+            trimSpeech()
+        }
+    }
+
+    private fun trimSpeech() {
+        if (speech.size <= MAX_SPEECH_ITEMS) return
+        val completed = speech.entries.firstOrNull { it.value.finalized }
+        speech.remove(completed?.key ?: speech.keys.first())
+    }
+
     fun delta(event: CloudCaptionEvent.Delta) {
         if (task == CloudCaptionTask.TRANSLATE) appendTranslation(event.text)
         else event.id?.let { updateSpeech(it, event.text, isFinal = false) }
@@ -63,7 +78,7 @@ internal class CloudCaptionBuffer(
         if (line.finalized) return
         val caption = (if (isFinal) text else line.text + text).take(MAX_RECOGNITION_LINE_LENGTH)
         speech[key] = line.copy(text = if (isFinal) "" else caption, finalized = isFinal)
-        if (speech.size > MAX_SPEECH_ITEMS) speech.remove(speech.keys.first())
+        trimSpeech()
         publish(line.id, caption, isFinal)
     }
 

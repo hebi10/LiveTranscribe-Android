@@ -112,9 +112,12 @@ internal class OpenAiRealtimeProtocol(
                 val id = itemId(message) ?: return failure("upstream")
                 if (unacknowledgedCommits == 0 || !pendingAsrItems.add(id)) return failure("upstream")
                 unacknowledgedCommits -= 1
+                return OpenAiProtocolUpdate(events = listOf(CloudCaptionEvent.Committed(id)))
             }
             "conversation.item.input_audio_transcription.delta" -> {
                 val id = itemId(message) ?: return failure("upstream")
+                // Ignore late deltas after completion, including after the UI has evicted the line.
+                if (id !in pendingAsrItems) return OpenAiProtocolUpdate()
                 return delta(message, id)
             }
             "conversation.item.input_audio_transcription.completed" -> {

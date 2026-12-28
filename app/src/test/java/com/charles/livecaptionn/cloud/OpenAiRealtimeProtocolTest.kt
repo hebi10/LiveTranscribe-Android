@@ -82,7 +82,8 @@ class OpenAiRealtimeProtocolTest {
             assertFalse("input_audio_buffer.commit" in protocol.offerPcm(quiet, quiet.size).types())
         }
         assertTrue("input_audio_buffer.commit" in protocol.offerPcm(quiet, quiet.size).types())
-        assertEquals(OpenAiProtocolUpdate(), protocol.receive(committed("first")))
+        assertEquals(OpenAiProtocolUpdate(events = listOf(CloudCaptionEvent.Committed("first"))),
+            protocol.receive(committed("first")))
 
         val last = samples(1000)
         protocol.offerPcm(last, last.size)
@@ -93,7 +94,8 @@ class OpenAiRealtimeProtocolTest {
             Base64.getDecoder().decode(JSONObject(it).getString("audio")).size
         }
         assertEquals(9598, tailPcm)
-        assertEquals(OpenAiProtocolUpdate(), protocol.receive(committed("tail")))
+        assertEquals(OpenAiProtocolUpdate(events = listOf(CloudCaptionEvent.Committed("tail"))),
+            protocol.receive(committed("tail")))
         assertEquals(
             listOf(CloudCaptionEvent.Delta("처", "first")),
             protocol.receive("""{"type":"conversation.item.input_audio_transcription.delta","item_id":"first","delta":"처"}""").events
