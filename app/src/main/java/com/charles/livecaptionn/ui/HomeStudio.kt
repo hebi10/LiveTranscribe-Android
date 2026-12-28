@@ -174,8 +174,10 @@ internal fun DetailsButton(summary: String, expanded: Boolean, onClick: () -> Un
             verticalAlignment = Alignment.CenterVertically) {
             if (largeText) {
                 Column(Modifier.weight(1f)) {
-                    Text("세부 설정", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("세부 설정", Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(summary, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 Icon(Icons.Outlined.Tune, null, Modifier.size(20.dp))
