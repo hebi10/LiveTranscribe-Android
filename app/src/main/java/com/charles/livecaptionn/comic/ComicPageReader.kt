@@ -22,12 +22,10 @@ internal suspend fun readComicPage(
     if (automatic) {
         // Only request a specialist when the first pass is inconclusive or provides
         // evidence for that script. A mixed page can need English word spacing too.
-        val candidates = when {
-            language == null -> listOf("zh", "en")
-            language == "en" -> listOf("en")
-            blocks.any { scriptOf(it.text) == "en" } -> listOf("en")
-            language == "zh" -> listOf("zh")
-            else -> emptyList()
+        val inconclusive = language == null
+        val candidates = buildList {
+            if (inconclusive || language == "zh") add("zh")
+            if (inconclusive || blocks.any { scriptOf(it.text) == "en" }) add("en")
         }
         for (candidate in candidates) {
             currentCoroutineContext().ensureActive()
@@ -48,7 +46,7 @@ internal suspend fun readComicPage(
             regular = corrections
             blocks = result
             language = detectComicLanguage(blocks)
-            break
+            if (inconclusive && blocks.none { scriptOf(it.text) == "en" }) break
         }
     }
     currentCoroutineContext().ensureActive()

@@ -26,6 +26,22 @@ class ComicMixedPageTest {
         assertEquals(2, calls.size)
     }
 
+    @Test fun englishDoesNotDisableChineseSpellingCorrectionAndBothPositionsSurvive() = runTest {
+        val calls = mutableListOf<String>()
+        val zh = han.copy(text = "今天天气很好")
+        val blocks = readComicPage("auto", 1080, 1920, false) { language, enlarged ->
+            check(!enlarged)
+            calls += language
+            when (language) {
+                "zh" -> listOf(zh)
+                "en" -> listOf(en, zh.copy(text = "WRONG"))
+                else -> listOf(zh.copy(text = "今天天気很好"), en.copy(text = "WAITFORME!"))
+            }
+        }
+        assertEquals(listOf("ja", "zh", "en"), calls)
+        assertEquals(listOf(en, zh), blocks)
+    }
+
     @Test fun mixedPageAcceptsWordSpacingWithoutReplacingKanjiWithLatinGuesses() = runTest {
         val result = readComicPage("auto", 1080, 1920, false) { language, enlarged ->
             check(!enlarged)
