@@ -315,7 +315,7 @@ internal class ComicControls(
         pauseButton.alpha = if (pauseButton.isEnabled) 1f else 0.55f
         refreshButton.alpha = if (refreshButton.isEnabled) 1f else 0.55f
         val message = when {
-            state.blocked -> "공유를 종료하고 앱에서 인증을 확인해 주세요."
+            state.blocked -> "번역 서버에서 요청을 거부했습니다. 공유를 종료한 뒤 다시 시도해 주세요."
             state.paused -> "일시정지 · 화면 공유 유지 중"
             state.limited -> "요청이 많아요. 잠시 기다려 주세요."
             state.pageNotice.isNotEmpty() -> state.pageNotice

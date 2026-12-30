@@ -194,10 +194,6 @@ class MainViewModel(
         viewModelScope.launch { container.settingsRepository.update { it.copy(overlayOpacity = opacity) } }
     }
 
-    fun updateShowOriginal(enabled: Boolean) {
-        viewModelScope.launch { container.settingsRepository.update { it.copy(showOriginal = enabled) } }
-    }
-
     fun updateCaptionPlacement(placement: CaptionPlacement) {
         if (!mutable.value.placementSelectionEnabled) return
         viewModelScope.launch {

@@ -95,7 +95,6 @@ fun CaptionScreen(
     onSettings: () -> Unit,
     onChooseApp: () -> Unit,
     onSplitHelp: () -> Unit,
-    onShowOriginalChange: (Boolean) -> Unit,
     onReadingFocusChange: (Boolean) -> Unit,
     onTextSizeChange: (Float) -> Unit,
     onDisplayModeChange: (CaptionDisplayMode) -> Unit,

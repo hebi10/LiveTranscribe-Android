@@ -383,7 +383,7 @@ internal class ComicFrames(
                 })
             } catch (_: LinkageError) {
                 if (motion.current(page) || motion.pendingId == page) {
-                    onFailure("이 기기에서 문자 인식 모델을 열지 못했습니다.")
+                    onFailure("만화 글자를 읽을 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
                 }
             } finally {
                 if (recognizingPage == page) {

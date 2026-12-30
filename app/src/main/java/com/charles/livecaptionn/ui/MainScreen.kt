@@ -275,7 +275,7 @@ fun MainScreen(
                                 Text(durationLabel, style = durationStyle, modifier = Modifier.padding(start = 4.dp))
                             }
                             IconButton(onClick = onHistory) {
-                                Icon(Icons.Outlined.History, if (home) "번역 기록" else "기기 내 음성 번역 기록")
+                                Icon(Icons.Outlined.History, if (home) "번역 기록" else "저장된 음성 번역 기록")
                             }
                             IconButton(onClick = { page = HomePage.SETTINGS }, enabled = !startPending) {
                                 Icon(Icons.Outlined.Settings, "설정")

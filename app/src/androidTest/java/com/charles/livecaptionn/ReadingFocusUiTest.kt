@@ -61,7 +61,7 @@ class ReadingFocusUiTest {
                                 captionPlacement = CaptionPlacement.SPLIT_SCREEN)),
                         onPauseResume = { runtime.value = runtime.value.copy(paused = !runtime.value.paused) },
                         onStop = { runtime.value = runtime.value.copy(stopping = true) },
-                        onSettings = {}, onChooseApp = {}, onSplitHelp = {}, onShowOriginalChange = {},
+                        onSettings = {}, onChooseApp = {}, onSplitHelp = {},
                         onReadingFocusChange = {}, onTextSizeChange = {}, onDisplayModeChange = {},
                         onStart = { starts++ }, onAcceptLanguage = {}, onDismissLanguage = {},
                         onDismissError = { dismissed = true },

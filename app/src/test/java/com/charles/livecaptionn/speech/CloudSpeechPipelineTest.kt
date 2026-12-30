@@ -4,6 +4,7 @@ import com.charles.livecaptionn.cloud.CloudCaptionEvent
 import com.charles.livecaptionn.cloud.CloudCaptionSession
 import com.charles.livecaptionn.cloud.CloudCaptionTask
 import com.charles.livecaptionn.cloud.OpenAiRealtimeProtocol
+import com.charles.livecaptionn.cloud.RELAY_STARTUP_TIMEOUT_MS
 import com.charles.livecaptionn.settings.AudioSource
 import java.io.ByteArrayOutputStream
 import java.util.Base64
@@ -161,10 +162,10 @@ class CloudSpeechPipelineTest {
         pipeline.abort()
     }
 
-    @Test fun coldPlayCheckWaitsWithoutResendingOrStartingAudio() = scope.runTest {
+    @Test fun slowRelayStartupWaitsWithoutResendingOrStartingAudio() = scope.runTest {
         val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
         val first = links.single()
-        testScheduler.advanceTimeBy(73_000)
+        testScheduler.advanceTimeBy(RELAY_STARTUP_TIMEOUT_MS)
         assertFalse(first.aborted)
         assertFalse(pipeline.offerPcm(ByteArray(2), 2))
         first.send(CloudCaptionEvent.Ready)
@@ -713,7 +714,7 @@ class CloudSpeechPipelineTest {
         testScheduler.advanceTimeBy(5_001)
         assertEquals(5, links.size)
         val stalled = links.last()
-        testScheduler.advanceTimeBy(com.charles.livecaptionn.cloud.RELAY_STARTUP_TIMEOUT_MS + 11_001)
+        testScheduler.advanceTimeBy(RELAY_STARTUP_TIMEOUT_MS + 11_001)
         assertTrue(stalled.aborted)
         assertEquals(6, links.size)
         stalled.send(CloudCaptionEvent.Ready)

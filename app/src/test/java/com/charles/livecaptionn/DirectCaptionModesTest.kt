@@ -1,16 +1,32 @@
 package com.charles.livecaptionn
 
 import com.charles.livecaptionn.overlay.overlayCaptionMessages
+import com.charles.livecaptionn.overlay.visibleOverlayMessages
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.service.applyDirectCaption
+import com.charles.livecaptionn.service.buildOverlayUiState
 import com.charles.livecaptionn.service.completedCaptionSession
 import com.charles.livecaptionn.settings.CaptionPlacement
+import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.CaptionTask
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectCaptionModesTest {
+    @Test
+    fun legacyDisplayPreferencesNeverHideLiveRelayDrafts() {
+        val settings = CaptionSettings(stableCaptions = true, showOriginal = true)
+        for (task in CaptionTask.entries) {
+            val state = CaptionRuntimeState(running = true, captionTask = task)
+            val draft = applyDirectCaption(state, 1, "첫 자막", false)
+            val row = visibleOverlayMessages(buildOverlayUiState(draft, settings.copy(task = task))).single()
+            assertEquals("첫 자막", row.translatedText)
+            assertTrue(row.originalText.isEmpty())
+            assertTrue(!row.isFinal)
+        }
+    }
+
     @Test
     fun recognitionDisplaysSourceAndDoesNotInventATranslation() {
         val runtime = CaptionRuntimeState(captionTask = CaptionTask.TRANSCRIBE)
