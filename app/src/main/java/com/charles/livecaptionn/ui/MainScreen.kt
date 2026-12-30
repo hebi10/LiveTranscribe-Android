@@ -587,7 +587,7 @@ fun MainScreen(
                             SetupGuidanceText(when (ui.settings.captionPlacement) {
                                 CaptionPlacement.SPLIT_SCREEN -> "두 화면의 경계선을 끌어 크기를 조절하세요."
                                 CaptionPlacement.POPUP -> "영상 위에서 자막창을 옮기거나 크기를 조절할 수 있습니다."
-                                CaptionPlacement.BUBBLE -> "버블을 옮기거나 눌러 자막 표시 방법을 바꿀 수 있습니다."
+                                CaptionPlacement.BUBBLE -> "버블을 누르면 자막 설정이 열립니다. 끌었다 놓으면 가까운 화면 가장자리에 붙습니다."
                             })
                             if (sessionBusy) SetupGuidanceText("화면 배치는 종료 후 바꿀 수 있습니다.")
                             if (!sessionBusy && ui.settings.captionPlacement == CaptionPlacement.SPLIT_SCREEN) {

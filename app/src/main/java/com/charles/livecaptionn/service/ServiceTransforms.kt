@@ -175,6 +175,9 @@ internal fun retainCompletedCaptions(runtime: CaptionRuntimeState): CaptionRunti
     )
 }
 
+/** Reset only the popup chrome once per session, before the first settings emission. */
+internal fun CaptionSettings.forNewPopup() = copy(overlayMinimized = false, overlayControlsExpanded = false)
+
 /** Build source and translated display text from the same eligible snapshots. */
 internal fun buildOverlayUiState(runtime: CaptionRuntimeState, settings: CaptionSettings): OverlayUiState {
     // Only paired rows can have a source waiting for its translation. A relay draft

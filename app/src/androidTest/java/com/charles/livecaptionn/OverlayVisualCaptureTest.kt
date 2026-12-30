@@ -84,6 +84,31 @@ internal fun visibleOverlayAction(description: String): View? {
         .firstNotNullOfOrNull(::find)
 }
 
+internal fun View.screenPosition() = IntArray(2).also { getLocationOnScreen(it) }.toList()
+
+/** Drive the real overlay button and verify that it follows the finger before it docks. */
+internal fun dragBubble(button: View, dx: Int, dy: Int, cancel: Boolean = false) {
+    val test = InstrumentationRegistry.getInstrumentation()
+    val down = SystemClock.uptimeMillis()
+    fun send(action: Int, deltaX: Int, deltaY: Int) = test.runOnMainSync {
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+            button.width / 2f + deltaX, button.height / 2f + deltaY, 0)
+        try { assertTrue(button.dispatchTouchEvent(event)) } finally { event.recycle() }
+    }
+    lateinit var start: List<Int>
+    test.runOnMainSync { start = button.screenPosition() }
+    send(MotionEvent.ACTION_DOWN, 0, 0)
+    send(MotionEvent.ACTION_MOVE, dx, dy)
+    test.waitForIdleSync()
+    test.runOnMainSync {
+        assertEquals(listOf(start[0] + dx, start[1] + dy), button.screenPosition())
+    }
+    send(if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, dx, dy)
+    test.waitForIdleSync()
+    test.uiAutomation.waitForIdle(300, 5000)
+    test.waitForIdleSync()
+}
+
 internal fun View.visibleOverlayChildren(): Sequence<View> = sequence {
     if (isShown) {
         yield(this@visibleOverlayChildren)
@@ -112,7 +137,7 @@ internal fun captureTranslationUi(name: String) {
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     val context = instrumentation.targetContext
     check(context.packageName == "com.hebi.livetranslate.debug")
-    require(name in setOf("duration", "comic", "images", "restart"))
+    require(name in setOf("duration", "comic", "images", "restart", "comic-bubble", "comic-menu"))
     instrumentation.waitForIdleSync()
     val shot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
     val file = File(context.getExternalFilesDir(null), "qa-translation-$name.png")

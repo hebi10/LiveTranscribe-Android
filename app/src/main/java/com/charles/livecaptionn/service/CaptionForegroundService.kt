@@ -248,8 +248,7 @@ class CaptionForegroundService : Service() {
                     return@launch
                 }
                 if (sessionPlacement == CaptionPlacement.POPUP) {
-                    // A new popup always begins with its caption body visible.
-                    app.container.settingsRepository.update { it.copy(overlayMinimized = false) }
+                    app.container.settingsRepository.update { it.forNewPopup() }
                 }
             }
             observeCaptionUpdates()

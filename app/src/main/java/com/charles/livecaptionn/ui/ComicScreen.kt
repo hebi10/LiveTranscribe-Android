@@ -160,7 +160,7 @@ internal fun ComicScreen(
                         Text("만화 앱을 전체 화면으로 열어 주세요.", fontWeight = FontWeight.Bold)
                         Text("스크롤을 멈추면 한국어가 말풍선에 표시됩니다. 번역문 위에서도 페이지를 넘기거나 확대할 수 있습니다.",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("메뉴에서 원문과 전체 번역을 볼 수 있습니다. 사용 시간을 끌면 조작창이 이동합니다.",
+                        Text("버블을 누르면 사용 시간과 번역 메뉴가 보입니다. 끌었다 놓으면 가까운 화면 가장자리에 붙습니다.",
                             style = MaterialTheme.typography.bodyMedium)
                         Text("빠진 말풍선은 메뉴의 영역 다시 읽기를 누르고 손가락으로 둘러싸세요. 한 번 누르면 선택이 취소됩니다.",
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
