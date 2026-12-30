@@ -1,7 +1,6 @@
 package com.charles.livecaptionn.cloud
 
 import java.util.Base64
-import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -14,7 +13,6 @@ internal data class OpenAiProtocolUpdate(
 internal class OpenAiRealtimeProtocol(
     private val task: CloudCaptionTask,
     private val language: String,
-    private val personalKey: Boolean = false,
 ) {
     private enum class Phase { CONNECTING, READY, FINISHING, TERMINAL }
 
@@ -32,10 +30,7 @@ internal class OpenAiRealtimeProtocol(
             JSONObject().put("output", JSONObject().put("language", "ko"))
         } else {
             val transcription = JSONObject().put("model", "gpt-live-transcribe")
-            if (personalKey) {
-                transcription.put("delay", "low")
-                if (language != "auto") transcription.put("languages", JSONArray().put(language))
-            } else if (language != "auto") {
+            if (language != "auto") {
                 // The relay converts its existing singular hint to the provider's array.
                 transcription.put("language", language)
             }

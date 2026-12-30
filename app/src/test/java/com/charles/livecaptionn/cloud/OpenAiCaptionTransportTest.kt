@@ -1,10 +1,6 @@
 package com.charles.livecaptionn.cloud
 
 import java.io.IOException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,9 +41,6 @@ class OpenAiCaptionTransportTest {
     @Test fun handshakeFailuresSeparateTransientFromPermanentErrors() {
         assertEquals("auth", captionHandshakeError(401))
         assertEquals("auth", captionHandshakeError(403))
-        assertEquals("app_check", ticketFailure(403, null).code)
-        assertEquals("quota", ticketFailure(503, null, retryAfter = true).code)
-        assertEquals("server", ticketFailure(503, null).code)
         assertEquals("quota", captionHandshakeError(429))
         assertEquals("config", captionHandshakeError(424))
         assertEquals("config", captionHandshakeError(302))
@@ -58,19 +51,14 @@ class OpenAiCaptionTransportTest {
 
     @Test fun translationTicketCoversTheExactRequestPostedToTheRelay() {
         val body = ticketPayload(CloudCaptionTask.TRANSLATE, "auto", installation, nonce)
-        val request = OpenAiCaptionTransport(origin) { null }.ticketRequest(body, "P".repeat(120))
+        val request = OpenAiCaptionTransport(origin).ticketRequest(body)
         val raw = okio.Buffer().also { request.body!!.writeTo(it) }.readByteArray()
-        val prefix = "livetranscribe-free-v1\n" + request.method + "\n" + request.url.encodedPath + "\n"
-        val expected = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(prefix.encodeToByteArray() + raw).joinToString("") { "%02x".format(it.toInt() and 255) }
-        assertEquals(expected, relayRequestHash(body))
+        assertTrue(body.contentEquals(raw))
         assertEquals("translate", JSONObject(raw.decodeToString()).getString("task"))
     }
 
-    @Test fun proofCoversExactBytesAndFreshNonce() {
+    @Test fun payloadIncludesLanguageAndFreshNonce() {
         val body = ticketPayload(CloudCaptionTask.TRANSCRIBE, "en", installation, nonce)
-        assertEquals("3148b162a7842c25b848392c30fbebe406130a65d327db16d11b81244d45dce1",
-            relayRequestHash("""{"task":"transcribe","language":"en","installation":"$installation","nonce":"$nonce"}""".encodeToByteArray()))
         assertEquals(nonce, JSONObject(body.decodeToString()).getString("nonce"))
         assertEquals("en", JSONObject(body.decodeToString()).getString("language"))
         val other = ticketPayload(CloudCaptionTask.TRANSLATE, "auto", installation)
@@ -82,14 +70,18 @@ class OpenAiCaptionTransportTest {
     }
 
     @Test fun requestsOnlyUseConfiguredOriginAndScopedHeaders() {
-        val client = OpenAiCaptionTransport(origin) { null }
-        val proof = "P".repeat(120)
+        val client = OpenAiCaptionTransport(origin)
         val body = ticketPayload(CloudCaptionTask.TRANSCRIBE, "ja", installation)
-        val issue = client.ticketRequest(body, proof)
+        val issue = client.ticketRequest(body)
         assertEquals("$origin/v1/free/ticket", issue.url.toString())
         assertEquals("POST", issue.method)
-        assertEquals(proof, issue.header("X-Play-Integrity"))
+        assertNull(issue.header("X-Play-Integrity"))
         assertNull(issue.header("Authorization"))
+        val comic = client.comicPageRequest("ja", listOf("テスト"), installation)
+        assertEquals("$origin/v1/free/comic", comic.url.toString())
+        assertEquals("POST", comic.method)
+        assertNull(comic.header("X-Play-Integrity"))
+        assertNull(comic.header("Authorization"))
         val stream = client.streamRequest(ticket, installation)
         assertTrue(stream.url.isHttps)
         assertEquals("$origin/v1/free/stream", stream.url.toString())
@@ -108,42 +100,6 @@ class OpenAiCaptionTransportTest {
         assertEquals(ticket, readRelayTicket("""{"ticket":"$ticket"}"""))
         for (invalid in listOf("html", "{}", """{"ticket":"$ticket!"}""", """{"ticket":"$ticket","audio":"x"}""")) {
             assertNull(readRelayTicket(invalid))
-        }
-    }
-
-    private class Probe : OpenAiSocketListener {
-        val result = CompletableDeferred<String>()
-        override fun onOpen() { result.complete("opened") }
-        override fun onMessage(text: String) { result.complete("unexpected") }
-        override fun onDisconnected(code: String) { result.complete(code) }
-    }
-
-    @Test fun cancelledProofCannotOpenSocketOrPublishAnError() = runBlocking {
-        val started = CompletableDeferred<Unit>()
-        val stopped = CompletableDeferred<Unit>()
-        val probe = Probe()
-        val client = OpenAiCaptionTransport(origin) {
-            started.complete(Unit)
-            try { awaitCancellation() } finally { stopped.complete(Unit) }
-        }
-        val socket = client.connect(CloudCaptionTask.TRANSLATE, "auto", installation, probe)
-        withTimeout(3000) { started.await() }
-        assertFalse(socket.send("ignored"))
-        socket.cancel()
-        withTimeout(3000) { stopped.await() }
-        assertFalse(probe.result.isCompleted)
-    }
-
-    @Test fun proofNetworkFailureCanRecoverButInvalidProofCannot() = runBlocking {
-        for (network in listOf(false, true)) {
-            val probe = Probe()
-            val client = OpenAiCaptionTransport(origin) {
-                if (network) throw IOException()
-                null
-            }
-            val socket = client.connect(CloudCaptionTask.TRANSCRIBE, "auto", installation, probe)
-            assertEquals(if (network) "connection" else "auth", withTimeout(3000) { probe.result.await() })
-            socket.cancel()
         }
     }
 

@@ -434,29 +434,20 @@ class CloudSpeechPipelineTest {
         assertEquals(1, links.size)
     }
 
-    @Test fun distinguishesAppAccountDeviceAndTemporaryVerificationProblems() {
-        assertTrue(cloudErrorMessage("play_account").contains("계정"))
-        assertTrue(cloudErrorMessage("play_device").contains("기기"))
-        assertTrue(cloudErrorMessage("play_app").contains("설치"))
-        assertTrue(cloudErrorMessage("play_refresh").contains("다시"))
-        assertEquals(4, listOf("play_account", "play_device", "play_app", "play_refresh")
-            .map(::cloudErrorMessage).distinct().size)
-    }
-
-    @Test fun rejectedTicketStopsBeforeAudioAndExplainsTheGooglePlayCheck() = scope.runTest {
+    @Test fun rejectedTicketStopsBeforeAudioWithoutRequestingPlay() = scope.runTest {
         val start = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
-        links.single().send(CloudCaptionEvent.Error("app_check"))
+        links.single().send(CloudCaptionEvent.Error("auth"))
         assertFalse(start.await())
         assertFalse(pipeline.isReady)
         assertFalse(pipeline.offerPcm(ByteArray(1280), 1280))
-        assertTrue(errors.single().contains("Google Play"))
-        assertTrue(errors.single().contains("OA-08"))
+        assertFalse(errors.single().contains("Google Play"))
+        assertTrue(errors.single().contains("OA-01"))
         assertFalse(pipeline.awaitReady())
         assertEquals(1, links.size)
     }
 
     @Test fun onlyTransientErrorsCanRetryEvenWhenTheCallerResumes() = scope.runTest {
-        for (code in listOf("auth", "quota", "config", "upstream", "unknown", "personal_key")) {
+        for (code in listOf("auth", "quota", "config", "upstream", "unknown")) {
             val isolated = CloudSpeechPipeline(
                 createSession = { _, _, callback -> Link(callback).also { links += it } },
                 task = CloudCaptionTask.TRANSCRIBE, language = "ja", nextId = { ++lineId },
@@ -468,13 +459,10 @@ class CloudSpeechPipelineTest {
             isolated.resume()
             assertFalse(isolated.awaitReady())
             assertEquals(cloudErrorMessage(code), errors.last())
-            if (code == "personal_key") {
-                assertTrue(errors.last().contains("OA-13"))
-                assertFalse(errors.last().contains("Play"))
-            } else assertFalse(errors.last().contains("API"))
+            assertFalse(errors.last().contains("API"))
         }
-        assertEquals(6, links.size)
-        assertEquals(6, errors.size)
+        assertEquals(5, links.size)
+        assertEquals(5, errors.size)
     }
 
     @Test fun retryDelayIncreasesAndCapsEvenWithRapidReadyDisconnectCycles() = scope.runTest {
@@ -597,8 +585,8 @@ class CloudSpeechPipelineTest {
         online = false
         pipeline.networkChanged()
         assertTrue(stale.aborted)
-        stale.failureCode = "play_refresh"
-        stale.send(CloudCaptionEvent.Error("play_refresh"))
+        stale.failureCode = "auth"
+        stale.send(CloudCaptionEvent.Error("auth"))
         stale.send(CloudCaptionEvent.Ready)
         stale.send(CloudCaptionEvent.Delta("이전 연결의 자막", null))
         testScheduler.advanceTimeBy(2_000)

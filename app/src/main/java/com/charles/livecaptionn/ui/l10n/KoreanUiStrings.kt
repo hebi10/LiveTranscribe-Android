@@ -1,6 +1,6 @@
 package com.charles.livecaptionn.ui.l10n
 
-/** Static Korean translations: no model download or server calls for app UI. */
+/** Static Korean labels for the app UI. */
 object KoreanUiStrings {
     val values = UiStrings(mapOf(
         "History" to "번역 기록",
@@ -8,7 +8,7 @@ object KoreanUiStrings {
         "No transcripts yet" to "아직 저장된 기록이 없습니다.",
         "No matching transcripts" to "검색 결과가 없습니다.",
         "Try a different search term." to "다른 검색어로 검색해 보세요.",
-        "Transcripts will appear here as you use captioning." to "기록 저장을 켜면 이곳에 번역이 저장됩니다.",
+        "Transcripts will appear here as you use captioning." to "이전에 저장한 번역 기록이 여기에 표시됩니다.",
         "Search transcripts…" to "기록 검색",
         "Clear search" to "검색어 지우기",
         "Clear" to "전체 삭제",
@@ -47,4 +47,3 @@ object KoreanUiStrings {
         "Error" to "오류"
     ))
 }
-

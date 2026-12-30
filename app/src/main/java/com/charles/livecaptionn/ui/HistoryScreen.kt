@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,7 +35,6 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -55,7 +53,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -74,7 +71,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -85,12 +81,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.charles.livecaptionn.data.HistoryPolicy
 import com.charles.livecaptionn.data.TranscriptEntry
 import com.charles.livecaptionn.data.TranscriptHistoryStore
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.ui.l10n.LocalUiStrings
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -101,8 +95,6 @@ import java.util.Locale
 @Composable
 fun HistoryScreen(
     historyStore: TranscriptHistoryStore,
-    historySavingEnabled: Flow<Boolean>,
-    onHistorySavingChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -135,8 +127,6 @@ fun HistoryScreen(
         )
     }
     val history by controller.state.collectAsStateWithLifecycle()
-    val saveHistory: Boolean? by historySavingEnabled.collectAsStateWithLifecycle(initialValue = null)
-    val historyLimit = remember { HistoryPolicy().maxEntries }
     val entries = history.entries
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<TranscriptEntry?>(null) }
@@ -190,7 +180,7 @@ fun HistoryScreen(
             title = { Text("전체 기록 삭제") },
             text = {
                 Text(
-                    "저장된 번역 기록 ${entries.size}개를 모두 삭제합니다. 삭제 후에는 복구할 수 없습니다. 기록 저장 설정은 변경되지 않습니다.",
+                    "저장된 번역 기록 ${entries.size}개를 모두 삭제합니다. 삭제 후에는 복구할 수 없습니다.",
                     modifier = Modifier.verticalScroll(rememberScrollState())
                 )
             },
@@ -256,8 +246,9 @@ fun HistoryScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item(key = "history-saving") {
-                HistorySavingCard(saveHistory, historyLimit, onHistorySavingChange)
+            item(key = "history-info") {
+                Text("이전에 저장한 번역 기록입니다. 온라인 자막은 여기에 저장되지 않습니다.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             history.error?.let { message ->
                 item(key = "history-error") {
@@ -362,64 +353,6 @@ fun HistoryScreen(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun HistorySavingCard(
-    saving: Boolean?,
-    limit: Int,
-    onChange: (Boolean) -> Unit
-) {
-    val state = when (saving) {
-        true -> "켜짐"
-        false -> "꺼짐"
-        null -> "설정 확인 중"
-    }
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .toggleable(value = saving == true, enabled = saving != null, role = Role.Switch, onValueChange = onChange)
-                .semantics { stateDescription = state }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (LocalDensity.current.fontScale <= 1.25f) Icon(
-                    Icons.Outlined.Lock, contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)
-                )
-                Text(
-                    "이 기기에만 저장",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(checked = saving == true, onCheckedChange = null, enabled = saving != null)
-            }
-            Text(
-                when (saving) {
-                    true -> "오프라인 번역 기록 · 켜짐"
-                    false -> "오프라인 번역 기록 · 기본 꺼짐"
-                    null -> "오프라인 번역 기록 설정 확인 중"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                "최대 ${limit}개, 꺼도 기존 기록 유지",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }

@@ -14,7 +14,8 @@ class PlayDevicePreflightTests(unittest.TestCase):
     def test_exact_release_version_only_and_no_false_inference(self):
         report = p.release_report(PROP, 1000, GOOD, CODE, SHA)
         self.assertTrue(report["candidateReadyForManualQA"])
-        self.assertFalse(report["initialModelSpaceSufficient"])
+        self.assertFalse(report["reserveSpaceSufficient"])
+        self.assertIsNone(report["onlineRelayVerified"])
         self.assertFalse(report["sourceShaIndependentlyVerified"])
         self.assertFalse(report["actualPhysicalDeviceConfirmed"])
         self.assertFalse(report["actualAiInferenceVerified"])

@@ -1,10 +1,9 @@
 package com.charles.livecaptionn.ui
 
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 
 internal enum class HomeActionKind {
-    START, STOP, AUDIO_PERMISSION, OVERLAY_PERMISSION, PREPARE_MODELS, PAUSE_DOWNLOAD, BLOCKED
+    START, STOP, AUDIO_PERMISSION, OVERLAY_PERMISSION, BLOCKED
 }
 
 internal data class HomeActionState(
@@ -12,16 +11,15 @@ internal data class HomeActionState(
     val label: String,
     val enabled: Boolean
 ) {
-    // Never let a tap on the generic start button grant a permission or download model files.
+    // Never let a tap on the generic start button grant a permission.
     val opensPreparation: Boolean get() = kind != HomeActionKind.START &&
-        kind != HomeActionKind.STOP && kind != HomeActionKind.PAUSE_DOWNLOAD
+        kind != HomeActionKind.STOP
     val homeLabel: String get() = if (opensPreparation) "자막 시작" else label
 }
 
 /** Only transport failures offer a fresh, user-initiated session with the usual consent checks. */
 internal val MainUiState.canReconnect: Boolean
-    get() = !runtime.running && !runtime.stopping && canStart && usesOpenAi &&
-        runtime.processingEngine == CaptionProcessingEngine.OPENAI &&
+    get() = !runtime.running && !runtime.stopping && canStart &&
         runtime.lastError?.let { error ->
             error.endsWith("(OA-05)") || error.endsWith("(OA-06)") || error.endsWith("(OA-07)")
         } == true
@@ -45,12 +43,6 @@ internal fun MainUiState.homeAction(
                 "앱 설정에서 마이크 허용" else "음성 캡처 권한 허용", true)
         SetupStep.OVERLAY_PERMISSION -> HomeActionState(HomeActionKind.OVERLAY_PERMISSION, "자막 표시 권한 허용", true)
         SetupStep.CLOUD_RELAY -> HomeActionState(HomeActionKind.BLOCKED, "온라인 자막 이용 불가", false)
-        SetupStep.MODELS -> when {
-            setup.canCancelModelPreparation -> HomeActionState(HomeActionKind.PAUSE_DOWNLOAD, "다운로드 일시 중지", true)
-            activeModelDownload != null -> HomeActionState(HomeActionKind.BLOCKED, "다른 모델 다운로드 중", false)
-            setup.canPrepareModels -> HomeActionState(HomeActionKind.PREPARE_MODELS, requireNotNull(setup.modelActionLabel()), true)
-            else -> HomeActionState(HomeActionKind.BLOCKED, "모델 확인 중", false)
-        }
         null -> HomeActionState(HomeActionKind.BLOCKED, "시작 준비 확인 중", false)
     }
 }

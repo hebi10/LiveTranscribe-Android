@@ -1,6 +1,5 @@
 package com.charles.livecaptionn.comic
 
-import java.security.MessageDigest
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONException
@@ -35,12 +34,6 @@ internal fun comicRequest(
     return JSONObject().put("installation", installation).put("nonce", nonce)
         .put("source", source).put("texts", JSONArray(texts)).toString().encodeToByteArray()
         .also { require(it.size <= 8192) }
-}
-
-internal fun comicHash(body: ByteArray): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    digest.update("livetranscribe-free-v1\nPOST\n/v1/free/comic\n".encodeToByteArray())
-    return digest.digest(body).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 }
 
 internal fun readComicReply(body: String, expected: Int): List<String>? {

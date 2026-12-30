@@ -67,7 +67,7 @@ class ComicMotionTest {
         for (period in listOf(150L, 400L)) {
             val motion = ComicMotion()
             val rendered = mutableListOf<String>()
-            val translator = ComicTranslation(true, "auto") { _, words ->
+            val translator = ComicTranslation("auto") { _, words ->
                 withContext(NonCancellable) { delay(500) }
                 words.map { "번역 $it" }
             }
@@ -99,7 +99,7 @@ class ComicMotionTest {
         var pending: ComicBlock? = word
         val released = mutableListOf<ComicBlock>()
         val requests = mutableListOf<Pair<Long, String>>()
-        val translator = ComicTranslation(online = true, source = "auto") { language, texts ->
+        val translator = ComicTranslation(source = "auto") { language, texts ->
             assertEquals("en", language)
             requests += testScheduler.currentTime to texts.single()
             listOf("가!")

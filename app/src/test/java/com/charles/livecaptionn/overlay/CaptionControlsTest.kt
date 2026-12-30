@@ -1,6 +1,5 @@
 package com.charles.livecaptionn.overlay
 
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.speech.RecognitionStatus
@@ -69,11 +68,10 @@ class CaptionControlsTest {
         assertEquals(1, overlayActionColumns(80, 5, 2f))
     }
 
-    @Test fun originalControlOnlyAppliesToOfflineTranslation() {
-        val settings = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE)
-        assertTrue(settings.supportsPairedOriginal())
+    @Test fun onlineCaptionsNeverOfferPairedOriginals() {
+        val settings = CaptionSettings()
+        assertFalse(settings.supportsPairedOriginal())
         assertFalse(settings.copy(task = CaptionTask.TRANSCRIBE).supportsPairedOriginal())
-        assertFalse(settings.copy(processingEngine = CaptionProcessingEngine.OPENAI).supportsPairedOriginal())
     }
 
     @Test fun minimizedWindowCanReachRightEdgeAndRestoresOriginalSize() {

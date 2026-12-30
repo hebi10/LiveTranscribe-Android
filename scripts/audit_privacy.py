@@ -17,7 +17,7 @@ for artifact in ("text-recognition", "text-recognition-japanese", "text-recognit
                                             build_without_caption_websocket, count=1)
 blocked_dependencies = (
     "firebase", "play-services-ads", "retrofit", "okhttp",
-    "work-runtime", "google-services", "mlkit", "play-services"
+    "work-runtime", "google-services", "mlkit", "play-services", "sherpa-onnx", "llama.cpp"
 )
 for item in blocked_dependencies:
     if item in build_without_caption_websocket.lower():
@@ -25,16 +25,13 @@ for item in blocked_dependencies:
 android = "{http://schemas.android.com/apk/res/android}"
 tools = "{http://schemas.android.com/tools}"
 manifest_xml = ET.fromstring(manifest)
-# Downloads are explicitly requested and may use Wi-Fi or mobile data.
-# Network capability alone cannot prove that payloads stay local; audit the
-# only permitted model GET transport separately from all other application code.
 for permission in ("INTERNET", "ACCESS_NETWORK_STATE"):
     nodes = [node for node in manifest_xml if node.tag.startswith("uses-permission")
              and node.get(android + "name") == f"android.permission.{permission}"]
     if (len(nodes) != 1 or nodes[0].tag != "uses-permission"
             or nodes[0].get(tools + "node") == "remove"
             or nodes[0].get(android + "maxSdkVersion") is not None):
-        raise SystemExit(f"Model downloads require one unrestricted {permission} declaration")
+        raise SystemExit(f"Online captions require one unrestricted {permission} declaration")
 application = manifest_xml.find("application")
 if application is None or application.get(android + "allowBackup") != "false":
     raise SystemExit("App backups must be disabled")
@@ -71,16 +68,7 @@ bad_patterns = (
     r'\bBuildConfig\.UPDATE_REPO_OWNER\b',
     r'\bHttpLoggingInterceptor\b',
 )
-transport = app / "src/main/java/com/charles/livecaptionn/models/ModelDownloadTransport.kt"
 caption_transport = app / "src/main/java/com/charles/livecaptionn/cloud/OpenAiCaptionTransport.kt"
-personal_transport = caption_transport.with_name("PersonalOpenAiTransport.kt")
-personal_store = caption_transport.with_name("OpenAiApiKeyStore.kt")
-caption_client = caption_transport.with_name("CloudCaptionClient.kt")
-personal_endpoints = {
-    '"wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate"',
-    '"wss://api.openai.com/v1/realtime?intent=transcription"',
-    '"https://api.openai.com/v1/responses"',
-}
 caption_endpoints = {'"$origin/v1/free/ticket"', '"$origin/v1/free/stream"', '"$origin/v1/free/comic"'}
 if "OPENAI_API_KEY" in build or "CAPTION_RELAY_ORIGIN" not in build:
     raise SystemExit("Caption relay requires a public origin and no operator credential in the app build")
@@ -98,11 +86,17 @@ if not all(value in build for value in (
 network_pattern = r'\b(?:java\.net\.(?:URL|HttpURLConnection|Socket)|javax\.net\.ssl\.HttpsURLConnection)\b'
 for path in (app / "src/main/java").rglob("*.kt"):
     text = path.read_text(encoding="utf-8")
-    if any(marker in text for marker in ("OPENAI_API_KEY", ".readKey(", ".storeKey(", ".saveApiKey(")):
+    if any(marker in text for marker in ("OPENAI_API_KEY", ".readKey(", ".storeKey(", ".saveApiKey(",
+                                          "personalCredential", "savePersonalCredential", "PersonalOpenAiTransport",
+                                          "OpenAiApiKeyStore")):
         raise SystemExit(f"Personal or operator credential access forbidden in app: {path.relative_to(root)}")
-    if (path not in (personal_store, personal_transport) and "personalCredential" in text
-            or path not in (personal_store, caption_client) and "savePersonalCredential" in text):
-        raise SystemExit(f"Personal key escaped the credential boundary: {path.relative_to(root)}")
+    if any(marker in text for marker in ("OfflineModelStore", "OfflineModelPack", "LocalQwenSttClient",
+                                          "ModelDownloadTransport", "OfflineSpeechPipeline", "NativeTranslationBridge",
+                                          "huggingface.co", "sherpa.onnx")):
+        raise SystemExit(f"Local translation engine or model download forbidden: {path.relative_to(root)}")
+    if not path.is_relative_to(monetization_root) and any(marker in text for marker in (
+            "BillingIntegrityProof", "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "X-Play-Integrity", "relayTokenFor")):
+        raise SystemExit("Caption relay must not require billing or Play verification")
     if "com.google.mlkit" in text and path != caption_transport.parent.parent / "comic/ComicOcr.kt":
         raise SystemExit("Only the comic OCR component may import ML Kit")
     if path == caption_transport:
@@ -111,36 +105,19 @@ for path in (app / "src/main/java").rglob("*.kt"):
                 or re.search(r'\b(?:https?|wss?)://|api\.openai\.com', text, flags=re.IGNORECASE)):
             raise SystemExit("Caption relay must use only the three pinned paths on the configured origin")
         if (any(x in text for x in ("Bitmap", "ImageReader", "MediaProjection", "android.media.Image"))
-                or "proof(comicHash(body))" not in text or "comicRequest(source, texts, installation)" not in text):
-            raise SystemExit("Comic relay must carry only integrity-bound OCR text")
+                or "comicRequest(source, texts, installation)" not in text):
+            raise SystemExit("Comic relay must carry only OCR text and session metadata")
         for policy in ("followRedirects(false)", "followSslRedirects(false)", "retryOnConnectionFailure(false)",
                        "ConnectionSpec.MODERN_TLS", "require(isRelayOrigin(origin))",
-                       '"X-Play-Integrity"', '"X-Installation-Id"', '"Bearer $ticket"'):
+                       'ticketPayload(task, language, installation)', '"X-Installation-Id"', '"Bearer $ticket"'):
             if policy not in text:
                 raise SystemExit(f"Caption relay must enforce {policy}")
-    elif path == personal_transport:
-        urls = re.findall(r"\.url\s*\(([^)]*)\)", text)
-        if (set(urls) != personal_endpoints or len(urls) != 3
-                or len(re.findall(r'(?:https?|wss?)://|api\.openai\.com', text, flags=re.IGNORECASE)) != 6
-                or any(x in text for x in ("Bitmap", "ImageReader", "MediaProjection", "android.media.Image",
-                                           "CAPTION_RELAY_ORIGIN", "X-Play-Integrity", "X-Installation-Id",
-                                           "OkHttpClient", "Log.", "println(", "addInterceptor("))):
-            raise SystemExit("Personal transport must use only the fixed OpenAI endpoints and the shared TLS client")
-        for policy in (': CaptionTransport()', 'header("Authorization", "Bearer $credential")',
-                       'validateComicInput(source, texts)', 'put("store", false)', 'validPersonalCredential(credential)'):
-            if policy not in text:
-                raise SystemExit(f"Personal transport must enforce {policy}")
     else:
         if re.search(r'\bokhttp3\.', text):
             raise SystemExit(f"Forbidden behavior in {path.relative_to(root)}: OpenAI caption transport must stay isolated")
         if re.search(r'\bapi\.openai\.com\b', text, flags=re.IGNORECASE):
             raise SystemExit(f"OpenAI address outside caption transport: {path.relative_to(root)}")
-    if path == transport:
-        if not re.search(r'requestMethod\s*=\s*"GET"', text) or not re.search(r'doOutput\s*=\s*false', text):
-            raise SystemExit("Model transport must use GET without a request body")
-        if re.search(r'\b(?:getOutputStream|outputStream|Socket)\b|doOutput\s*=\s*true|requestMethod\s*=\s*"(?:POST|PUT|PATCH|DELETE)"', text):
-            raise SystemExit("Model transport cannot upload a request body")
-    elif path == purchase_transport:
+    if path == purchase_transport:
         if "HttpsURLConnection" not in text or "BuildConfig.BILLING_VERIFIER_URL" not in text:
             raise SystemExit("Billing verification must use configured HTTPS endpoint")
         if any(s in text for s in ("transcriptLines", "originalText", "translatedText", "RECORD_AUDIO")):
@@ -168,10 +145,6 @@ for path in (app / "src/main/java").rglob("*.kt"):
     for pattern in bad_patterns:
         if re.search(pattern, text):
             raise SystemExit(f"Forbidden behavior in {path.relative_to(root)}: {pattern}")
-assert (root / "scripts/prepare_language_id.py").exists(), "Language ID model installer missing"
-assert (root / "app/src/main/java/com/charles/livecaptionn/speech/OfflineSpokenLanguageIdentifier.kt").exists()
-assert (root / "app/src/main/java/com/charles/livecaptionn/translation/TranslationModelSetup.kt").exists()
-assert (root / "app/src/main/java/com/charles/livecaptionn/speech/LanguageRecommendationTracker.kt").exists()
-print("OK: model GET, billing, scoped relay and personal OpenAI transports, backup exclusions checked")
+print("OK: relay-only translation, billing isolation, no model downloads, backup exclusions checked")
 print("Static source audit only: SDK internals/telemetry, merged manifest and device traffic unverified")
 

@@ -17,7 +17,6 @@ import com.charles.livecaptionn.settings.BubbleCaptionOptions
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionDisplayMode
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.TranslationDuration
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
@@ -67,9 +66,6 @@ class SettingsDataStore(private val context: Context) : SettingsRepository {
                 correctionHighlightEnabled = p[CORRECTION_HIGHLIGHT_ENABLED] ?: defaults.correctionHighlightEnabled,
                 correctionHighlightColor = CorrectionHighlightPalette.normalizeColor(p[CORRECTION_COLOR]),
                 correctionHighlightDurationMs = CorrectionHighlightPalette.normalizeDuration(p[CORRECTION_DURATION] ?: defaults.correctionHighlightDurationMs),
-                processingEngine = p[PROCESSING_ENGINE]?.let { saved ->
-                    CaptionProcessingEngine.entries.firstOrNull { it.name == saved } ?: CaptionProcessingEngine.OFFLINE
-                } ?: defaults.processingEngine,
                 task = CaptionTask.entries.firstOrNull { it.name == p[CAPTION_TASK] } ?: defaults.task,
                 duration = TranslationDuration.fromMinutes(p[TRANSLATION_MINUTES])
             )
@@ -107,7 +103,6 @@ class SettingsDataStore(private val context: Context) : SettingsRepository {
             p[CORRECTION_HIGHLIGHT_ENABLED] = next.correctionHighlightEnabled
             p[CORRECTION_COLOR] = CorrectionHighlightPalette.normalizeColor(next.correctionHighlightColor)
             p[CORRECTION_DURATION] = CorrectionHighlightPalette.normalizeDuration(next.correctionHighlightDurationMs)
-            p[PROCESSING_ENGINE] = next.processingEngine.name
             p[CAPTION_TASK] = next.task.name
             p[TRANSLATION_MINUTES] = next.duration.minutes
         }
@@ -141,7 +136,6 @@ class SettingsDataStore(private val context: Context) : SettingsRepository {
         private val CORRECTION_HIGHLIGHT_ENABLED = booleanPreferencesKey("correction_highlight_enabled")
         private val CORRECTION_COLOR = stringPreferencesKey("correction_highlight_color")
         private val CORRECTION_DURATION = intPreferencesKey("correction_highlight_duration_ms")
-        private val PROCESSING_ENGINE = stringPreferencesKey("caption_processing_engine")
         private val CAPTION_TASK = stringPreferencesKey("caption_task")
         private val TRANSLATION_MINUTES = intPreferencesKey("translation_duration_minutes")
     }

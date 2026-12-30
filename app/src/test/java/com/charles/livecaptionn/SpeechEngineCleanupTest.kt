@@ -14,15 +14,12 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpeechEngineCleanupTest {
-    @Test fun slowInferenceShowsWaitingNoticeWithoutReleasingNativeResources() = runTest {
+    @Test fun slowSessionShowsWaitingNoticeUntilSpeechStops() = runTest {
         val speechStopped = CompletableDeferred<Unit>()
-        val detectionJoined = CompletableDeferred<Unit>()
         val events = mutableListOf<String>()
         val finishing = async {
             finishSpeechInference(
                 stopSpeech = { speechStopped.await(); events += "speech stopped" },
-                joinLanguageDetection = { detectionJoined.await(); events += "detection joined" },
-                releaseLanguageIdentifier = { events += "released" },
                 onWaiting = { events += "waiting" },
                 onFailure = { fail("Unexpected failure: $it") }
             )
@@ -36,37 +33,20 @@ class SpeechEngineCleanupTest {
         speechStopped.complete(Unit)
         runCurrent()
         assertEquals(listOf("waiting", "speech stopped"), events)
-        detectionJoined.complete(Unit)
         finishing.await()
-        assertEquals(listOf("waiting", "speech stopped", "detection joined", "released"), events)
     }
 
-    @Test fun failedSpeechDrainStillJoinsDetectionBeforeRelease() = runTest {
+    @Test fun failedSpeechDrainReportsFailure() = runTest {
         val events = mutableListOf<String>()
         finishSpeechInference(
             stopSpeech = { throw IllegalStateException("final recognition failed") },
-            joinLanguageDetection = { events += "detection joined" },
-            releaseLanguageIdentifier = { events += "released" },
             onWaiting = { fail("Immediate shutdown must not show wait notice") },
             onFailure = { events += "failure reported" }
         )
-        assertEquals(listOf("failure reported", "detection joined", "released"), events)
+        assertEquals(listOf("failure reported"), events)
     }
 
-    @Test fun languageReleaseFailureIsReportedWithoutAbandoningCleanup() = runTest {
-        val releaseFailure = IllegalStateException("language identifier release failed")
-        var reported: Exception? = null
-        finishSpeechInference(
-            stopSpeech = {},
-            joinLanguageDetection = {},
-            releaseLanguageIdentifier = { throw releaseFailure },
-            onWaiting = { fail("Immediate shutdown must not show wait notice") },
-            onFailure = { reported = it }
-        )
-        assertSame(releaseFailure, reported)
-    }
-
-    @Test fun nativeDrainFailureAfterReleaseIsReportedWithoutEscapingDestroyJob() = runTest {
+    @Test fun sessionDrainFailureAfterReleaseIsReportedWithoutEscapingDestroyJob() = runTest {
         var released = false
         var reported: Exception? = null
         val failure = IllegalStateException("final recognition failed")

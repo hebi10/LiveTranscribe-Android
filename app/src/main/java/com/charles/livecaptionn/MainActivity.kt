@@ -43,7 +43,6 @@ import com.charles.livecaptionn.service.MediaProjectionHolder
 import com.charles.livecaptionn.service.preparedCaptionStart
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.CaptionPlacement
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.ui.AudioPermissionAction
@@ -241,8 +240,6 @@ class MainActivity : ComponentActivity() {
                             } else if (showHistory) {
                                 HistoryScreen(
                                     historyStore = app.container.transcriptHistory,
-                                    historySavingEnabled = vm.historySavingEnabled,
-                                    onHistorySavingChange = vm::updateSaveHistory,
                                     onBack = { showHistory = false },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -261,15 +258,6 @@ class MainActivity : ComponentActivity() {
                                     onStart = { startCaptioning() },
                                     onStop = { stopCaptionService() },
                                     onPauseResume = { sendCaptionAction(CaptionForegroundService.ACTION_PAUSE_RESUME) },
-                                    onRepairPlay = {
-                                        vm.repairPlay(this@MainActivity) { completed ->
-                                            if (completed) vm.dismissSessionError()
-                                            val notice = if (completed) "인증 절차가 끝났습니다. 자막을 다시 시작해 주세요."
-                                                else "인증을 완료하지 못했습니다. Google Play 계정과 기기 상태를 확인해 주세요."
-                                            android.widget.Toast.makeText(this@MainActivity, notice,
-                                                android.widget.Toast.LENGTH_LONG).show()
-                                        }
-                                    },
                                     onHistory = { showHistory = true },
                                     onOpenCaptions = { openCaptions(reviewOnly = false) },
                                     onReviewCaptions = { openCaptions(reviewOnly = true) },
@@ -278,8 +266,6 @@ class MainActivity : ComponentActivity() {
                                         showCaptions = false
                                         showCaptionTools = true
                                     },
-                                    onRemoveOpenAiApiKey = vm::removeOpenAiApiKey,
-                                    onCancelModelPreparation = vm::cancelModelPreparation,
                                     startPending = startPending,
                                     audioPermissionSettingsRequired = audioPermissionSettingsRequired,
                                     onEnableCaptionNotifications = if (captionNotificationsEnabled) null
@@ -318,7 +304,6 @@ class MainActivity : ComponentActivity() {
                             OpenAiStartConsent(
                                 source = settings.audioSource,
                                 task = settings.task,
-                                personalKey = startGate.personalKey,
                                 onAccept = {
                                     if (startGate.acceptCloudConsent()) {
                                         cloudConsentSettings = null
@@ -493,7 +478,7 @@ class MainActivity : ComponentActivity() {
         val container = (application as LiveCaptionApp).container
         val runtime = container.runtimeStore.state.value
         if (ComicSession.active || mainViewModel.comicImages.running || runtime.running || runtime.stopping ||
-            mainViewModel.state.value.openAiKeyBusy || !startGate.begin()) return
+            !startGate.begin()) return
         container.runtimeStore.update(::preparedCaptionStart)
         syncStartPending()
         continueStartCaptioning()
@@ -505,17 +490,15 @@ class MainActivity : ComponentActivity() {
             if (!startGate.checking) return@launch
             val settings = pendingCaptionSettings ?: mainViewModel.settingsForCaptionStart()
             if (!startGate.checking) return@launch
-            if (settings.processingEngine == CaptionProcessingEngine.OPENAI) {
-                val cloud = app.container.cloudCaptionClient
-                if (!cloud.isAvailable) {
-                    setError(onlineUnavailableMessage(cloud.usesPersonalKey))
-                    return@launch
-                }
-                if (startGate.awaitCloudConsent(cloud.usesPersonalKey)) {
-                    pendingCaptionSettings = settings
-                    cloudConsentSettings = settings
-                    return@launch
-                }
+            val cloud = app.container.cloudCaptionClient
+            if (!cloud.isAvailable) {
+                setError(onlineUnavailableMessage())
+                return@launch
+            }
+            if (startGate.awaitCloudConsent()) {
+                pendingCaptionSettings = settings
+                cloudConsentSettings = settings
+                return@launch
             }
             pendingCaptionSettings = settings
             if (settings.captionPlacement != CaptionPlacement.SPLIT_SCREEN &&
@@ -529,11 +512,6 @@ class MainActivity : ComponentActivity() {
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
                 requestMicrophonePermission(forStart = true)
-                return@launch
-            }
-            if (!hasRequiredOfflineModels(settings)) {
-                mainViewModel.refreshModelPreparationState()
-                setError("선택한 자막 작업의 모델 다운로드를 먼저 완료해 주세요.")
                 return@launch
             }
             if (!startGate.busy) return@launch
@@ -561,28 +539,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun hasRequiredOfflineModels(settings: CaptionSettings): Boolean {
-        if (settings.processingEngine == CaptionProcessingEngine.OPENAI) return true
-        val container = (application as LiveCaptionApp).container
-        return container.translationModels.isReady(settings.sourceLanguageCode, settings.task)
-    }
-
     private fun startCaptionService(settings: CaptionSettings) {
-        val usesOpenAi = settings.processingEngine == CaptionProcessingEngine.OPENAI
-        if (usesOpenAi) {
-            val cloud = (application as LiveCaptionApp).container.cloudCaptionClient
-            if (!cloud.isAvailable || !startGate.takeCloudConsent(cloud.usesPersonalKey)) {
-                MediaProjectionHolder.clear()
-                setError(if (!cloud.isAvailable) onlineUnavailableMessage(cloud.usesPersonalKey)
-                    else "자막을 다시 시작하고 음성 전송에 동의해 주세요.")
-                return
-            }
-        }
-        // Permission results may arrive after files changed; never trust a stale READY screen.
-        if (!hasRequiredOfflineModels(settings)) {
+        val cloud = (application as LiveCaptionApp).container.cloudCaptionClient
+        if (!cloud.isAvailable || !startGate.takeCloudConsent()) {
             MediaProjectionHolder.clear()
-            mainViewModel.refreshModelPreparationState()
-            setError("선택한 자막 작업의 모델 다운로드를 먼저 완료해 주세요.")
+            setError(if (!cloud.isAvailable) onlineUnavailableMessage()
+                else "자막을 다시 시작하고 음성 전송에 동의해 주세요.")
             return
         }
         startGate.serviceRequested()
@@ -590,20 +552,9 @@ class MainActivity : ComponentActivity() {
         val intent = Intent(this, CaptionForegroundService::class.java).apply {
             action = CaptionForegroundService.ACTION_START
             putExtra(CaptionForegroundService.EXTRA_AUDIO_SOURCE, settings.audioSource.name)
-            putExtra(CaptionForegroundService.EXTRA_PROCESSING_ENGINE, settings.processingEngine.name)
             putExtra(CaptionForegroundService.EXTRA_CAPTION_TASK, settings.task.name)
             putExtra(CaptionForegroundService.EXTRA_DURATION_MINUTES, settings.duration.minutes)
-            if (BuildConfig.DEBUG && !usesOpenAi) {
-                val key = CaptionForegroundService.EXTRA_DEBUG_OFFLINE_TIMING
-                val candidate = this@MainActivity.intent.getStringExtra(key)
-                if (candidate == "SHORT_PAUSE" || candidate == "FEWER_PREVIEWS") {
-                    putExtra(key, candidate)
-                }
-            }
-            if (usesOpenAi) {
-                putExtra(CaptionForegroundService.EXTRA_OPENAI_CONSENT, true)
-                putExtra(CaptionForegroundService.EXTRA_PERSONAL_ROUTE, startGate.personalKey)
-            }
+            putExtra(CaptionForegroundService.EXTRA_OPENAI_CONSENT, true)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
@@ -685,4 +636,3 @@ class MainActivity : ComponentActivity() {
     }
 
 }
-

@@ -2,10 +2,7 @@ package com.charles.livecaptionn.ui
 
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.settings.CaptionPlacement
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
-import com.charles.livecaptionn.settings.CaptionSettings
-import com.charles.livecaptionn.translation.ModelSetupStage
-import com.charles.livecaptionn.translation.TranslationModelState
+import com.charles.livecaptionn.settings.CaptionTask
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,19 +10,21 @@ import org.junit.Test
 
 class HomeActionStateTest {
     private val ready = MainUiState(
-        settings = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE),
         micPermissionGranted = true,
         overlayPermissionGranted = true,
-        translationModel = TranslationModelState("auto", ModelSetupStage.READY)
+        cloudRelayAvailable = true
     )
 
-    @Test fun startNeverDownloadsOrRequestsOverlayWithoutShowingTheStepFirst() {
-        val download = ready.copy(translationModel = TranslationModelState("auto", ModelSetupStage.NOT_DOWNLOADED))
-        assertTrue(download.homeAction(false).opensPreparation)
-        assertTrue(ready.copy(overlayPermissionGranted = false).homeAction(false).opensPreparation)
-        val offlineOnly = ready.copy(settings = ready.settings.copy(processingEngine = CaptionProcessingEngine.OPENAI))
-        assertTrue(offlineOnly.homeAction(false).opensPreparation)
-        assertFalse(offlineOnly.homeAction(false).enabled)
+    @Test fun missingPermissionOpensPreparationBeforeAnyStart() {
+        val popup = ready.copy(overlayPermissionGranted = false).homeAction(false)
+        assertEquals(HomeActionKind.OVERLAY_PERMISSION, popup.kind)
+        assertTrue(popup.opensPreparation)
+        assertTrue(popup.enabled)
+        val denied = ready.copy(micPermissionGranted = false)
+        val action = denied.homeAction(false, denied.setupState(audioPermissionSettingsRequired = true))
+        assertEquals(HomeActionKind.AUDIO_PERMISSION, action.kind)
+        assertTrue(action.opensPreparation)
+        assertEquals("앱 설정에서 마이크 허용", action.label)
     }
 
     @Test fun firstLaunchOffersTheNextPermissionInThePrimaryAction() {
@@ -40,15 +39,16 @@ class HomeActionStateTest {
     }
 
     @Test fun manualReconnectIsOnlyOfferedForEndedOnlineTransportFailures() {
-        val cloud = ready.copy(settings = ready.settings.copy(processingEngine = CaptionProcessingEngine.OPENAI),
-            cloudRelayAvailable = true, runtime = CaptionRuntimeState(
-                processingEngine = CaptionProcessingEngine.OPENAI, lastError = "연결이 끊겼습니다. (OA-05)"))
+        val cloud = ready.copy(runtime = CaptionRuntimeState(lastError = "연결이 끊겼습니다. (OA-05)"))
         for (code in listOf("OA-05", "OA-06", "OA-07")) {
             val ended = cloud.copy(runtime = cloud.runtime.copy(lastError = "연결이 끊겼습니다. ($code)"))
+            assertTrue(ended.canReconnect)
             assertEquals("다시 연결", ended.homeAction(false).homeLabel)
+            assertFalse(ended.copy(micPermissionGranted = false).canReconnect)
+            assertFalse(ended.copy(cloudRelayAvailable = false).canReconnect)
+            assertFalse(ended.copy(runtime = ended.runtime.copy(stopping = true)).canReconnect)
         }
         assertEquals("자막 시작", cloud.copy(runtime = cloud.runtime.copy(lastError = "(OA-02)")).homeAction(false).homeLabel)
-        assertEquals("자막 시작", cloud.copy(settings = ready.settings).homeAction(false).homeLabel)
         assertEquals(HomeActionKind.STOP, cloud.copy(runtime = cloud.runtime.copy(running = true)).homeAction(false).kind)
         assertEquals(HomeActionKind.STOP, cloud.homeAction(true).kind)
     }
@@ -68,7 +68,7 @@ class HomeActionStateTest {
         assertEquals("자막 시작", bubble.label)
     }
 
-    @Test fun pendingStartUsesCancelEvenIfTheModelIsReady() {
+    @Test fun pendingStartUsesCancelEvenIfTheRelayIsReady() {
         val action = ready.homeAction(startPending = true)
         assertEquals(HomeActionKind.STOP, action.kind)
         assertEquals("요청 취소", action.label)
@@ -80,6 +80,11 @@ class HomeActionStateTest {
         assertEquals(HomeActionKind.STOP, active.kind)
         assertEquals("번역 중지", active.label)
         assertTrue(active.enabled)
+        val transcript = ready.copy(runtime = CaptionRuntimeState(
+            running = true, captionTask = CaptionTask.TRANSCRIBE
+        )).homeAction(false)
+        assertEquals(HomeActionKind.STOP, transcript.kind)
+        assertEquals("자막 중지", transcript.label)
         val stopping = ready.copy(runtime = CaptionRuntimeState(
             running = true, stopping = true
         )).homeAction(false)
@@ -103,43 +108,27 @@ class HomeActionStateTest {
         assertEquals(original, ready.settings)
     }
 
-    @Test fun unconfiguredRelayBlocksBeforePermissionAndCannotFallBackToALegacyKey() {
-        val online = MainUiState(settings = ready.settings.copy(processingEngine = CaptionProcessingEngine.OPENAI))
-        val action = online.homeAction(false)
-        assertEquals(HomeActionKind.BLOCKED, action.kind)
-        assertFalse(action.enabled)
-        assertEquals("온라인 자막 이용 불가", action.label)
-        val migrated = online.copy(hasOpenAiApiKey = true, micPermissionGranted = true,
-            overlayPermissionGranted = true)
-        assertFalse(migrated.canStart)
-        assertFalse(migrated.setupState().isComplete)
-        assertEquals(HomeActionKind.BLOCKED, migrated.homeAction(false).kind)
+    @Test fun unconfiguredRelayBlocksBeforePermissionsAndAfterTheyAreGranted() {
+        for (state in listOf(MainUiState(), ready.copy(cloudRelayAvailable = false))) {
+            val action = state.homeAction(false)
+            assertEquals(HomeActionKind.BLOCKED, action.kind)
+            assertFalse(action.enabled)
+            assertTrue(action.opensPreparation)
+            assertEquals("온라인 자막 이용 불가", action.label)
+            assertFalse(state.canStart)
+            assertFalse(state.setupState().isComplete)
+            assertEquals(SetupStep.CLOUD_RELAY, state.setupState().nextStep)
+        }
     }
 
-    @Test fun explicitPersonalModeNeverFallsBackAndStillNeedsCapturePermissions() {
-        val direct = MainUiState(usesPersonalKey = true, hasOpenAiApiKey = true,
-            micPermissionGranted = true, overlayPermissionGranted = true)
-        assertEquals(HomeActionKind.START, direct.homeAction(false).kind)
-        assertTrue(direct.setupState().isComplete)
-        assertFalse(direct.copy(micPermissionGranted = false).canStart)
-        assertFalse(direct.copy(overlayPermissionGranted = false).canStart)
-        assertFalse(direct.copy(hasOpenAiApiKey = false, cloudRelayAvailable = true).canStart)
-        assertFalse(direct.copy(usesPersonalKey = false).canStart)
-    }
-
-    @Test fun changingCredentialsBlocksOnlyOnlineStart() {
-        val deleting = ready.copy(hasOpenAiApiKey = true, openAiKeyBusy = true)
-        assertEquals(HomeActionKind.START, deleting.homeAction(false).kind)
-        val cloud = deleting.copy(settings = ready.settings.copy(processingEngine = CaptionProcessingEngine.OPENAI),
-            cloudRelayAvailable = true)
-        assertEquals(HomeActionKind.BLOCKED, cloud.homeAction(false).kind)
-    }
-
-    @Test fun verifiedDownloadInProgressCanBePausedFromThePrimaryAction() {
-        val action = ready.copy(translationModel = TranslationModelState(
-            stage = ModelSetupStage.DOWNLOADING, totalBytes = 100, downloadedBytes = 25
-        )).homeAction(false)
-        assertEquals("다운로드 일시 중지", action.label)
-        assertTrue(action.enabled)
+    @Test fun relayUnavailableNeverPreventsStoppingAnExistingRequestOrCapture() {
+        val unavailable = ready.copy(cloudRelayAvailable = false)
+        val pending = unavailable.homeAction(startPending = true)
+        val active = unavailable.copy(runtime = CaptionRuntimeState(running = true)).homeAction(false)
+        for (action in listOf(pending, active)) {
+            assertEquals(HomeActionKind.STOP, action.kind)
+            assertTrue(action.enabled)
+            assertFalse(action.opensPreparation)
+        }
     }
 }

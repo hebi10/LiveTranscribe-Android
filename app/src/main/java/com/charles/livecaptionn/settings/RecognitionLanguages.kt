@@ -4,10 +4,6 @@ import java.util.Locale
 
 /**
  * Recognition modes are user choices; detected languages belong to individual utterances.
- * Automatic captions label only the Qwen3-ASR / Hy-MT2 supported-language intersection.
- * Sources: https://huggingface.co/Qwen/Qwen3-ASR-0.6B#released-models-description-and-download
- *          https://huggingface.co/tencent/Hy-MT2-1.8B#supported-languages
- * Qwen's Filipino `fil` and Hy-MT2's `tl` refer to the same supported language here.
  */
 object RecognitionLanguages {
     const val AUTO = "auto"

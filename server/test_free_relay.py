@@ -1,7 +1,6 @@
-"""Loopback only. Keep real Integrity verdict checks, replace remote I/O."""
+"""Run real relay routes against a loopback provider without platform services."""
 import asyncio
 from base64 import b64encode
-from hashlib import sha256
 import json
 import time
 import unittest
@@ -14,7 +13,6 @@ from aiohttp import (
 )
 from aiohttp.test_utils import TestClient, TestServer
 
-import billing_gateway as integrity
 import free_protocol as protocol
 import free_relay as relay
 
@@ -22,26 +20,8 @@ INSTALL = "12345678-1234-4123-8abc-0123456789ab"
 NONCE = "87654321-4321-4321-bcde-9876543210ab"
 BODY = (b'{"task":"transcribe","language":"en","installation":"12345678-1234-4123-8abc-0123456789ab",'
         b'"nonce":"87654321-4321-4321-bcde-9876543210ab"}')
-DIGEST = "3148b162a7842c25b848392c30fbebe406130a65d327db16d11b81244d45dce1"
 TICKET = "/v1/free/ticket"
 STREAM = "/v1/free/stream"
-PROOF = "test-standard-proof-" + "x" * 32
-
-
-def verdict(digest=DIGEST):
-    return {
-        "requestDetails": {
-            "requestPackageName": "com.hebi.livetranslate",
-            "requestHash": digest,
-            "timestampMillis": str(int(time.time() * 1000)),
-        },
-        "appIntegrity": {
-            "appRecognitionVerdict": "PLAY_RECOGNIZED",
-            "packageName": "com.hebi.livetranslate",
-        },
-        "accountDetails": {"appLicensingVerdict": "LICENSED"},
-        "deviceIntegrity": {"deviceRecognitionVerdict": ["MEETS_DEVICE_INTEGRITY"]},
-    }
 
 
 def error(code):
@@ -51,21 +31,23 @@ def error(code):
 class RelayCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.enterContext(patch("os.environ", {"OPENAI_API_KEY": "only-a-local-fixture"}))
-        self.decode = self.enterContext(patch.object(integrity, "decode_token", return_value=verdict()))
-        self.client = TestClient(TestServer(relay.create_app()))
+        await self.start_relay()
+
+    async def start_relay(self, **settings):
+        with patch.dict("os.environ", settings):
+            self.client = TestClient(TestServer(relay.create_app()))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
-    async def post(self, body=BODY, proof=PROOF, path=TICKET, **kwargs):
-        headers = {"Content-Type": "application/json; charset=utf-8", "X-Play-Integrity": proof}
+    async def post(self, body=BODY, path=TICKET, **kwargs):
+        headers = {"Content-Type": "application/json; charset=utf-8"}
         headers.update(kwargs)
         return await self.client.post(path, data=body, headers=headers)
 
     async def issue(self, **options):
         data = {**json.loads(BODY), **options}
         raw = json.dumps(data, separators=(",", ":")).encode()
-        self.decode.return_value = verdict(sha256(b"livetranscribe-free-v1\nPOST\n/v1/free/ticket\n" + raw).hexdigest())
-        response = await self.post(raw, str(uuid4()))
+        response = await self.post(raw)
         self.assertEqual(200, response.status)
         ticket = (await response.json())["ticket"]
         return {"Authorization": "Bearer " + ticket, "X-Installation-Id": data["installation"]}
@@ -92,74 +74,23 @@ class WebSocketReadTest(unittest.IsolatedAsyncioTestCase):
 
 
 class TicketTest(RelayCase):
-    async def test_ticket_denial_only_returns_fixed_recovery_codes_and_no_raw_proof(self):
-        for section, field, value, action in [
-            ("requestDetails", "requestHash", "a" * 64, "request"),
-            ("requestDetails", "timestampMillis", "1", "refresh"),
-            ("appIntegrity", "appRecognitionVerdict", "UNRECOGNIZED_VERSION", "app"),
-            ("appIntegrity", "appRecognitionVerdict", "UNEVALUATED", "refresh"),
-            ("accountDetails", "appLicensingVerdict", "UNLICENSED", "account"),
-            ("accountDetails", "appLicensingVerdict", "UNEVALUATED", "refresh"),
-            ("deviceIntegrity", "deviceRecognitionVerdict", [], "device"),
-            ("deviceIntegrity", "deviceRecognitionVerdict", ["MEETS_BASIC_INTEGRITY"], "device"),
-        ]:
-            with self.subTest(section=section, action=action):
-                payload = verdict()
-                payload[section][field] = value
-                self.decode.return_value = payload
-                with patch("builtins.print") as record:
-                    response = await self.post(proof=str(uuid4()))
-                    self.assertEqual(403, response.status)
-                    self.assertEqual(error("auth"), await response.json())
-                    self.assertEqual("no-store", response.headers["Cache-Control"])
-                    self.assertEqual(action, response.headers.get("X-Relay-Recovery"))
-                    record.assert_called_once_with("ticket_denied " + action, flush=True)
-
-    async def test_unevaluated_then_new_proof_and_nonce_can_recover_but_no_replays(self):
-        denied = verdict()
-        denied["appIntegrity"]["appRecognitionVerdict"] = "UNEVALUATED"
-        self.decode.return_value = denied
-        first = await self.post()
-        self.assertEqual(403, first.status)
-        self.assertEqual("refresh", first.headers.get("X-Relay-Recovery"))
-        self.decode.return_value = verdict()
-        repeated = await self.post()
-        self.assertEqual(403, repeated.status)
-        self.assertEqual("request", repeated.headers.get("X-Relay-Recovery"))
-        headers = await self.issue(task="translate", language="auto", nonce=str(uuid4()))
-        self.assertIn("Authorization", headers)
-        self.assertEqual(2, self.decode.call_count)
-
-    async def test_ticket_binds_original_bytes_and_discloses_only_one_opaque_handle(self):
+    async def test_no_store_ticket_available_without_play_or_personal_credentials(self):
         response = await self.post()
         self.assertEqual(200, response.status)
         self.assertEqual("no-store", response.headers["Cache-Control"])
         result = await response.json()
         self.assertEqual({"ticket"}, result.keys())
         self.assertRegex(result["ticket"], r"^[a-zA-Z0-9_-]{43}$")
-        self.decode.assert_called_once_with(PROOF)
 
-    async def test_altered_bytes_or_unrecognized_app_device_or_stale_verdict_fail_closed(self):
-        for section, name, wrong in [
-            ("requestDetails", "requestPackageName", "other.app"),
-            ("requestDetails", "timestampMillis", "1"),
-            ("appIntegrity", "packageName", "other.app"),
-            ("appIntegrity", "appRecognitionVerdict", "UNEVALUATED"),
-            ("accountDetails", "appLicensingVerdict", "UNLICENSED"),
-            ("deviceIntegrity", "deviceRecognitionVerdict", ["MEETS_BASIC_INTEGRITY"]),
-            ("requestDetails", "requestHash", "f" * 64),
-        ]:
-            with self.subTest(field=name):
-                invalid = verdict()
-                invalid[section][name] = wrong
-                self.decode.return_value = invalid
-                response = await self.post(proof=str(uuid4()))
-                self.assertEqual(403, response.status)
-                self.assertEqual(error("auth"), await response.json())
-        self.decode.return_value = verdict()
-        self.assertEqual(403, (await self.post(BODY + b" ")).status)
+    async def test_legacy_headers_cannot_change_ticket_permissions_or_allow_replay(self):
+        headers = {"X-Play-Integrity": "legacy-client", "Authorization": "unexpected"}
+        response = await self.post(**headers)
+        self.assertEqual(200, response.status)
+        self.assertEqual({"ticket"}, (await response.json()).keys())
+        self.assertEqual(403, (await self.post(**headers)).status)
+        self.assertEqual(403, (await self.post()).status)
 
-    async def test_invalid_request_rejected_before_integrity_service(self):
+    async def test_invalid_request_rejected_before_ticket_creation(self):
         for raw in [
             b"", b"[]", b"{}", b" " * 2049, b"\xff", BODY[:-1] + b',"task":"transcribe"}',
             BODY.replace(b"transcribe", b"custom"), BODY.replace(b'"en"', b'"fr"'),
@@ -174,49 +105,45 @@ class TicketTest(RelayCase):
         for headers in [{"Content-Type": "text/plain"}, {"Content-Encoding": "gzip"}]:
             self.assertEqual(400, (await self.post(**headers)).status)
         self.assertEqual(400, (await self.post(path=TICKET + "?anything")).status)
-        self.assertEqual(403, (await self.post(proof="short")).status)
-        headers = [("Content-Type", "application/json"), ("X-Play-Integrity", PROOF)]
-        for repeated in [[], [("X-Play-Integrity", PROOF)] * 2]:
-            result = await self.client.post(TICKET, data=BODY, headers=headers[:1] + repeated)
-            self.assertEqual(403, result.status)
-        self.decode.assert_not_called()
+        response = await self.client.post(
+            TICKET, data=BODY, headers=[("Content-Type", "application/json")] * 2,
+        )
+        self.assertEqual(400, response.status)
 
-    async def test_proof_and_successful_nonce_cannot_issue_again(self):
-        self.assertEqual(200, (await self.post()).status)
-        self.assertEqual(403, (await self.post(proof=str(uuid4()))).status)
-        self.assertEqual(403, (await self.post(BODY.replace(NONCE.encode(), str(uuid4()).encode()))).status)
-        self.assertEqual(1, self.decode.call_count)
+    async def test_nonce_replay_is_blocked_even_for_another_installation_or_task(self):
+        await self.issue()
+        for replacement in (BODY.replace(INSTALL.encode(), str(uuid4()).encode()),
+                            BODY.replace(b"transcribe", b"translate")):
+            response = await self.post(replacement)
+            self.assertEqual(403, response.status)
+            self.assertEqual(error("auth"), await response.json())
+            self.assertNotIn("X-Relay-Recovery", response.headers)
+        await self.issue(nonce=str(uuid4()))
 
     async def test_parallel_redemptions_of_nonce_issue_once(self):
-        replies = await asyncio.gather(self.post(), self.post(proof=str(uuid4())))
+        replies = await asyncio.gather(self.post(), self.post())
         self.assertEqual([200, 403], sorted(response.status for response in replies))
 
-    async def test_missing_key_and_integrity_failure_are_sanitized(self):
+    async def test_client_cannot_supply_a_missing_operator_key(self):
         with patch.dict("os.environ", {}, clear=True):
-            reply = await self.post()
+            reply = await self.post(Authorization="Bearer unexpected")
         self.assertEqual(424, reply.status)
         self.assertEqual(error("config"), await reply.json())
-        self.decode.assert_not_called()
-        for exc, status, code in [
-            (integrity.RateLimited(), 429, "quota"),
-            (integrity.Unavailable("private details"), 503, "server"),
-            (integrity.Denied(), 403, "auth"),
-            (OSError("private details"), 503, "server"),
-        ]:
-            with self.subTest(status=status):
-                self.decode.side_effect = exc
-                reply = await self.post(proof=str(uuid4()))
-                self.assertEqual(status, reply.status)
-                self.assertEqual(error(code), await reply.json())
 
-    async def test_decode_budget_recovers_after_window(self):
-        with patch.object(integrity, "REQUESTS_PER_MINUTE", 1):
+    async def test_request_budget_recovers_after_window(self):
+        with patch.object(relay, "REQUESTS_PER_MINUTE", 1):
             await self.issue()
-            self.assertEqual(429, (await self.post(proof=str(uuid4()), body=BODY.replace(
-                NONCE.encode(), str(uuid4()).encode()))).status)
+            later = BODY.replace(NONCE.encode(), str(uuid4()).encode())
+            self.assertEqual(429, (await self.post(later)).status)
             with patch.object(relay, "monotonic", return_value=time.monotonic() + 61):
-                await self.issue(nonce=str(uuid4()))
-        self.assertEqual(2, self.decode.call_count)
+                self.assertEqual(200, (await self.post(later)).status)
+
+    async def test_disabled_or_invalid_audio_budget_cannot_issue_tickets(self):
+        for value in ("0", "-1", "", "unlimited"):
+            await self.start_relay(RELAY_DAILY_AUDIO_MINUTES=value)
+            response = await self.post()
+            self.assertEqual(429, response.status)
+            self.assertEqual(error("quota"), await response.json())
 
 
 class StreamAuthTest(RelayCase):
@@ -486,6 +413,42 @@ class RelayEndToEndTest(RelayCase):
                 await socket.send_json(ASR)
                 self.assertEqual(error(code), await socket.receive_json(timeout=2))
         self.assertEqual(["/asr"] * 4, [path for path, _ in self.requests])
+
+    async def test_audio_budget_crosses_tasks_reinstalls_and_preissued_tickets(self):
+        await self.start_relay(RELAY_DAILY_AUDIO_MINUTES="1")
+        with patch.object(protocol, "monotonic", return_value=0) as clock:
+            first = await self.start(TRANSLATE, "translate")
+            frame = {**APPEND, "type": "session.input_audio_buffer.append"}
+            # 295 frames of 200 ms each consume 59 seconds.
+            for _ in range(295):
+                clock.return_value += 0.2
+                await first.send_json(frame)
+                self.assertEqual(frame, await self.next_frame())
+            await first.close()
+            queued = await self.issue()
+            second = await self.start()
+            for _ in range(5):
+                await second.send_json(APPEND)
+                self.assertEqual(APPEND, await self.next_frame())
+            clear = {"type": "input_audio_buffer.clear"}
+            await second.send_json(clear)
+            self.assertEqual(clear, await self.next_frame())
+            await second.send_json(APPEND)
+            self.assertEqual(error("quota"), await second.receive_json(timeout=2))
+            await second.close()
+        self.assertTrue(self.frames.empty())
+        with self.assertRaises(WSServerHandshakeError) as denied:
+            await self.client.ws_connect(STREAM, headers=queued)
+        self.assertEqual(429, denied.exception.status)
+        self.assertEqual(429, (await self.post(BODY.replace(NONCE.encode(), str(uuid4()).encode()))).status)
+        self.assertEqual(2, len(self.requests))
+
+    async def test_stream_lifetime_limits_active_connections(self):
+        with patch.object(relay, "MAX_STREAM_SECONDS", 0.5):
+            socket = await self.start()
+            self.assertEqual(error("connection"), await socket.receive_json(timeout=2))
+            await socket.close()
+        await asyncio.wait_for(self.disconnected.wait(), timeout=2)
 
     async def test_no_frame_timeout_closes_both_sides(self):
         with patch.object(relay, "IDLE_SECONDS", 0.25):

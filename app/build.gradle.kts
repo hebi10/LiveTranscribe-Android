@@ -52,17 +52,15 @@ val integrityProjectNumber = providers.gradleProperty("playIntegrityCloudProject
     .orElse(providers.environmentVariable("PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER")).orElse("0")
     .get().trim().toLongOrNull()?.takeIf { it > 0L } ?: 0L
 
-// OPS-09 must never ship an offline-only bundle due to missing environment variables.
+// The operator relay is the only caption and comic translation route.
+val relayConfigured = captionRelayOrigin.isNotEmpty() && captionRelayOrigin.length <= 261
 if (providers.gradleProperty("requireCaptionRelay").orNull == "true") {
-    require(captionRelayOrigin.isNotEmpty() && captionRelayOrigin.length <= 261 && integrityProjectNumber > 0L) {
-        "Play release requires CAPTION_RELAY_ORIGIN and PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER"
-    }
+    require(relayConfigured) { "Online translation requires CAPTION_RELAY_ORIGIN" }
 }
 
 android {
     namespace = "com.charles.livecaptionn"
     compileSdk = 36
-    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.hebi.livetranslate"
@@ -70,8 +68,8 @@ android {
         targetSdk = 36
         versionCode = releaseVersionCode
         versionName = "1.3.1"
-        ndk { abiFilters += playCaptureAbi ?: "arm64-v8a" }
-        externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
+        // Retain the bundled ML Kit OCR library for phones and x86_64 emulators.
+        ndk { abiFilters += playCaptureAbi?.let { setOf(it) } ?: setOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
         manifestPlaceholders["gmaApplicationId"] = if (liveGmaReady) providedGmaAppId else testGmaAppId
@@ -109,10 +107,7 @@ android {
                 "\"" + (if (liveGmaReady) providedGmaBanner else "") + "\"")
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }
     compileOptions {
@@ -131,20 +126,17 @@ android {
     androidResources {
         ignoreAssetsPatterns += listOf(
             "!.svn", "!.git", "!.ds_store", "!*.scc", ".*", "<dir>_*",
-            "!CVS", "!thumbs.db", "!picasa.ini", "!*~", "<dir>models"
+            "!CVS", "!thumbs.db", "!picasa.ini", "!*~",
+            // Exclude stale generated files in checkouts that built older versions.
+            "<dir>models", "<dir>language-id", "<dir>speech"
         )
-    }
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
     }
 }
 
 val verifyReleaseSigning by tasks.registering(Exec::class) {
     doFirst {
         if (playCaptureAbi != null) throw GradleException("Release builds cannot use playCaptureAbi")
+        if (!relayConfigured) throw GradleException("Release builds require CAPTION_RELAY_ORIGIN")
         val missing = releaseSigningNames.filter { releaseSigningEnvironment[it].isNullOrBlank() }
         if (missing.isNotEmpty()) {
             throw GradleException("Release signing requires the existing release signer: ${missing.joinToString()}")
@@ -185,7 +177,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    implementation(files("libs/sherpa-onnx-1.13.8.aar"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")

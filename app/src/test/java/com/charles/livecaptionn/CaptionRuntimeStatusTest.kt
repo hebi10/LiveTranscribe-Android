@@ -65,7 +65,7 @@ class CaptionRuntimeStatusTest {
     }
 
     @Test fun displayLabelDistinguishesRecognitionTranslationAndPause() {
-        assertEquals("음성 대기 중", listening.phaseLabel)
+        assertEquals("OpenAI 음성 전송 중", listening.phaseLabel)
         assertEquals("음성 인식 중", listening.copy(recognizing = true).phaseLabel)
         assertEquals("한국어로 번역 중", listening.copy(translating = true).phaseLabel)
         assertEquals("음성 인식·번역 중", listening.copy(recognizing = true, translating = true).phaseLabel)

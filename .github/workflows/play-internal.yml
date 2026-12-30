@@ -172,18 +172,12 @@ jobs:
           else
             python3 scripts/play/publisher.py --report output/play-allocation.json allocate
           fi
-      - name: Install pinned native build and verification tools
+      - name: Install pinned Android build and verification tools
         run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
           python3 scripts/play/prepare_bundletool.py "$RUNNER_TEMP/bundletool.jar"
-      - name: Prepare and verify pinned support assets and native source
-        run: |
-          python3 scripts/prepare_speech_support.py
-          python3 scripts/prepare_language_id.py
-          python3 scripts/prepare_native_translation.py
-          python3 scripts/prepare_speech_support.py --verify-only
-          python3 scripts/prepare_language_id.py --verify-only
-          python3 scripts/audit_privacy.py
+      - name: Verify online translation privacy contract
+        run: python3 scripts/audit_privacy.py
       - name: Build release AAB and APK with the existing release signer
         env:
           ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code || inputs.version_code || '14' }}

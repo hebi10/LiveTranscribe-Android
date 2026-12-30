@@ -1,21 +1,18 @@
-"""Loopback-only tests for the text relay and the shared Integrity gates."""
+"""Loopback-only tests for the text relay and shared usage limits."""
 import asyncio
-from hashlib import sha256
 import json
+import time
 from unittest.mock import patch
 from uuid import uuid4
 
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 
-import billing_gateway as integrity
 import free_relay as relay
-from test_free_relay import BODY, INSTALL, NONCE, PROOF, RelayCase, error, verdict
+from test_free_relay import BODY, INSTALL, NONCE, RelayCase, error
 
 COMIC = "/v1/free/comic"
-PREFIX = b"livetranscribe-free-v1\nPOST\n/v1/free/comic\n"
 PAGE = {"installation": INSTALL, "nonce": NONCE, "source": "ja", "texts": ["行こう！", "待って。"]}
-PAGE_DIGEST = "d62acb446f4d788314da43a8ef895edef38c31854be844b2918881b670ff1f7a"
 KOREAN = {"b1": "가자!", "b2": "잠깐만."}
 
 
@@ -68,8 +65,7 @@ class ComicRelayTest(RelayCase):
 
     async def translate(self, **overrides):
         raw = encode({**PAGE, "nonce": str(uuid4()), **overrides})
-        self.decode.return_value = verdict(sha256(PREFIX + raw).hexdigest())
-        return await self.post(raw, str(uuid4()), COMIC, **{"X-Private": "local"})
+        return await self.post(raw, COMIC, **{"X-Private": "local"})
 
     async def test_one_text_only_request_per_page_and_only_translations_return(self):
         for language, source_name, dialogue in [
@@ -108,7 +104,7 @@ class ComicRelayTest(RelayCase):
             self.assertFalse(fmt["schema"]["additionalProperties"])
         self.assertEqual(3, len(self.requests))
 
-    async def test_images_invalid_text_limits_and_overrides_never_reach_integrity(self):
+    async def test_images_invalid_text_limits_and_overrides_never_reach_provider(self):
         invalid = [
             {"image": "private"}, {"model": "other"}, {"instructions": "override"}, {"source": "auto"},
             {"source": []}, {"nonce": NONCE.upper()}, {"installation": "invalid"},
@@ -122,14 +118,13 @@ class ComicRelayTest(RelayCase):
             raw.ljust(8193), b"\xff", BODY,
         ]:
             with self.subTest(size=len(body)):
-                response = await self.post(body, PROOF, COMIC)
+                response = await self.post(body, COMIC)
                 self.assertEqual(400, response.status)
                 self.assertEqual(error("config"), await response.json())
-        self.assertEqual(400, (await self.post(raw, PROOF, COMIC + "?x=1")).status)
-        self.assertEqual(400, (await self.post(raw, PROOF, COMIC, **{"Content-Encoding": "gzip"})).status)
+        self.assertEqual(400, (await self.post(raw, COMIC + "?x=1")).status)
+        self.assertEqual(400, (await self.post(raw, COMIC, **{"Content-Encoding": "gzip"})).status)
         self.assertEqual(400, (await self.post(BODY.ljust(1025))).status)
         self.assertFalse(self.requests)
-        self.decode.assert_not_called()
 
     async def test_limits_include_a_full_1200_unit_page(self):
         texts = ["🌚" * 90] + ["行" * 100] * 10 + ["行" * 20]
@@ -138,36 +133,58 @@ class ComicRelayTest(RelayCase):
         self.assertEqual(200, response.status)
         self.assertEqual([f"{i}번" for i in range(1, 13)], (await response.json())["translations"])
 
-    async def test_proof_must_bind_comic_path_exact_utf8_bytes_and_device(self):
-        raw = encode(PAGE)
-        self.assertEqual(403, (await self.post(raw, "short", COMIC)).status)
-        for invalid in [
-            verdict(sha256(b"livetranscribe-free-v1\nPOST\n/v1/free/ticket\n" + raw).hexdigest()),
-            verdict(sha256(PREFIX + raw + b" ").hexdigest()),
-            {**verdict(sha256(PREFIX + raw).hexdigest()), "deviceIntegrity": {}},
-        ]:
-            self.decode.return_value = invalid
-            response = await self.post(raw, str(uuid4()), COMIC)
-            self.assertEqual(403, response.status)
-            self.assertEqual(error("auth"), await response.json())
-        self.assertFalse(self.requests)
+    async def test_client_credentials_and_old_headers_do_not_reach_the_provider(self):
+        response = await self.post(encode(PAGE), COMIC, **{
+            "Authorization": "Bearer unexpected", "X-Play-Integrity": "legacy-client",
+        })
+        self.assertEqual(200, response.status)
+        _, headers, _ = self.requests[0]
+        self.assertEqual("Bearer only-a-local-fixture", headers["Authorization"])
+        self.assertNotIn("X-Play-Integrity", headers)
 
     async def test_replays_are_blocked_across_ticket_and_comic_routes(self):
-        raw = encode(PAGE)
-        self.decode.return_value = verdict(PAGE_DIGEST)
-        self.assertEqual(200, (await self.post(raw, PROOF, COMIC)).status)
-        self.assertEqual(403, (await self.post(proof=str(uuid4()))).status)
-        self.assertEqual(403, (await self.post(BODY.replace(NONCE.encode(), str(uuid4()).encode()))).status)
-        self.assertEqual(1, self.decode.call_count)
+        self.assertEqual(200, (await self.post(encode(PAGE), COMIC)).status)
+        self.assertEqual(403, (await self.post()).status)
+        other = str(uuid4())
+        await self.issue(nonce=other)
+        self.assertEqual(403, (await self.translate(nonce=other, installation=str(uuid4()))).status)
         self.assertEqual(1, len(self.requests))
 
-    async def test_decode_budget_is_shared_and_missing_key_never_sends_text(self):
+    async def test_request_budget_is_shared_and_missing_key_never_sends_text(self):
         with patch.dict("os.environ", {}, clear=True):
             self.assertEqual(424, (await self.translate()).status)
-        with patch.object(integrity, "REQUESTS_PER_MINUTE", 1):
+        with patch.object(relay, "REQUESTS_PER_MINUTE", 1):
             await self.issue()
             self.assertEqual(429, (await self.translate()).status)
-        self.assertEqual(1, self.decode.call_count)
+        self.assertFalse(self.requests)
+
+    async def test_daily_calls_are_limited_across_reinstalls_and_failed_responses(self):
+        await self.start_relay(RELAY_DAILY_COMIC_REQUESTS="1")
+        self.status = 503
+        self.assertEqual(503, (await self.translate()).status)
+        self.status = 200
+        now = time.monotonic()
+        with patch.object(relay, "monotonic", return_value=now + 86_399):
+            response = await self.translate(installation=str(uuid4()))
+            self.assertEqual(429, response.status)
+            self.assertEqual(error("quota"), await response.json())
+            self.assertNotIn("X-Relay-Recovery", response.headers)
+            self.assertEqual(1, len(self.requests))
+            await self.issue()
+        with patch.object(relay, "monotonic", return_value=now + 86_461):
+            self.assertEqual(200, (await self.translate()).status)
+        self.assertEqual(2, len(self.requests))
+
+    async def test_parallel_installations_cannot_overspend_last_comic_request(self):
+        await self.start_relay(RELAY_DAILY_COMIC_REQUESTS="1")
+        responses = await asyncio.gather(self.translate(), self.translate(installation=str(uuid4())))
+        self.assertEqual([200, 429], sorted(item.status for item in responses))
+        self.assertEqual(1, len(self.requests))
+
+    async def test_disabled_comic_budget_preserves_caption_access(self):
+        await self.start_relay(RELAY_DAILY_COMIC_REQUESTS="0")
+        self.assertEqual(429, (await self.translate()).status)
+        await self.issue()
         self.assertFalse(self.requests)
 
     async def test_missing_extra_misaligned_or_invalid_translations_reject_whole_screen(self):
@@ -211,8 +228,7 @@ class ComicRelayTest(RelayCase):
 
     async def test_same_nonce_in_parallel_only_translates_once(self):
         raw = encode(PAGE)
-        self.decode.return_value = verdict(sha256(PREFIX + raw).hexdigest())
-        responses = await asyncio.gather(*(self.post(raw, str(uuid4()), COMIC) for _ in range(2)))
+        responses = await asyncio.gather(*(self.post(raw, COMIC) for _ in range(2)))
         self.assertEqual([200, 403], sorted(item.status for item in responses))
         self.assertEqual(1, len(self.requests))
 

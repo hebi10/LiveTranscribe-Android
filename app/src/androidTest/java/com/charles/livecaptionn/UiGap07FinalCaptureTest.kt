@@ -128,7 +128,7 @@ class UiGap07FinalCaptureTest {
         }
         if (name.startsWith("compact-")) {
             val layouts = mutableListOf<TextLayoutResult>()
-            val summary = compose.onNodeWithText("자동 감지 · ", substring = true, useUnmergedTree = true)
+            val summary = compose.onNodeWithText("자동 감지 · 온라인", substring = true, useUnmergedTree = true)
             summary.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val visibleHeight = summary.fetchSemanticsNode().boundsInRoot.height
             val sizes = layouts.joinToString { layout ->
@@ -142,6 +142,9 @@ class UiGap07FinalCaptureTest {
         compose.onNodeWithContentDescription("설정").performClick()
         compose.onNodeWithText("개인정보처리방침 (외부 브라우저)")
             .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("저장된 번역 기록 관리").assertExists()
+        compose.onNodeWithText("이 기기에만 저장").assertDoesNotExist()
+        compose.onNodeWithText("개인 API 키", substring = true).assertDoesNotExist()
         take("settings")
         compose.onNodeWithText("자막과 화면 테마").performScrollTo().performClick()
         compose.onNodeWithText(appThemeLabel).performScrollTo().assertIsSelected()
@@ -180,9 +183,10 @@ class UiGap07FinalCaptureTest {
             compose.onAllNodesWithText("분할 자막 화면 열기").fetchSemanticsNodes().isNotEmpty()
         }
         // Opening details should reveal the first controls even when the panel exceeds the window.
-        compose.onNodeWithText("음성 처리").assertIsDisplayed()
-        compose.onNodeWithText("오프라인").assertIsDisplayed()
-        compose.onNodeWithText("온라인").assertIsDisplayed()
+        compose.onNodeWithText("음성 언어").assertIsDisplayed()
+        compose.onNodeWithText("오프라인").assertDoesNotExist()
+        compose.onNodeWithText("모델 다운로드", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("개인 API 키", substring = true).assertDoesNotExist()
         compose.onNodeWithText("분할 자막 화면 열기").performScrollTo().performClick()
         compose.onNodeWithText("분할 자막").assertIsDisplayed()
         take("caption-preview")

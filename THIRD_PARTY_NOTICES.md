@@ -2,27 +2,34 @@
 
 This project is a personal derivative of [LiveCaptionN](https://github.com/chartmann1590/LiveTranscribe-Android), distributed under the MIT License. Preserve the original copyright notice in [LICENSE](LICENSE).
 
-## Current speech and translation components
+## Components in the online-only version
 
-| Component | Use and distribution | License and attribution |
+The Android app sends consented audio or recognized comic text to the operator's HTTPS and WebSocket relay. The relay uses a server-side credential to call the OpenAI APIs for speech recognition and translation.
+
+| Component | Purpose |
+| --- | --- |
+| AndroidX, Jetpack Compose, Material 3, Kotlin and coroutines | App UI, settings and task management |
+| OkHttp | HTTPS and secure WebSocket connections to the operator's relay |
+| Google ML Kit Text Recognition for Latin, Japanese and Chinese scripts | Bundled on-device OCR for comic pages and selected images. Images stay on the device. |
+| Google Mobile Ads SDK (Next-Gen) and User Messaging Platform | Home banner and ad consent management |
+| Google Play Billing and Play Integrity | Ad-removal subscriptions and purchase verification. Translation does not require Play attestation. |
+| Google Play In-App Updates | App update availability and installation prompts |
+
+See the [Android dependencies](app/build.gradle.kts), [relay dependencies](server/requirements-free-relay.txt) and [privacy audit](PRIVACY_AUDIT.md). Retain the applicable copyright notices and license terms for the components distributed in each build, including transitive dependencies.
+
+## Earlier offline builds
+
+Earlier releases used the components below for local recognition and translation. The online-only version no longer packages the engines or downloads the model files. The historical sources and license files are linked to the [pre-change source revision](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/README.md) so that attribution remains available for earlier distributions.
+
+| Component | Historical use | License and attribution |
 | --- | --- | --- |
-| [Qwen3-ASR 0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) | On-device speech recognition; int8 ONNX model files are downloaded only after explicit in-app setup. | Qwen Team; Apache License 2.0. [License](app/src/main/assets/licenses/Qwen3-ASR-LICENSE.txt) and [model/export provenance](app/src/main/assets/licenses/Qwen3-ASR-PROVENANCE.md). |
-| [Hy-MT2 1.8B](https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF) | On-device Korean translation; Tencent's Q4_K_M GGUF is downloaded only after explicit in-app setup. | Tencent; Apache License 2.0. [License](app/src/main/assets/licenses/Hy-MT2-LICENSE.txt). |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | CPU translation runtime compiled into the APK, pinned at `d81235049384534c167caea52b85a694f6103d14`. | MIT License. [License](app/src/main/assets/licenses/llama.cpp-LICENSE.txt). |
-| [sherpa-onnx 1.13.8](https://github.com/k2-fsa/sherpa-onnx/tree/v1.13.8) | Android/native speech and language-identification runtime; official Android AAR bundled in the APK. | Apache License 2.0. [License](app/src/main/assets/licenses/sherpa-onnx-LICENSE.txt). |
-| [Whisper Tiny](https://github.com/openai/whisper) | Multilingual int8 acoustic language identification; encoder and decoder bundled in the APK. | OpenAI; MIT License. [License](app/src/main/assets/licenses/Whisper-LICENSE.txt) and [support provenance](app/src/main/assets/licenses/support-PROVENANCE.md). |
-| [Silero VAD](https://github.com/snakers4/silero-vad) | Speech activity detector bundled in the APK from the official sherpa-onnx `asr-models` release. | Copyright (c) 2020-present Silero Team; MIT License. [License](app/src/main/assets/model-licenses/SILERO-MIT.txt). |
+| [Qwen3-ASR 0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) | On-device speech recognition with downloaded int8 ONNX model files. | Qwen Team, Apache License 2.0. [License](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/app/src/main/assets/licenses/Qwen3-ASR-LICENSE.txt) and [model/export provenance](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/app/src/main/assets/licenses/Qwen3-ASR-PROVENANCE.md). |
+| [Hy-MT2 1.8B](https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF) | Korean translation with downloaded Tencent Q4_K_M GGUF weights. | Tencent, Apache License 2.0. [License](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/app/src/main/assets/licenses/Hy-MT2-LICENSE.txt). |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | CPU translation runtime. | MIT License. [License](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/app/src/main/assets/licenses/llama.cpp-LICENSE.txt). |
+| [sherpa-onnx 1.13.8](https://github.com/k2-fsa/sherpa-onnx/tree/v1.13.8) | Native Android speech and language-identification runtime. | Apache License 2.0. [License](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/app/src/main/assets/licenses/sherpa-onnx-LICENSE.txt). |
+| [Whisper Tiny](https://github.com/openai/whisper) | Bundled multilingual int8 acoustic language identification. | OpenAI, MIT License. [License](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/app/src/main/assets/licenses/Whisper-LICENSE.txt) and [support provenance](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/app/src/main/assets/licenses/support-PROVENANCE.md). |
+| [Silero VAD](https://github.com/snakers4/silero-vad) | Bundled voice activity detection. | Copyright (c) 2020-present Silero Team, MIT License. [License](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/app/src/main/assets/model-licenses/SILERO-MIT.txt). |
 
-The Qwen ONNX/int8 export is pinned to `csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25` revision `68818b2313fe77bd06f6a7c5068ff3ef59d02b8a`. Its model card credits Wasser1462's Qwen3-ASR ONNX work; the accompanying provenance file distinguishes that conversion from the original Qwen model. The Hy-MT2 GGUF revision is `a0c709d9fac510f2c807aa3af52872340dc37a4a`. Exact downloaded file sizes and SHA-256 values are recorded in [OfflineModelCatalog.kt](app/src/main/java/com/charles/livecaptionn/models/OfflineModelCatalog.kt).
+The earlier [model catalog](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/app/src/main/java/com/charles/livecaptionn/models/OfflineModelCatalog.kt) recorded pinned revisions, sizes and hashes. The Qwen export credited Wasser1462's Qwen3-ASR ONNX work. Build inputs are documented in the archived [language identification](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/scripts/prepare_language_id.py), [speech support](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/scripts/prepare_speech_support.py) and [native translation](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/scripts/prepare_native_translation.py) scripts.
 
-Whisper Tiny encoder/decoder pins are recorded in [prepare_language_id.py](scripts/prepare_language_id.py), independently matched to export revision `65176e2deb88badc814a94058666cadccc29b61c`. The Whisper source-license revision documents attribution; it is not claimed as the ONNX conversion's source revision. Silero pins are in [prepare_speech_support.py](scripts/prepare_speech_support.py), the AAR pin is in `prepare_language_id.py`, and the native source archive pin is in [prepare_native_translation.py](scripts/prepare_native_translation.py).
-
-The packaged [NOTICE.txt](app/src/main/assets/model-licenses/NOTICE.txt) and `assets/licenses/` files retain attributions even though the large recognition and translation weights are delivered separately. Preserve these notices and applicable license terms when redistributing the app or model files. Apache License 2.0 text: https://www.apache.org/licenses/LICENSE-2.0
-
-## Other components and removed engines
-
-AndroidX, Kotlin, coroutines, and their transitive components retain their respective licenses. Review the resolved dependency and native-runtime notices when redistributing a build.
-
-**ML Kit Translation and Vosk SDK are absent from the current runtime dependencies.** Historical Vosk/ReazonSpeech preparation scripts and regression fixtures do not mean those models are included in the current APK. The current build rejects bundled legacy recognizer models, Qwen ONNX weights, and GGUF translation weights; it permits only the pinned Silero and Whisper support models.
-
-The modified app has no remote transcription/translation API integration, AdMob, Firebase Analytics/Crashlytics, payment, or remote error-reporting SDK. Model preparation makes explicit HTTPS downloads; these providers can observe ordinary connection metadata. See [PRIVACY_AUDIT.md](PRIVACY_AUDIT.md) for the source audit's scope and limits.
+When redistributing earlier builds or model files, preserve the [original notices](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/app/src/main/assets/model-licenses/NOTICE.txt) and applicable license texts, including the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).

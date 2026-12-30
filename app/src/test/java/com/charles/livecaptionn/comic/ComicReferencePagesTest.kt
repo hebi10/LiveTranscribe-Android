@@ -20,7 +20,7 @@ class ComicReferencePagesTest {
     @Test fun allSixtyBalloonsReachBothReadersWithoutRubyOrMenuText() = runTest {
         for (image in listOf(false, true)) {
             val requested = mutableListOf<Pair<String, String>>()
-            val translator = ComicTranslation(true, "auto") { source, texts ->
+            val translator = ComicTranslation("auto") { source, texts ->
                 texts.map { text ->
                     requested += source to text
                     "번역 $text"
@@ -57,7 +57,7 @@ class ComicReferencePagesTest {
         val lines = pages().getValue(10)
         val small = lines.single { it.text == "Hello again" }
         val requests = mutableListOf<String>()
-        val translator = ComicTranslation(true, "auto") { _, texts ->
+        val translator = ComicTranslation("auto") { _, texts ->
             requests += texts
             texts.map { "번역 $it" }
         }

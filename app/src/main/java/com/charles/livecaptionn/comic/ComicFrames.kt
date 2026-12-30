@@ -356,7 +356,7 @@ internal class ComicFrames(
             } catch (_: ComicAuthBlocked) {
                 if (active && motion.current(page)) {
                     setVisible(false)
-                    onAuthBlocked("온라인 번역을 확인하지 못했어요. 앱에서 인증과 설정을 확인해 주세요.")
+                    onAuthBlocked("번역 서버에서 요청을 거부했습니다. 공유를 종료한 뒤 다시 시도해 주세요.")
                 }
             } catch (limited: ComicRateLimited) {
                 if (active && motion.current(page)) {

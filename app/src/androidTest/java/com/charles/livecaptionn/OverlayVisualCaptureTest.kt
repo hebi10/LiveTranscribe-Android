@@ -35,7 +35,6 @@ import com.charles.livecaptionn.overlay.OverlayCaptionMessage
 import com.charles.livecaptionn.overlay.OverlayController
 import com.charles.livecaptionn.overlay.OverlayUiState
 import com.charles.livecaptionn.service.CaptionPhase
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.speech.CAPTION_RESPONSE_WAIT
@@ -237,7 +236,7 @@ class OverlayWindowCaptureTest {
         val output = File(context.getExternalFilesDir(null), "overlay-captures")
         assertTrue(output.isDirectory || output.mkdirs())
 
-        val defaults = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE)
+        val defaults = CaptionSettings()
         val prefs = MutableStateFlow(defaults)
         val settings = object : SettingsRepository {
             override val settingsFlow: Flow<CaptionSettings> = prefs
@@ -265,15 +264,14 @@ class OverlayWindowCaptureTest {
         val active = OverlayUiState(
             status = RecognitionStatus.LISTENING, phase = CaptionPhase.PROCESSING, translating = true,
             remainingMinutes = 30,
-            messages = listOf(OverlayCaptionMessage(1L, "We're crossing the mountains.", "이제 산을 넘어갑니다.", true)),
+            messages = listOf(OverlayCaptionMessage(1L, "", "이제 산을 넘어갑니다.", true, liveTranslation = true)),
             opacity = defaults.overlayOpacity,
-            showOriginal = true,
             textSizeSp = defaults.textSizeSp,
             themeId = defaults.overlayThemeId,
             fontId = defaults.overlayFontId
         )
         val paused = active.copy(status = RecognitionStatus.PAUSED, phase = CaptionPhase.PAUSED,
-            translating = false, controlsExpanded = true, showOriginal = false)
+            translating = false, controlsExpanded = true)
         val statuses = File(context.getExternalFilesDir(null), "overlay-status-captures")
         assertTrue(statuses.isDirectory || statuses.mkdirs())
         try {
@@ -312,10 +310,9 @@ class OverlayWindowCaptureTest {
                 val pause = requireNotNull(visibleOverlayAction("자막 일시정지"))
                 val panel = pause.parent.parent as View
                 val labels = panel.visibleOverlayChildren().filterIsInstance<TextView>().map { it.text.toString() }.toList()
-                assertEquals(listOf("번역 중", "30분 남음", "이제 산을 넘어갑니다.", "We're crossing the mountains.", "일시정지", "메뉴"), labels)
+                assertEquals(listOf("번역 중", "30분 남음", "이제 산을 넘어갑니다.", "일시정지", "메뉴"), labels)
                 assertFullyVisible(panel, "30분 남음")
                 assertFullyVisible(panel, "이제 산을 넘어갑니다.")
-                assertFullyVisible(panel, "We're crossing the mountains.")
                 assertTrue(pause.performClick())
                 assertEquals(1, pauseCount)
                 requireNotNull(visibleOverlayAction("일시정지됨"))
@@ -368,42 +365,33 @@ class OverlayWindowCaptureTest {
                 assertFalse(prefs.value.overlayControlsExpanded)
                 assertSame(menuButton, visibleOverlayAction("자막 조작 펼치기"))
                 assertTrue(menuButton.performClick())
-                val original = requireNotNull(visibleOverlayAction("원문 표시")) as Switch
+                assertEquals(null, visibleOverlayAction("원문 표시"))
                 val focus = requireNotNull(visibleOverlayAction("시청 집중 모드 켜기")) as Switch
                 val list = requireNotNull(visibleOverlayAction("자막 목록으로 전환")) as TextView
                 val minimize = requireNotNull(visibleOverlayAction("자막 접기")) as TextView
                 val stop = requireNotNull(visibleOverlayAction("번역 종료")) as TextView
-                for (action in listOf(original, focus, list, minimize, stop)) {
+                for (action in listOf(focus, list, minimize, stop)) {
                     val minTarget = (action.resources.displayMetrics.density * 48).roundToInt()
                     assertTrue(action.contentDescription.toString(), action.width >= minTarget && action.height >= minTarget)
                 }
-                assertEquals("원문 표시", original.text.toString())
                 assertEquals("집중 모드", focus.text.toString())
                 assertEquals("자막 목록", list.text.toString())
-                assertTrue(listOf(original, focus, list, minimize).zipWithNext().all { (a, b) ->
+                assertTrue(listOf(focus, list, minimize).zipWithNext().all { (a, b) ->
                     position(a)[1] < position(b)[1]
                 })
                 assertEquals(position(minimize)[1], position(stop)[1])
                 assertTrue(position(minimize)[0] < position(stop)[0])
                 assertTrue(Color.red(stop.currentTextColor) > Color.green(stop.currentTextColor))
                 requireNotNull(visibleOverlayAction("일시정지됨"))
-                assertFalse(original.isChecked)
                 assertFalse(focus.isChecked)
-                assertTrue(original.createAccessibilityNodeInfo().isCheckable)
                 assertTrue(focus.createAccessibilityNodeInfo().isCheckable)
-                assertTrue(original.performClick())
-                assertTrue(original.isChecked)
                 assertTrue(focus.performClick())
                 assertTrue(focus.isChecked)
-                assertFalse(original.isEnabled)
-                assertFalse(original.isChecked)
                 assertTrue(list.performClick())
                 assertEquals("최근 자막", list.text.toString())
                 assertTrue(list.performClick())
                 assertEquals("자막 목록", list.text.toString())
-                prefs.value = prefs.value.copy(processingEngine = CaptionProcessingEngine.OPENAI)
                 assertEquals(null, visibleOverlayAction("집중 모드에서 원문 숨김"))
-                prefs.value = prefs.value.copy(processingEngine = CaptionProcessingEngine.OFFLINE)
                 controller!!.update(active.copy(statusDetail = "연결 복구 중"))
             }
             capture(statuses, "10-popup-recovery.png")

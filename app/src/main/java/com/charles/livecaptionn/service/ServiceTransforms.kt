@@ -5,7 +5,6 @@ import com.charles.livecaptionn.overlay.MAX_OVERLAY_MESSAGES
 import com.charles.livecaptionn.overlay.OverlayUiState
 import com.charles.livecaptionn.overlay.overlayCaptionMessages
 import com.charles.livecaptionn.settings.CaptionSettings
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.RecognitionLanguages
 
@@ -181,7 +180,7 @@ internal fun retainCompletedCaptions(runtime: CaptionRuntimeState): CaptionRunti
 
 /** Build source and translated display text from the same eligible snapshots. */
 internal fun buildOverlayUiState(runtime: CaptionRuntimeState, settings: CaptionSettings): OverlayUiState {
-    val stableCaptions = settings.stableCaptions && runtime.processingEngine != CaptionProcessingEngine.OPENAI
+    val stableCaptions = false
     val messages = overlayCaptionMessages(runtime, stableCaptions)
     val captions = messages.takeLast(if (settings.readingFocusMode &&
         settings.captionDisplayMode == com.charles.livecaptionn.settings.CaptionDisplayMode.CAPTIONS) 1

@@ -1,7 +1,6 @@
 package com.charles.livecaptionn.service
 
 import com.charles.livecaptionn.settings.CaptionPlacement
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.overlay.MAX_OVERLAY_MESSAGES
 import com.charles.livecaptionn.settings.RecognitionLanguages
@@ -61,7 +60,7 @@ data class CaptionRuntimeState(
     val status: RecognitionStatus = RecognitionStatus.IDLE,
     val running: Boolean = false,
     val paused: Boolean = false,
-    /** Remains running while the owning native worker and final translations finish. */
+    /** Remains running while the relay drains the last caption. */
     val stopping: Boolean = false,
     val recognizing: Boolean = false,
     val translating: Boolean = false,
@@ -85,12 +84,11 @@ data class CaptionRuntimeState(
     val translationElapsedMs: Long = 0L,
     val recognitionLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
     val translationLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
-    val processingEngine: CaptionProcessingEngine = CaptionProcessingEngine.OFFLINE,
     val captionTask: CaptionTask = CaptionTask.TRANSLATE,
     val remainingMinutes: Int? = null
 ) {
     internal val canReconnect: Boolean get() = running && !paused && !stopping &&
-        processingEngine == CaptionProcessingEngine.OPENAI && status == RecognitionStatus.LISTENING &&
+        status == RecognitionStatus.LISTENING &&
         lastError.isNullOrBlank() && captureHint == CAPTION_RESPONSE_WAIT
 
     val phase: CaptionPhase get() = when {
@@ -108,10 +106,8 @@ data class CaptionRuntimeState(
         val currentPhase = phase
         if (running && currentPhase in setOf(CaptionPhase.PREPARING, CaptionPhase.WAITING, CaptionPhase.PROCESSING)) {
             captureHint?.takeIf { it.isNotBlank() }?.let { return it }
-            if (processingEngine == CaptionProcessingEngine.OPENAI) {
-                if (currentPhase == CaptionPhase.PREPARING) return "OpenAI 연결 중"
-                if (currentPhase == CaptionPhase.WAITING) return "OpenAI 음성 전송 중"
-            }
+            if (currentPhase == CaptionPhase.PREPARING) return "OpenAI 연결 중"
+            if (currentPhase == CaptionPhase.WAITING) return "OpenAI 음성 전송 중"
         }
         return captionPhaseLabel(currentPhase, recognizing, translating)
     }
@@ -149,19 +145,16 @@ internal data class CaptionNotificationPresentation(
 
 internal fun captionNotificationPresentation(runtime: CaptionRuntimeState): CaptionNotificationPresentation {
     if (runtime.stopping) return CaptionNotificationPresentation("마지막 자막 처리 중", null)
-    val online = runtime.processingEngine == CaptionProcessingEngine.OPENAI
     if (runtime.paused || runtime.status == RecognitionStatus.PAUSED) {
-        val message = if (online) "일시정지 · OpenAI 음성 전송 중지" else "일시정지"
+        val message = "일시정지 · OpenAI 음성 전송 중지"
         return CaptionNotificationPresentation(message, CaptionNotificationPauseAction.RESUME)
     }
     val task = if (runtime.captionTask == CaptionTask.TRANSCRIBE) "음성 인식" else "한국어 번역"
     val message = when {
         !runtime.lastError.isNullOrBlank() -> runtime.lastError
         !runtime.captureHint.isNullOrBlank() -> runtime.captureHint
-        online && runtime.status == RecognitionStatus.LISTENING -> "OpenAI $task · 음성 전송 중"
-        online -> "OpenAI 연결 중 · $task"
-        runtime.status != RecognitionStatus.LISTENING -> "$task 준비 중"
-        else -> "$task 중"
+        runtime.status == RecognitionStatus.LISTENING -> "OpenAI $task · 음성 전송 중"
+        else -> "OpenAI 연결 중 · $task"
     }
     return CaptionNotificationPresentation(message, CaptionNotificationPauseAction.PAUSE, runtime.canReconnect)
 }
@@ -264,20 +257,17 @@ internal fun completedCaptionSession(
     translationElapsedMs: Long = 0L,
     recognitionLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
     translationLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
-    processingEngine: CaptionProcessingEngine = CaptionProcessingEngine.OFFLINE,
     captionTask: CaptionTask = CaptionTask.TRANSLATE
 ): CaptionRuntimeState {
     val error = terminalFailure ?: previousFailure ?: if (!drained)
-        "번역 종료 시간이 초과되어 마지막 일부 문장이 저장되지 않았습니다." else null
+        "마지막 자막을 받지 못했습니다." else null
     val canReview = sessionPlacement == CaptionPlacement.SPLIT_SCREEN ||
         (sessionPlacement != null && terminalFailure == null)
     val completedLines = if (canReview)
         retainedLines.filter { line ->
             line.isFinal && when {
                 captionTask == CaptionTask.TRANSCRIBE -> line.originalText.isNotBlank()
-                processingEngine == CaptionProcessingEngine.OPENAI ->
-                    line.finalTranslationCommitted && line.translatedText.isNotBlank()
-                else -> line.finalTranslationCommitted && line.originalText.isNotBlank() && line.translatedText.isNotBlank()
+                else -> line.finalTranslationCommitted && line.translatedText.isNotBlank()
             }
         }.takeLast(MAX_OVERLAY_MESSAGES)
             .map { it.copy(correctionRanges = emptyList(), correctionHighlightUntilMs = 0L) }
@@ -292,7 +282,6 @@ internal fun completedCaptionSession(
         translationElapsedMs = translationElapsedMs,
         recognitionLatency = recognitionLatency,
         translationLatency = translationLatency,
-        processingEngine = processingEngine,
         captionTask = captionTask,
         status = if (error == null) RecognitionStatus.IDLE else RecognitionStatus.ERROR,
         lastError = error,

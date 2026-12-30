@@ -69,7 +69,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.charles.livecaptionn.speech.PLAYBACK_WAITING_HINT
 import com.charles.livecaptionn.overlay.OverlayScrollPosition
 import com.charles.livecaptionn.settings.CaptionDisplayMode
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
 import com.charles.livecaptionn.settings.RecognitionLanguages
@@ -124,10 +123,7 @@ fun CaptionScreen(
     val stopping = ui.runtime.stopping
     val busy = running || stopping || startPending
     val currentTask = if (running || stopping || messages.isNotEmpty()) ui.runtime.captionTask else ui.settings.task
-    val currentEngine = if (running || stopping || messages.isNotEmpty()) ui.runtime.processingEngine
-        else ui.settings.processingEngine
     val captionAction = if (currentTask == CaptionTask.TRANSCRIBE) "자막" else "번역"
-    val pairedOriginal = currentTask == CaptionTask.TRANSLATE && currentEngine == CaptionProcessingEngine.OFFLINE
     val focusCaption = displaySettings.readingFocusMode && displaySettings.captionDisplayMode == CaptionDisplayMode.CAPTIONS
     val offerReconnect = !reviewOnly && !busy && ui.canReconnect
     val status = when {
@@ -256,7 +252,7 @@ fun CaptionScreen(
                             modifier = Modifier.fillMaxSize(),
                             update = { view ->
                                 view.onFollowingChanged = { following = it }
-                                view.render(messages, pairedOriginal && displaySettings.showOriginal && !focusCaption,
+                                view.render(messages, false,
                                     displaySettings.textSizeSp, foreground, secondary, correctionColor,
                                     focusReading = focusCaption, recent = displaySettings.captionDisplayMode == CaptionDisplayMode.CAPTIONS)
                             }
@@ -314,9 +310,6 @@ fun CaptionScreen(
                 }
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 Text("자막 표시", style = MaterialTheme.typography.labelLarge)
-                if (ui.settings.readingFocusMode) Text("집중 모드에서는 2차 AI 교정을 잠시 생략해 읽던 번역문을 유지합니다.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .toggleable(value = ui.settings.readingFocusMode, role = Role.Switch,
                             onValueChange = onReadingFocusChange),
@@ -333,13 +326,6 @@ fun CaptionScreen(
                     onDisplayModeChange(CaptionDisplayMode.CHAT)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                if (pairedOriginal && !focusCaption) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .toggleable(value = ui.settings.showOriginal, role = Role.Switch,
-                            onValueChange = onShowOriginalChange),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("원문 함께 보기", Modifier.weight(1f))
-                    Switch(checked = ui.settings.showOriginal, onCheckedChange = null)
-                }
                 Text("글자 크기 · ${ui.settings.textSizeSp.toInt()}", Modifier.padding(top = 16.dp))
                 Slider(value = ui.settings.textSizeSp.coerceIn(14f, 40f), onValueChange = onTextSizeChange,
                     valueRange = 14f..40f, modifier = Modifier.heightIn(min = 48.dp))
@@ -361,7 +347,7 @@ fun CaptionScreen(
                     if (!busy && messages.isNotEmpty()) {
                         "종료한 세션의 자막입니다. 새 음성을 전송하지 않습니다."
                     } else {
-                        val processing = ui.captionProcessingInfo(currentEngine)
+                        val processing = "동의한 음성은 앱 번역 서버를 거쳐 OpenAI로 전송합니다."
                         "$processing 함께 볼 앱을 선택해도 캡처 대상이 그 앱으로 제한되지는 않습니다."
                     }
                 })

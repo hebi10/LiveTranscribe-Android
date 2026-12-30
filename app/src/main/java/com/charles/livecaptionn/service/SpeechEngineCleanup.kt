@@ -6,11 +6,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Report a slow native join without cancelling it or freeing resources still in use. */
+/** Report a slow final caption without cancelling it or freeing resources still in use. */
 internal suspend fun finishSpeechInference(
     stopSpeech: suspend () -> Unit,
-    joinLanguageDetection: suspend () -> Unit,
-    releaseLanguageIdentifier: suspend () -> Unit,
     onWaiting: () -> Unit,
     onFailure: (Exception) -> Unit,
     waitNoticeMillis: Long = 3_000
@@ -21,8 +19,6 @@ internal suspend fun finishSpeechInference(
     }
     try {
         stopSpeechEngineSafely(stopSpeech, onFailure)
-        joinLanguageDetection()
-        stopSpeechEngineSafely(releaseLanguageIdentifier, onFailure)
     } finally {
         waitingNotice.cancelAndJoin()
     }

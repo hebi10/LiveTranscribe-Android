@@ -31,7 +31,7 @@ def release_report(properties, free_kb, metadata, expected_code, expected_sha):
                  and base["arm64Supported"] and not base["emulatorDetected"]
                  and installed_code == expected_code and installer == PLAY_INSTALLER)
     return {
-        "schema": "qa-real-play-preflight-v1",
+        "schema": "qa-real-play-preflight-v2",
         "package": PACKAGE,
         "expectedSourceSha": expected_sha,
         "sourceShaIndependentlyVerified": False,
@@ -42,15 +42,15 @@ def release_report(properties, free_kb, metadata, expected_code, expected_sha):
         "arm64Supported": base["arm64Supported"],
         "emulatorDetected": base["emulatorDetected"],
         "availableStorageBytes": base["availableStorageBytes"],
-        "initialModelAndReserveBytes": base["initialModelAndReserveBytes"],
-        "initialModelSpaceSufficient": base["initialModelSpaceSufficient"],
+        "storageReserveBytes": base["storageReserveBytes"],
+        "reserveSpaceSufficient": base["reserveSpaceSufficient"],
         "candidateReadyForManualQA": candidate,
         "actualPhysicalDeviceConfirmed": False,
-        "offlineModelVerified": None,
+        "onlineRelayVerified": None,
         "actualAiInferenceVerified": False,
         "purchaseVerified": False,
         "playReleaseApproved": False,
-        "limitations": "Compare versionCode and source with the actual release receipt. Installer metadata is not Play Integrity attestation. Check existing model state and actual hardware manually. Low free storage can be normal for already verified models.",
+        "limitations": "Compare versionCode and source with the actual release receipt. Installer metadata is not Play Integrity attestation. Check relay connectivity and actual hardware manually.",
     }
 
 

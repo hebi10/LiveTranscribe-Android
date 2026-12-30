@@ -40,24 +40,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Verify source privacy contract
         run: python scripts/audit_privacy.py
-      - name: Cache pinned build-time support assets
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/src/main/assets/speech
-            app/src/main/assets/language-id
-            app/libs
-          key: ${{ runner.os }}-local-ai-support-${{ hashFiles('scripts/prepare_speech_support.py', 'scripts/prepare_language_id.py') }}
-      - name: Prepare verified support assets and native source
-        run: |
-          python scripts/prepare_speech_support.py
-          python scripts/prepare_language_id.py
-          python scripts/prepare_speech_support.py --verify-only
-          python scripts/prepare_language_id.py --verify-only
-          python scripts/prepare_native_translation.py
-      - name: Install pinned native build tools
-        run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358' 'cmake;3.22.1'
       - name: Build capture-only debug and instrumentation APKs
         run: |
           chmod +x ./gradlew
@@ -83,7 +65,7 @@ jobs:
           adb pull /sdcard/Download/hebi-play-captures/. play-captures/
           pull_status=$?
           if [ "$capture_status" -eq 0 ] && [ "$pull_status" -eq 0 ]; then
-            ./gradlew --no-daemon -PplayCaptureAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.charles.livecaptionn.OverlayVisualCaptureTest connectedDebugAndroidTest
+            ./gradlew --no-daemon -PplayCaptureAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.charles.livecaptionn.OverlayVisualCaptureTest,com.charles.livecaptionn.FreeRelayConsentTest connectedDebugAndroidTest
             overlay_status=$?
             adb pull /sdcard/Download/hebi-overlay-captures/. play-captures/
             overlay_pull_status=$?
@@ -193,7 +175,7 @@ jobs:
                   "inferenceVerified": False,
                   "screenshots": evidence,
                   "notCaptured": [
-                      "model download success or failure",
+                      "live online relay connectivity",
                       "real microphone or video audio recognition",
                       "real translated captions",
                       "permission denial and recovery",

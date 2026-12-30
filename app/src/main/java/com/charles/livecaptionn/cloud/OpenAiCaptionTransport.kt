@@ -3,7 +3,6 @@ package com.charles.livecaptionn.cloud
 import com.charles.livecaptionn.comic.COMIC_MAX_RETRY_MS
 import com.charles.livecaptionn.comic.ComicAuthBlocked
 import com.charles.livecaptionn.comic.ComicRateLimited
-import com.charles.livecaptionn.comic.comicHash
 import com.charles.livecaptionn.comic.comicRequest
 import com.charles.livecaptionn.comic.readComicReply
 import java.io.IOException
@@ -67,30 +66,29 @@ internal fun comicHttpFailure(code: Int, recovery: String?, retryAfter: String?)
     else -> IOException(captionHandshakeError(code))
 }
 
-/** Each ticket attempt uses a new proof. Only an accepted ticket opens a WebSocket. Only the build-configured TLS origin is used. */
+/** Only a fresh relay ticket can open the WebSocket on the configured origin. */
 internal class OpenAiCaptionTransport(
     private val origin: String,
-    private val proof: suspend (String) -> RelayProof?,
-) : CaptionTransport() {
+) {
     init { require(isRelayOrigin(origin)) }
 
     suspend fun translateComic(source: String, texts: List<String>, installation: String): List<String> {
-        val body = comicRequest(source, texts, installation)
-        val token = proof(comicHash(body))?.token ?: throw ComicAuthBlocked()
-        currentCoroutineContext().ensureActive()
-        val request = Request.Builder().url("$origin/v1/free/comic")
-            .header("Cache-Control", "no-store")
-            .header("X-Play-Integrity", token)
-            .post(body.toRequestBody("application/json".toMediaType())).build()
+        val request = comicPageRequest(source, texts, installation)
         return executeComic(request) { readComicReply(it, texts.size) }
+    }
+
+    internal fun comicPageRequest(source: String, texts: List<String>, installation: String): Request {
+        val body = comicRequest(source, texts, installation)
+        return Request.Builder().url("$origin/v1/free/comic")
+            .header("Cache-Control", "no-store")
+            .post(body.toRequestBody("application/json".toMediaType())).build()
     }
 
     fun connect(
         task: CloudCaptionTask, language: String, installation: String, listener: OpenAiSocketListener,
     ): OpenAiSocket = PendingSocket(listener).apply {
         start {
-            when (val result = issueTicket(task, language, installation, proof,
-                { body, token -> postTicket(ticketRequest(body, token)) })) {
+            when (val result = postTicket(ticketRequest(ticketPayload(task, language, installation)))) {
                 is TicketResult.Granted -> streamRequest(result.ticket, installation)
                 is TicketResult.Failed -> {
                     fail(result.code)
@@ -100,9 +98,8 @@ internal class OpenAiCaptionTransport(
         }
     }
 
-    internal fun ticketRequest(body: ByteArray, proofToken: String): Request =
+    internal fun ticketRequest(body: ByteArray): Request =
         Request.Builder().url("$origin/v1/free/ticket")
-            .header("X-Play-Integrity", proofToken)
             .header("Cache-Control", "no-store")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
@@ -114,10 +111,6 @@ internal class OpenAiCaptionTransport(
             .header("X-Installation-Id", installation)
             .build()
     }
-}
-
-/** Both routes share TLS, cancellation and response bounds. Only the relay can request a ticket. */
-internal abstract class CaptionTransport {
     private val http by lazy {
         OkHttpClient.Builder()
             .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
@@ -132,7 +125,6 @@ internal abstract class CaptionTransport {
             .build()
     }
 
-    // Ticket verification can take 12 s. Comics also wait for translation (up to 12 s).
     private val ticketHttp by lazy {
         http.newBuilder().readTimeout(18, TimeUnit.SECONDS)
             .callTimeout(TICKET_TIMEOUT_MS, TimeUnit.MILLISECONDS).build()
@@ -142,7 +134,7 @@ internal abstract class CaptionTransport {
         http.newBuilder().readTimeout(30, TimeUnit.SECONDS).callTimeout(38, TimeUnit.SECONDS).build()
     }
 
-    protected suspend fun executeComic(request: Request, parse: (String) -> List<String>?): List<String> {
+    private suspend fun executeComic(request: Request, parse: (String) -> List<String>?): List<String> {
         currentCoroutineContext().ensureActive()
         return suspendCancellableCoroutine { result ->
             val call = comicHttp.newCall(request)
@@ -171,7 +163,7 @@ internal abstract class CaptionTransport {
         }
     }
 
-    protected inner class PendingSocket(
+    private inner class PendingSocket(
         private val listener: OpenAiSocketListener,
     ) : OpenAiSocket, WebSocketListener() {
         private val scope = CoroutineScope(Dispatchers.IO)
@@ -195,8 +187,8 @@ internal abstract class CaptionTransport {
             }
             return try {
                 call.execute().use { response ->
-                    if (response.code != 200) return ticketFailure(
-                        response.code, response.header("X-Relay-Recovery"), response.header("Retry-After") != null
+                    if (response.code != 200) return TicketResult.Failed(
+                        captionHandshakeError(response.code, response.header("Retry-After") != null)
                     )
                     val source = response.body.source()
                     if (source.request(2049L)) return TicketResult.Failed("config")

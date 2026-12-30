@@ -15,15 +15,15 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class OpenAiCaptionSessionTest {
-    @Test fun personalKeyRejectionIsActionableAndDoesNotSuggestPlayRepair() {
+    @Test fun relayRejectionDoesNotSuggestPlayRepair() {
         val diagnostic = CaptionConnectionDiagnostics { 0L }
-        val provider = FakeProvider(diagnostics = diagnostic, personalKey = true)
+        val provider = FakeProvider(diagnostics = diagnostic)
         provider.session.start()
         provider.disconnect("auth")
-        assertEquals("personal_key", provider.session.failureCode)
-        assertEquals("personal_key", diagnostic.lastFailure?.reason)
-        val message = com.charles.livecaptionn.speech.cloudErrorMessage("personal_key")
-        assertTrue(message.contains("API 키"))
+        assertEquals("auth", provider.session.failureCode)
+        assertEquals("auth", diagnostic.lastFailure?.reason)
+        val message = com.charles.livecaptionn.speech.cloudErrorMessage("auth")
+        assertFalse(message.contains("API 키"))
         assertFalse(message.contains("Play"))
     }
 
@@ -168,8 +168,7 @@ class OpenAiCaptionSessionTest {
 
     @Test
     fun firstClassifiedFailureSurvivesLateSocketShutdown() {
-        for (code in listOf("server", "connection", "backpressure", "auth", "app_check",
-            "play_account", "play_device", "play_app", "play_refresh", "quota", "config", "upstream")) {
+        for (code in listOf("server", "connection", "backpressure", "auth", "quota", "config", "upstream")) {
             val provider = FakeProvider()
             provider.ready()
             provider.disconnect(code)
@@ -253,10 +252,10 @@ class OpenAiCaptionSessionTest {
         assertFalse(provider.session.offerPcm(ByteArray(3_200)))
     }
 
-    @Test fun slowPlayCheckAndTicketDoNotConsumeTheConfigurationDeadline() = runTest {
+    @Test fun slowTicketDoesNotConsumeTheConfigurationDeadline() = runTest {
         val provider = FakeProvider(StandardTestDispatcher(testScheduler))
         assertTrue(provider.session.start())
-        testScheduler.advanceTimeBy(65_000)
+        testScheduler.advanceTimeBy(25_000)
         assertFalse(provider.canceled)
         assertFalse(provider.session.offerPcm(ByteArray(3200)))
         provider.open()
@@ -278,26 +277,10 @@ class OpenAiCaptionSessionTest {
         assertEquals(listOf(CloudCaptionEvent.Error("connection")), provider.events)
     }
 
-    @Test fun freshPlayProofAndTicketCanFinishAfterTheOldSingleAttemptDeadline() = runTest {
-        val provider = FakeProvider(StandardTestDispatcher(testScheduler))
-        assertTrue(provider.session.start())
-        // The first verification requested a refresh. The second proof and ticket
-        // are still inside their timeouts when the old startup deadline elapses.
-        testScheduler.advanceTimeBy(175_000)
-        assertFalse(provider.canceled)
-        assertFalse(provider.session.offerPcm(ByteArray(640)))
-        provider.open()
-        testScheduler.advanceTimeBy(20_000)
-        provider.acceptConfiguration()
-        assertEquals(listOf(CloudCaptionEvent.Ready), provider.events)
-        assertTrue(provider.session.offerPcm(ByteArray(640)))
-        provider.session.abort()
-    }
-
     @Test fun noSocketUpgradeStillTimesOutWithoutSendingAudio() = runTest {
         val provider = FakeProvider(StandardTestDispatcher(testScheduler))
         assertTrue(provider.session.start())
-        testScheduler.advanceTimeBy(179_000)
+        testScheduler.advanceTimeBy(43_000)
         assertFalse(provider.canceled)
         testScheduler.runCurrent()
         assertTrue(provider.canceled)
@@ -308,7 +291,6 @@ class OpenAiCaptionSessionTest {
     private class FakeProvider(
         timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
         diagnostics: CaptionConnectionDiagnostics? = null,
-        personalKey: Boolean = false,
     ) : OpenAiSocket {
         private lateinit var listener: OpenAiSocketListener
         private val writes = mutableListOf<String>()
@@ -316,7 +298,7 @@ class OpenAiCaptionSessionTest {
         val session = OpenAiCaptionSession(CloudCaptionTask.TRANSLATE, "auto", connect = {
             listener = it
             OpenAiConnection.Connected(this)
-        }, onEvent = events::add, timerDispatcher = timerDispatcher, diagnostics = diagnostics, personalKey = personalKey)
+        }, onEvent = events::add, timerDispatcher = timerDispatcher, diagnostics = diagnostics)
 
         override var queuedBytes = 0L
         var canceled = false

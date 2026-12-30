@@ -23,7 +23,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.overlay.OverlayCaptionMessage
 import com.charles.livecaptionn.service.CaptionRuntimeLine
 import com.charles.livecaptionn.service.CaptionRuntimeState
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.speech.RecognitionStatus
@@ -48,7 +47,7 @@ class ReadingFocusUiTest {
         var starts = 0
         var dismissed = false
         val runtime = mutableStateOf(CaptionRuntimeState(
-            running = true, status = RecognitionStatus.LISTENING, processingEngine = CaptionProcessingEngine.OPENAI,
+            running = true, status = RecognitionStatus.LISTENING,
             captureHint = "연결 복구 중", transcriptLines = listOf(
                 CaptionRuntimeLine(1L, "", "이제 산을 넘어갑니다.", isFinal = true)
             )
@@ -59,7 +58,6 @@ class ReadingFocusUiTest {
                     CaptionScreen(
                         ui = MainUiState(runtime = runtime.value, cloudRelayAvailable = true,
                             micPermissionGranted = true, settings = CaptionSettings(
-                                processingEngine = CaptionProcessingEngine.OPENAI,
                                 captionPlacement = CaptionPlacement.SPLIT_SCREEN)),
                         onPauseResume = { runtime.value = runtime.value.copy(paused = !runtime.value.paused) },
                         onStop = { runtime.value = runtime.value.copy(stopping = true) },

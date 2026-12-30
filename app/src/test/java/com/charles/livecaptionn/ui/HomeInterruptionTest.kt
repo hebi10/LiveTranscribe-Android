@@ -1,24 +1,23 @@
 package com.charles.livecaptionn.ui
 
-import com.charles.livecaptionn.translation.ModelSetupStage
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
-import com.charles.livecaptionn.settings.CaptionSettings
-import com.charles.livecaptionn.translation.TranslationModelState
-import org.junit.Assert.*
+import com.charles.livecaptionn.service.CaptionRuntimeState
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeInterruptionTest {
-    @Test fun neitherModelCanBeInterruptedByAnOffer() {
-        val ready = TranslationModelState(stage = ModelSetupStage.READY)
-        val idle = MainUiState(settings = CaptionSettings(processingEngine = CaptionProcessingEngine.OFFLINE),
-            translationModel = ready, recognitionModel = ready)
-        assertTrue(idle.canShowHomeOffer(false))
-        assertFalse(idle.canShowHomeOffer(true))
-        assertFalse(idle.copy(openAiKeyBusy = true).canShowHomeOffer(false))
-        for (stage in listOf(ModelSetupStage.CHECKING, ModelSetupStage.DOWNLOADING)) {
-            val busy = TranslationModelState(stage = stage)
-            assertFalse(idle.copy(translationModel = busy).canShowHomeOffer(false))
-            assertFalse(idle.copy(recognitionModel = busy).canShowHomeOffer(false))
+    @Test fun offersCannotInterruptPermissionRequestsOrActiveCaptions() {
+        for (configured in listOf(false, true)) {
+            val idle = MainUiState(cloudRelayAvailable = configured)
+            assertTrue(idle.canShowHomeOffer(startPending = false))
+            assertFalse(idle.canShowHomeOffer(startPending = true))
+            for (runtime in listOf(
+                CaptionRuntimeState(running = true),
+                CaptionRuntimeState(running = true, paused = true),
+                CaptionRuntimeState(stopping = true)
+            )) {
+                assertFalse(idle.copy(runtime = runtime).canShowHomeOffer(startPending = false))
+            }
         }
     }
 }

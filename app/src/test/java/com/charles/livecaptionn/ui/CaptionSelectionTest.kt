@@ -1,7 +1,6 @@
 package com.charles.livecaptionn.ui
 
 import com.charles.livecaptionn.data.SettingsRepository
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.CaptionTask
 import kotlinx.coroutines.CompletableDeferred
@@ -14,11 +13,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptionSelectionTest {
-    @Test fun instantStartSeesTheChosenEngineAndTaskEvenWithASlowWrite() = runTest {
+    @Test fun instantStartSeesTheChosenLanguageAndTaskEvenWithASlowWrite() = runTest {
         val unlock = CompletableDeferred<Unit>()
         val preferences = object : SettingsRepository {
             override val settingsFlow = MutableStateFlow(CaptionSettings(
-                task = CaptionTask.TRANSCRIBE, processingEngine = CaptionProcessingEngine.OFFLINE
+                task = CaptionTask.TRANSCRIBE, sourceLanguageCode = "en"
             ))
             override suspend fun update(transform: (CaptionSettings) -> CaptionSettings) {
                 unlock.await()
@@ -27,16 +26,16 @@ class CaptionSelectionTest {
         }
         val selection = CaptionSelection(preferences)
         launch(start = CoroutineStart.UNDISPATCHED) {
-            selection.update { it.copy(processingEngine = CaptionProcessingEngine.OPENAI) }
+            selection.update { it.copy(sourceLanguageCode = "ja") }
         }
         launch(start = CoroutineStart.UNDISPATCHED) {
             selection.update { it.copy(task = CaptionTask.TRANSLATE) }
         }
         val start = async(start = CoroutineStart.UNDISPATCHED) { selection.snapshot() }
-        assertEquals(CaptionProcessingEngine.OFFLINE, preferences.settingsFlow.value.processingEngine)
+        assertEquals("en", preferences.settingsFlow.value.sourceLanguageCode)
         assertFalse(start.isCompleted)
         unlock.complete(Unit)
-        assertEquals(CaptionProcessingEngine.OPENAI, start.await().processingEngine)
+        assertEquals("ja", start.await().sourceLanguageCode)
         assertEquals(CaptionTask.TRANSLATE, start.await().task)
     }
 }

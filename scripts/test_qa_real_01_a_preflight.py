@@ -28,10 +28,11 @@ class DevicePreflightTests(unittest.TestCase):
     def test_arm64_candidate_is_never_automatically_certified(self):
         props = {"ro.build.version.sdk": "35", "ro.product.cpu.abilist": "arm64-v8a,armeabi-v7a",
                  "ro.hardware": "qcom", "ro.kernel.qemu": "0"}
-        enough = (preflight.MODEL_BYTES + preflight.RESERVE_BYTES) // 1024 + 3
+        enough = 16 * 1024 + 3
         report = preflight.build_report(props, enough, True, "a" * 64)
         self.assertTrue(report["candidateReadyForManualQA"])
         self.assertFalse(report["actualPhysicalDeviceConfirmed"])
+        self.assertIsNone(report["onlineRelayVerified"])
         self.assertIsNone(report["speechRecognitionVerified"])
         self.assertIsNone(report["secondAiCorrectionVerified"])
         self.assertFalse(report["playReleaseApproved"])
@@ -45,7 +46,7 @@ class DevicePreflightTests(unittest.TestCase):
         props["ro.hardware"] = "qcom"
         props["ro.kernel.qemu"] = "0"
         self.assertFalse(preflight.build_report(props, 10, True)["candidateReadyForManualQA"])
-        self.assertIsNone(preflight.build_report(props, None, True)["initialModelSpaceSufficient"])
+        self.assertIsNone(preflight.build_report(props, None, True)["reserveSpaceSufficient"])
 
     def test_legacy_android_and_32bit_are_not_candidates(self):
         props = {"ro.build.version.sdk": "28", "ro.product.cpu.abilist": "armeabi-v7a",
