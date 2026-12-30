@@ -28,7 +28,7 @@
 
 일반 push/PR 빌드는 비밀 값 없이 검사하며 **TEST-ONLY debug** APK만 만듭니다. 이 APK의 패키지 ID는 `com.hebi.livetranslate.debug`이고 버전 이름에는 `-test-only`가 붙습니다. 정식 앱 업데이트에 사용하는 아티팩트가 아닙니다.
 
-디버그 빌드는 번역 서버 주소가 없으면 미리보기만 확인할 수 있습니다. 음성·만화 번역을 사용하려면 공개 HTTPS 주소인 `CAPTION_RELAY_ORIGIN`을 빌드에 전달하고, 새 요청을 처리하는 중계 서버를 별도로 배포해야 합니다. 구버전 중계는 Play 무결성 증명이 없는 요청을 거절합니다.
+일반 디버그 빌드에는 운영자 중계의 공개 HTTPS 주소가 기본으로 들어갑니다. 에뮬레이터에서도 동의 후 번역을 실행하면 실제 음성이나 만화 대사가 전송되고 비용이 발생할 수 있습니다. 개발용 중계를 쓰려면 `CAPTION_RELAY_ORIGIN` 또는 Gradle 속성 `captionRelayOrigin`으로 주소를 지정합니다. 서명 빌드와 배포용 미리보기에는 명시적인 주소가 필요합니다. 구버전 중계는 Play 무결성 증명이 없는 요청을 거절하므로 새 중계를 먼저 배포해야 합니다.
 
 이전 프리뷰의 태그와 아티팩트 명명 규칙은 [과거 기록](https://github.com/hebi10/LiveTranscribe-Android/blob/cbe4d199cad079aeab5943059c75929056e999e0/PRIVACY_AUDIT.md)에 남아 있습니다. 현재 프리뷰와 서명 APK는 [빌드 워크플로](.github/workflows/build.yml)의 수동 조건을 확인합니다. Play 내부 배포와 비공개·정식 출시는 각각 별도의 승인 절차를 따릅니다.
 

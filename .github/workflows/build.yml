@@ -80,12 +80,17 @@ jobs:
           fi
           "$AAPT" dump permissions "$APK" > /tmp/apk-permissions.txt
           cat /tmp/apk-permissions.txt
-          for permission in INTERNET ACCESS_NETWORK_STATE; do
+          for permission in INTERNET ACCESS_NETWORK_STATE RECORD_AUDIO; do
             if ! grep -Fq "android.permission.$permission'" /tmp/apk-permissions.txt; then
               echo "$permission permission required for online translation is missing"
               exit 1
             fi
           done
+          "$AAPT" dump badging "$APK" > /tmp/apk-badging.txt
+          if ! grep -Fq "uses-feature-not-required: name='android.hardware.microphone'" /tmp/apk-badging.txt; then
+            echo "A physical microphone must be optional for playback capture and comic translation"
+            exit 1
+          fi
       - name: Verify online-only APK and phone and emulator OCR runtimes
         run: python scripts/verify_apk_assets.py app/build/outputs/apk/debug/app-debug.apk
       - name: Verify actual debug native and ZIP 16 KB alignment
