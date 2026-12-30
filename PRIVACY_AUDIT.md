@@ -12,7 +12,9 @@
 
 ## 결제, 광고, 업데이트
 
-- 광고는 홈 화면이 유휴 상태이고 실제 AdMob 설정, 동의 요건과 비구독 상태가 확인된 경우에만 허용합니다. Google Mobile Ads SDK와 UMP를 사용합니다.
+- 기본 빌드와 Play 배포용 빌드는 `src/noAds`를 사용합니다. Google Mobile Ads SDK와 UMP를 패키징하지 않고 Google 광고 ID와 Android AdServices 광고 ID 권한을 병합에서 제거합니다. 광고 제거 구독의 신규 구매는 제공하지 않으며 기존 구독 확인·복원은 유지합니다. 이 설정으로 기존 결제가 자동 해지되지는 않습니다.
+- 광고 코드는 `src/withAds`에 보관합니다. 별도 개발 빌드에서만 테스트 광고를 확인하려면 `-PincludeAdsSdk=true -PenableTestAds=true`를 함께 지정합니다. 운영 광고는 유효한 운영 ID 두 개, 동의 요건, 비구독 상태, 유휴 홈 화면이 모두 필요합니다. 향후 광고를 재도입할 때는 Play 신고와 개인정보처리방침을 검토하고 `play-internal.yml`의 무광고 전용 설정과 검사를 함께 재검토합니다.
+- 서명 워크플로는 고정된 bundletool을 이용해 AAB의 패키지와 버전 코드, 모든 모듈의 매니페스트, 라이브러리 메타데이터, DEX와 네이티브 파일에서 알려진 광고 SDK·광고 ID 흔적을 검사합니다. 수동 재검사는 JDK 17에서 `java -cp bundletool.jar scripts/VerifyAdFreeBundle.java app-release.aab 53`처럼 대상 파일과 버전 코드를 지정합니다.
 - 광고 제거 구독은 Google Play Billing을 사용합니다. `PurchaseVerifier`가 보호된 HTTPS 게이트웨이에서 준비 상태를 확인하고 구매 토큰과 정해진 상품 ID를 검증합니다. 준비 확인과 구매 검증에는 Play Integrity를 유지합니다. 게이트웨이는 Google의 판정과 요청 해시를 검증한 후 내부 검증기를 호출합니다. 앱의 음성·자막·번역문을 결제 서버나 광고 요청에 넣지 않습니다.
 - Google Play 앱 업데이트 확인과 설치 안내는 유지합니다. 업데이트 조회와 구독 검증 결과는 번역 연결의 조건으로 사용하지 않습니다.
 - Google SDK 내부의 실제 전송, 호스팅 서비스의 접속 로그, OpenAI의 처리 및 보관은 앱 소스만으로 검증할 수 없습니다. 운영 설정과 Google Play 데이터 보안 신고를 별도로 대조합니다.

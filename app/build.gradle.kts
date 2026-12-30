@@ -13,7 +13,7 @@ val releaseSigningNames = listOf(
 val releaseSigningEnvironment = releaseSigningNames.associateWith { providers.environmentVariable(it).orNull }
 val hasReleaseSigning = releaseSigningEnvironment.values.all { !it.isNullOrBlank() }
 val requestedVersionCode = providers.gradleProperty("versionCode")
-    .orElse(providers.environmentVariable("ANDROID_VERSION_CODE")).orElse("14").get()
+    .orElse(providers.environmentVariable("ANDROID_VERSION_CODE")).orElse("53").get()
 val releaseVersionCode = requestedVersionCode.toIntOrNull()
     ?.takeIf { it in 14..2100000000 }
     ?: throw GradleException("versionCode / ANDROID_VERSION_CODE must be an integer between 14 and 2100000000")
@@ -24,7 +24,9 @@ if (playCaptureAbi != null && (playCaptureAbi != "x86_64" ||
 }
 
 
-// ADS-01: no live ad request unless real AdMob identifiers were supplied for this build.
+// Packaging is opt-in, independent of any AdMob credentials in the environment.
+val includeAdsSdk = providers.gradleProperty("includeAdsSdk").orNull == "true"
+val adSourceSet = if (includeAdsSdk) "withAds" else "noAds"
 val testGmaAppId = "ca-app-pub-3940256099942544~3347511713"
 val testBannerUnitId = "ca-app-pub-3940256099942544/9214589741"
 val providedGmaAppId = providers.gradleProperty("gmaAppId")
@@ -33,8 +35,8 @@ val providedGmaBanner = providers.gradleProperty("gmaBannerUnitId")
     .orElse(providers.environmentVariable("GMA_BANNER_UNIT_ID")).orElse("").get().trim()
 val liveGmaReady = Regex("""ca-app-pub-\d{16}~\d{10}""").matches(providedGmaAppId) &&
     Regex("""ca-app-pub-\d{16}/\d{10}""").matches(providedGmaBanner) &&
-    providedGmaAppId != testGmaAppId && providedGmaBanner != testBannerUnitId
-val testAdsEnabled = providers.gradleProperty("enableTestAds").orElse("false").get() == "true"
+    providedGmaAppId != testGmaAppId && providedGmaBanner != testBannerUnitId && includeAdsSdk
+val testAdsEnabled = providers.gradleProperty("enableTestAds").orElse("false").get() == "true" && includeAdsSdk
 val verifierEndpoint = providers.gradleProperty("billingVerifierUrl")
     .orElse(providers.environmentVariable("BILLING_VERIFIER_URL")).orElse("").get().trim()
 val trustedVerifierEndpoint = Regex("""https://[A-Za-z0-9][A-Za-z0-9.-]*(?:/[A-Za-z0-9/_-]*)?""")
@@ -72,7 +74,6 @@ android {
         ndk { abiFilters += playCaptureAbi?.let { setOf(it) } ?: setOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
-        manifestPlaceholders["gmaApplicationId"] = if (liveGmaReady) providedGmaAppId else testGmaAppId
         buildConfigField("long", "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "${integrityProjectNumber}L")
         buildConfigField("String", "CAPTION_RELAY_ORIGIN", "\"" + captionRelayOrigin + "\"")
         buildConfigField("String", "REMOVE_ADS_SUBSCRIPTION_ID", "\"" + subscriptionId + "\"")
@@ -98,19 +99,32 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-test-only"
             buildConfigField("boolean", "GMA_ADS_ENABLED", testAdsEnabled.toString())
-            buildConfigField("String", "GMA_APP_ID", "\"" + testGmaAppId + "\"")
-            buildConfigField("String", "GMA_BANNER_UNIT_ID", "\"" + testBannerUnitId + "\"")
+            if (includeAdsSdk) {
+                manifestPlaceholders["gmaApplicationId"] = testGmaAppId
+                buildConfigField("String", "GMA_APP_ID", "\"" + testGmaAppId + "\"")
+                buildConfigField("String", "GMA_BANNER_UNIT_ID", "\"" + testBannerUnitId + "\"")
+            }
         }
         release {
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("existingRelease")
             buildConfigField("boolean", "GMA_ADS_ENABLED", liveGmaReady.toString())
-            buildConfigField("String", "GMA_APP_ID",
-                "\"" + (if (liveGmaReady) providedGmaAppId else testGmaAppId) + "\"")
-            buildConfigField("String", "GMA_BANNER_UNIT_ID",
-                "\"" + (if (liveGmaReady) providedGmaBanner else "") + "\"")
+            if (includeAdsSdk) {
+                val appId = if (liveGmaReady) providedGmaAppId else testGmaAppId
+                manifestPlaceholders["gmaApplicationId"] = appId
+                buildConfigField("String", "GMA_APP_ID", "\"" + appId + "\"")
+                buildConfigField("String", "GMA_BANNER_UNIT_ID",
+                    "\"" + (if (liveGmaReady) providedGmaBanner else "") + "\"")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
+    sourceSets {
+        getByName("main").java.srcDir("src/$adSourceSet/java")
+        // Keep the existing debug/release task names and the common app manifest.
+        listOf("debug", "release").forEach { type ->
+            getByName(type).manifest.srcFile("src/$adSourceSet/AndroidManifest.xml")
         }
     }
     compileOptions {
@@ -170,8 +184,10 @@ dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
-    implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.6.0")
-    implementation("com.google.android.ump:user-messaging-platform:4.0.0")
+    if (includeAdsSdk) {
+        implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.6.0")
+        implementation("com.google.android.ump:user-messaging-platform:4.0.0")
+    }
     implementation("com.android.billingclient:billing-ktx:9.1.0")
     implementation("com.google.android.play:integrity:1.6.0")
     implementation(composeBom)
