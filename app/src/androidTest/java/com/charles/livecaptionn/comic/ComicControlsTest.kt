@@ -14,6 +14,12 @@ import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.MainActivity
+import com.charles.livecaptionn.captureTranslationUi
+import com.charles.livecaptionn.dragBubble
+import com.charles.livecaptionn.screenPosition
+import com.charles.livecaptionn.showSampleFrame
+import com.charles.livecaptionn.visibleOverlayAction
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -45,9 +51,9 @@ class ComicControlsTest {
         var retries = 0
         var regions = 0
         var original = false
-        var menuTop = 0
+        lateinit var anchor: List<Int>
+        lateinit var button: View
         var stops = 0
-        var originalTop = 0
         lateinit var controls: ComicControls
         val running = ComicControlState(240_000, 5_160_000)
         test.runOnMainSync {
@@ -55,7 +61,10 @@ class ComicControlsTest {
                 { regions++ }, { original = it })
         }
         try {
-            test.runOnMainSync { controls.render(running) }
+            activity.scenario.onActivity {
+                it.showSampleFrame()
+                controls.render(running)
+            }
             test.waitForIdleSync()
             test.runOnMainSync {
                 val view = root()
@@ -63,30 +72,49 @@ class ComicControlsTest {
                 assertTrue(flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL != 0)
                 assertFalse(flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
                 assertTrue(controls.bounds(540, 960).single().width() < 540)
-                val min = (48 * view.resources.displayMetrics.density).toInt()
-                for (item in listOf(label("사용 04:00"), label("일시정지"))) {
-                    assertTrue(item.width >= min && item.height >= min)
-                }
-                originalTop = controls.bounds(540, 960).single().top
-                val handle = label("사용 04:00")
-                val start = SystemClock.uptimeMillis()
-                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)) {
-                    val y = if (action == MotionEvent.ACTION_DOWN) 4f else min.toFloat()
-                    val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, 10f, y, 0)
-                    try { handle.dispatchTouchEvent(event) } finally { event.recycle() }
-                }
-            }
-            test.waitForIdleSync()
-            test.runOnMainSync {
-                assertTrue(controls.bounds(540, 960).single().top > originalTop)
+                val size = (48 * view.resources.displayMetrics.density).roundToInt()
+                button = requireNotNull(visibleOverlayAction("만화 번역 메뉴 열기"))
+                assertEquals(size, view.width)
+                assertEquals(size, view.height)
+                assertFalse(label("일시정지").isShown)
                 assertFalse(label("다시 번역").isShown)
-                menuTop = IntArray(2).also { label("메뉴").getLocationOnScreen(it) }[1]
-                label("메뉴").performClick()
+                anchor = button.screenPosition()
+            }
+            captureTranslationUi("comic-bubble", button)
+            // Move across the midpoint but stop short of the left edge, near the bottom.
+            val display = context.resources.displayMetrics
+            dragBubble(button, -display.widthPixels * 2 / 3, display.heightPixels * 2 / 3)
+            test.runOnMainSync {
+                val position = button.screenPosition()
+                assertTrue(position[0] < button.width)
+                assertTrue(position[1] > anchor[1])
+                assertFalse(label("다시 번역").isShown)
+                anchor = position
+                controls.setDialogue(listOf(ComicBlock("이미 번역한 말풍선", 80, 100, 180, 160)))
+                assertTrue(button.performClick())
+            }
+            test.waitForIdleSync()
+            captureTranslationUi("comic-menu", button)
+            test.runOnMainSync {
+                assertEquals(anchor, requireNotNull(visibleOverlayAction("만화 번역 메뉴 닫기")).screenPosition())
+                assertTrue(label("사용 04:00").isShown)
+                assertTrue(label("공유 종료까지 86:00").isShown)
+                assertTrue(label("원문 보기").isShown)
+                assertTrue(label("전체 번역 보기").isShown)
+                assertTrue(label("일시정지").height >= button.height)
+                assertTrue(label("일시정지").width >= button.width)
+                assertTrue(label("일시정지").screenPosition()[1] < anchor[1])
+                assertTrue(button.performClick())
             }
             test.waitForIdleSync()
             test.runOnMainSync {
-                assertTrue(label("공유 종료까지 86:00").isShown)
-                assertEquals(menuTop, IntArray(2).also { label("닫기").getLocationOnScreen(it) }[1])
+                assertEquals(anchor, button.screenPosition())
+                assertEquals(button.width, root().width)
+                assertEquals(button.height, root().height)
+                assertTrue(button.performClick())
+            }
+            test.waitForIdleSync()
+            test.runOnMainSync {
                 label("영역 다시 읽기").performClick()
                 assertEquals(1, regions)
                 controls.setDialogue(listOf(ComicBlock("긴 말풍선 끝까지", 80, 100, 180, 160)))

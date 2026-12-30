@@ -1,26 +1,36 @@
 package com.charles.livecaptionn.comic
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.view.Display
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.widget.Button
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.charles.livecaptionn.R
+import com.charles.livecaptionn.overlay.BubbleBounds
+import com.charles.livecaptionn.overlay.BubbleDragListener
+import com.charles.livecaptionn.overlay.OverlayBounds
+import com.charles.livecaptionn.overlay.OverlayChromeMetrics
 import com.charles.livecaptionn.overlay.OverlayColors
-import kotlin.math.abs
+import com.charles.livecaptionn.overlay.styleBubble
+import com.charles.livecaptionn.settings.BubbleSide
 import kotlin.math.roundToInt
 
 internal data class ComicControlState(
@@ -69,32 +79,61 @@ internal class ComicControls(
         }
     }
     private fun dp(value: Int) = (value * ui.resources.displayMetrics.density).roundToInt()
-    private val stacked = ui.resources.configuration.fontScale >= 1.3f || area.x < dp(264)
+    private val size = dp(OverlayChromeMetrics.TOUCH_DP)
+    private val range = BubbleBounds(OverlayBounds(0, 0, area.x, area.y), size, dp(8))
+    private val panelWidth = minOf(dp(240), range.x(BubbleSide.RIGHT) - range.x(BubbleSide.LEFT) + size)
+    private val stacked = ui.resources.configuration.fontScale >= 1.3f || panelWidth < dp(232)
+    private var expanded = false
+    private var side = BubbleSide.RIGHT
+    private var anchor = range.clampY(dp(16))
     private val params = LayoutParams(
-        minOf(area.x, dp(if (stacked) 228 else 264)), LayoutParams.WRAP_CONTENT,
+        size, LayoutParams.WRAP_CONTENT,
         LayoutParams.TYPE_APPLICATION_OVERLAY, LayoutParams.FLAG_NOT_FOCUSABLE or
             LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT
     ).apply {
-        gravity = Gravity.TOP or Gravity.START
-        x = area.x - width - dp(8)
-        y = dp(16)
+        gravity = Gravity.TOP or Gravity.LEFT
+        x = range.x(side)
+        y = anchor
     }
     private val root = LinearLayout(ui).apply {
         orientation = LinearLayout.VERTICAL
-        setBackgroundColor(OverlayColors.MIDNIGHT)
+        clipToOutline = true
     }
-    private var anchor = params.y
-    private val column = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
-    private fun toggleMenu() {
-        expanded = !expanded
-        showMenu()
+    private val panel = GradientDrawable().apply {
+        setColor(OverlayColors.MIDNIGHT)
+        setStroke(dp(1), OverlayColors.BORDER)
+        cornerRadius = dp(16).toFloat()
     }
-    private val timer = action("", ::toggleMenu)
-    private val menuButton = action("메뉴", ::toggleMenu)
-    private val pauseButton = action("일시정지", toggle).apply {
-        setBackgroundColor(OverlayColors.CARD)
-        setTextColor(OverlayColors.MINT)
+    private val column = LinearLayout(ui).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(5), dp(4), dp(5), dp(4))
     }
+    private val indicator = GradientDrawable()
+    private val drag = BubbleDragListener(
+        bounds = { range },
+        position = { view ->
+            val xy = IntArray(2).also { view.getLocationInWindow(it) }
+            Point(params.x + xy[0], params.y + xy[1])
+        },
+        move = ::moveBubble,
+        dock = ::dockBubble,
+        restore = ::showMenu,
+    )
+    private val bubble = ImageButton(ui).apply {
+        styleBubble(indicator)
+        setOnTouchListener(drag)
+        setOnClickListener {
+            expanded = !expanded
+            showMenu()
+        }
+    }
+    private val timer = label().apply {
+        textSize = 15f
+        setTextColor(Color.WHITE)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setPadding(0, 0, 0, 0)
+    }
+    private val pauseButton = action("일시정지", OverlayColors.MINT, OverlayColors.ON_MINT, toggle)
     private var originalShown = false
     private var canCompare = false
     private val refreshButton = action("다시 번역") {
@@ -119,7 +158,7 @@ internal class ComicControls(
         originalLabel()
         original(false)
     }
-    private val stopButton = action("공유 종료", end).apply { setTextColor(OverlayColors.ERROR) }
+    private val stopButton = action("공유 종료", 0x24FF938C, OverlayColors.ERROR, end)
     private val notice = label().apply {
         visibility = View.GONE
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -133,77 +172,50 @@ internal class ComicControls(
     private val readButton = action("전체 번역 보기") {
         transcript.visibility = if (transcript.isShown) View.GONE else View.VISIBLE
         readButtonLabel()
-    }.apply { visibility = View.GONE }
-    private val countdown = label()
-    private val header = LinearLayout(ui).apply {
-        orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-        if (stacked) {
-            addView(LinearLayout(ui).apply {
-                addView(timer, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(menuButton, LinearLayout.LayoutParams(dp(76), -2))
-            })
-            addView(pauseButton, LinearLayout.LayoutParams(-1, -2))
-        } else {
-            addView(timer, LinearLayout.LayoutParams(0, -2, 1.35f))
-            addView(pauseButton, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(menuButton, LinearLayout.LayoutParams(dp(60), -2))
-        }
     }
-    // Scroll only the contents. Open above a low toolbar without moving the menu button.
+    private val countdown = label().apply {
+        textSize = 12f
+        if (!stacked) setPadding(0, 0, 0, 0)
+    }
+    private val times = LinearLayout(ui).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        addView(timer)
+        if (!stacked) addView(countdown)
+    }
+    private val header = LinearLayout(ui).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isBaselineAligned = false
+        addView(bubble, LinearLayout.LayoutParams(size, size))
+    }
+    // Only the menu scrolls. The same button stays under the finger on either edge.
     private val sheet = object : ScrollView(ui) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val room = maxOf(anchor, area.y - anchor - header.measuredHeight)
+            val room = maxOf(anchor, area.y - anchor - size)
             super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(
                 minOf(room, MeasureSpec.getSize(heightMeasureSpec)), MeasureSpec.AT_MOST))
         }
     }
-    private val menu = row(refreshButton, stopButton)
-    private val tools = row(areaButton, originalButton)
-    private var expanded = false
+    private val reading = row(originalButton, readButton)
     private var attached = false
     private var selector: ComicRegionSelector? = null
     private var closed = false
-    private var dragging = false
-    private var downX = 0f
-    private var downY = 0f
-    private var startX = 0
-    private var startY = 0
-    private val slop = ViewConfiguration.get(ui).scaledTouchSlop
+    private var paused = false
 
     init {
-        root.addView(header)
-        root.addView(sheet)
+        root.addView(header, LinearLayout.LayoutParams(-1, size))
+        root.addView(sheet, LinearLayout.LayoutParams(-1, -2))
         sheet.addView(column)
+        if (stacked) column.addView(countdown)
         column.addView(notice)
-        column.addView(countdown)
-        column.addView(menu)
-        column.addView(tools)
-        column.addView(readButton)
+        column.addView(row(pauseButton, stopButton))
+        column.addView(row(refreshButton, areaButton))
+        column.addView(reading)
         column.addView(transcript)
-        timer.setOnTouchListener { view, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX
-                    downY = event.rawY
-                    startX = params.x
-                    startY = anchor
-                    dragging = false
-                    view.parent.requestDisallowInterceptTouchEvent(true)
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downX
-                    val dy = event.rawY - downY
-                    if (abs(dx) > slop || abs(dy) > slop) dragging = true
-                    if (dragging) {
-                        val sign = if (root.layoutDirection == View.LAYOUT_DIRECTION_RTL) -1 else 1
-                        place(startX + sign * dx.roundToInt(), startY + dy.roundToInt())
-                    }
-                }
-                MotionEvent.ACTION_UP -> if (!dragging) view.performClick()
-            }
-            true
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (!drag.moving) place()
         }
-        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> place(params.x, anchor) }
         showMenu()
     }
 
@@ -214,20 +226,30 @@ internal class ComicControls(
         setPadding(dp(6), dp(4), dp(6), dp(4))
     }
 
-    private fun action(title: String, click: () -> Unit) = Button(ui).apply {
-        setBackgroundColor(OverlayColors.MIDNIGHT)
-        setTextColor(Color.WHITE)
+    private fun action(
+        title: String,
+        fill: Int = OverlayColors.CARD,
+        ink: Int = Color.WHITE,
+        click: () -> Unit,
+    ) = Button(ui, null, 0).apply {
+        val shape = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(fill)
+        }
+        background = RippleDrawable(ColorStateList.valueOf(0x38FFFFFF), InsetDrawable(shape, dp(3)), null)
+        setTextColor(ink)
         textSize = 14f
         isAllCaps = false
         text = title
-        minimumWidth = dp(48)
-        minimumHeight = dp(48)
+        minimumWidth = size
+        minimumHeight = size
         gravity = Gravity.CENTER
-        setPadding(dp(4), dp(4), dp(4), dp(4))
+        setPadding(dp(5), dp(4), dp(5), dp(4))
         setOnClickListener { click() }
     }
 
     private fun row(first: Button, second: Button) = LinearLayout(ui).apply {
+        isBaselineAligned = false
         orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         for (button in listOf(first, second)) {
             addView(button, if (stacked) LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
@@ -235,20 +257,36 @@ internal class ComicControls(
         }
     }
 
-    private fun place(x: Int, y: Int) {
-        val left = x.coerceIn(0, (area.x - params.width).coerceAtLeast(0))
-        val prior = anchor
-        anchor = y.coerceIn(0, (area.y - header.height).coerceAtLeast(0))
-        val above = anchor > area.y - anchor - header.height
-        if ((root.getChildAt(0) === sheet) != above) {
-            root.removeView(sheet)
-            root.addView(sheet, if (above) 0 else 1)
+    private fun moveBubble(x: Int, y: Int) {
+        if (sheet.visibility == View.VISIBLE) {
+            sheet.visibility = View.GONE
+            times.visibility = View.GONE
+            root.background = null
+            updateBubble(open = false)
         }
-        if (prior != anchor) sheet.requestLayout()
-        val top = if (above) (anchor - sheet.height).coerceAtLeast(0) else anchor
-        if (left == params.x && top == params.y) return
-        params.x = left
-        params.y = top
+        positionWindow(x, y, size)
+    }
+
+    private fun dockBubble(target: BubbleSide, y: Int) {
+        side = target
+        anchor = y
+        expanded = false
+        showMenu()
+    }
+
+    private fun place() {
+        val width = if (expanded) panelWidth else size
+        val x = if (side == BubbleSide.RIGHT) range.x(side) + size - width else range.x(side)
+        val above = root.getChildAt(0) === sheet
+        val y = if (expanded && above) (anchor - sheet.measuredHeight).coerceAtLeast(0) else anchor
+        positionWindow(x, y, width)
+    }
+
+    private fun positionWindow(x: Int, y: Int, width: Int) {
+        if (x == params.x && y == params.y && width == params.width) return
+        params.x = x
+        params.y = y
+        params.width = width
         if (attached && !closed) windows.updateViewLayout(root, params)
     }
 
@@ -265,7 +303,7 @@ internal class ComicControls(
             originalShown = false
             originalLabel()
         }
-        readButton.visibility = if (expanded && text.isNotEmpty()) View.VISIBLE else View.GONE
+        reading.visibility = if (text.isNotEmpty()) View.VISIBLE else View.GONE
         readButtonLabel()
     }
 
@@ -278,26 +316,52 @@ internal class ComicControls(
         originalButton.alpha = if (originalButton.isEnabled) 1f else 0.55f
     }
 
+    private fun updateBubble(open: Boolean) {
+        bubble.contentDescription = if (open) "만화 번역 메뉴 닫기" else "만화 번역 메뉴 열기"
+        bubble.setImageResource(when {
+            open -> R.drawable.ic_overlay_close
+            paused -> R.drawable.ic_overlay_pause
+            else -> R.drawable.ic_overlay_source
+        })
+    }
+
     private fun showMenu() {
+        if (closed || drag.moving) return
+        val visibility = if (expanded) View.VISIBLE else View.GONE
+        root.background = if (expanded) panel else null
+        val rtl = ui.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val index = if ((side == BubbleSide.RIGHT) != rtl) 0 else 1
+        if (header.indexOfChild(times) != index) {
+            header.removeView(times)
+            header.addView(times, index, LinearLayout.LayoutParams(0, -1, 1f))
+        }
+        times.visibility = visibility
+        val above = anchor > area.y - anchor - size
+        if ((root.getChildAt(0) === sheet) != above) {
+            root.removeView(sheet)
+            root.addView(sheet, if (above) 0 else 1)
+        }
+        sheet.visibility = visibility
         sheet.scrollTo(0, 0)
         if (!expanded) transcript.visibility = View.GONE
-        readButton.visibility = if (expanded && transcript.text.isNotEmpty()) View.VISIBLE else View.GONE
+        reading.visibility = if (transcript.text.isNotEmpty()) View.VISIBLE else View.GONE
         readButtonLabel()
-        countdown.visibility = if (expanded) View.VISIBLE else View.GONE
-        menu.visibility = countdown.visibility
-        tools.visibility = countdown.visibility
-        menuButton.text = if (expanded) "닫기" else "메뉴"
-        menuButton.contentDescription = if (expanded) "메뉴 닫기" else "메뉴 열기"
-        timer.hint = if (expanded) "메뉴 접기" else "메뉴 펼치기"
-        timer.contentDescription = "${timer.text}, ${timer.hint}. 끌어서 이동"
+        updateBubble(expanded)
+        if (expanded && above) {
+            // Resolve the first frame before widening the window at its lower edge.
+            sheet.measure(View.MeasureSpec.makeMeasureSpec(panelWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(anchor, View.MeasureSpec.AT_MOST))
+        }
+        place()
     }
 
     fun render(state: ComicControlState) {
         if (closed) return
         val elapsed = "사용 " + comicTime(state.used)
-        if (timer.text.toString() != elapsed) {
-            timer.text = elapsed
-            timer.contentDescription = "$elapsed, ${timer.hint}. 끌어서 이동"
+        if (timer.text.toString() != elapsed) timer.text = elapsed
+        if (paused != state.paused) {
+            paused = state.paused
+            updateBubble(expanded && !drag.moving)
         }
         val left = "공유 종료까지 " + comicTime(state.remaining + 999L)
         if (countdown.text.toString() != left) countdown.text = left
@@ -321,6 +385,14 @@ internal class ComicControls(
             state.pageNotice.isNotEmpty() -> state.pageNotice
             state.failed -> "번역이 끊겼어요. 다시 번역을 눌러 주세요."
             else -> ""
+        }
+        indicator.setColor(when {
+            state.blocked || state.failed || state.limited || state.pageNotice.isNotEmpty() -> OverlayColors.ERROR
+            state.paused -> OverlayColors.SUBTLE
+            else -> OverlayColors.MINT
+        })
+        if (Build.VERSION.SDK_INT >= 30) {
+            bubble.stateDescription = listOf(elapsed, message).filter { it.isNotBlank() }.joinToString(", ")
         }
         if (notice.text.toString() != message) {
             notice.text = message
@@ -347,7 +419,10 @@ internal class ComicControls(
         return listOf(Rect(box.left, box.top, box.right, box.bottom))
     }
 
-    fun hide() { root.visibility = View.INVISIBLE }
+    fun hide() {
+        root.visibility = View.INVISIBLE
+        drag.cancel()
+    }
 
     fun selectRegion(finish: (ComicBox?) -> Unit) {
         hide()
@@ -365,6 +440,7 @@ internal class ComicControls(
     fun close() {
         if (closed) return
         closed = true
+        drag.cancel()
         cancelSelection()
         setDialogue(emptyList())
         if (attached) {

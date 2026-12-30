@@ -26,3 +26,18 @@ internal fun bubbleMenuHeightLimit(screenHeight: Int, topInset: Int, bottomInset
                                    buttonHeight: Int, margin: Int): Int =
     (screenHeight - topInset.coerceAtLeast(0) - bottomInset.coerceAtLeast(0) -
         buttonHeight.coerceAtLeast(1) - margin.coerceAtLeast(0)).coerceAtLeast(1)
+
+/** Safe top-left coordinates of the button itself, independent of any open panel. */
+internal class BubbleBounds(area: OverlayBounds, size: Int, margin: Int) {
+    private val travel = (area.right - area.left - size).coerceAtLeast(0)
+    private val gap = margin.coerceIn(0, travel / 2)
+    private val left = area.left + gap
+    private val right = area.left + travel - gap
+    private val top = area.top
+    private val bottom = (area.bottom - size).coerceAtLeast(top)
+
+    fun x(side: BubbleSide) = if (side == BubbleSide.LEFT) left else right
+    fun side(x: Int) = bubbleSideAt((x - left).toFloat(), right - left)
+    fun clampX(x: Int) = x.coerceIn(left, right)
+    fun clampY(y: Int) = y.coerceIn(top, bottom)
+}

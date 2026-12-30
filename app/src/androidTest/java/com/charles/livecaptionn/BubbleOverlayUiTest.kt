@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.View
 import android.widget.ProgressBar
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -104,6 +105,43 @@ class BubbleOverlayUiTest {
                 assertEquals(null, visibleOverlayAction("다시 연결 중"))
                 controller!!.update(active, initial)
                 assertEquals(null, visibleOverlayAction("재생 소리 대기 중"))
+                assertEquals(0, stopCount)
+            }
+            lateinit var button: View
+            lateinit var position: List<Int>
+            activity.scenario.onActivity {
+                controller!!.update(idle, initial)
+                button = requireNotNull(visibleOverlayAction("번역 버블 설정 열기"))
+            }
+            instrumentation.waitForIdleSync()
+            activity.scenario.onActivity { position = button.screenPosition() }
+            val delta = context.resources.displayMetrics.widthPixels * 2 / 3
+            dragBubble(button, -delta, 80, cancel = true)
+            activity.scenario.onActivity {
+                assertEquals(position, button.screenPosition())
+                assertEquals(initial, current.value)
+            }
+            dragBubble(button, -delta, 80)
+            activity.scenario.onActivity {
+                assertEquals(BubbleSide.LEFT, current.value.bubbleSide)
+                assertEquals(initial.bubbleY + 80, current.value.bubbleY)
+                assertTrue(button.screenPosition()[0] < button.width)
+                requireNotNull(visibleOverlayAction("번역 버블 설정 열기"))
+                controller!!.update(active.copy(messages = listOf(active.messages.single().copy(id = 102L))), current.value)
+            }
+            capture(output, "bubble-04-left.png").recycle()
+            activity.scenario.onActivity {
+                requireNotNull(visibleOverlayAction("이 자막 숨기기"))
+                assertTrue(button.performClick())
+                requireNotNull(visibleOverlayAction("번역 버블 설정 닫기"))
+                assertTrue(button.performClick())
+                controller!!.update(OverlayUiState(), current.value)
+            }
+            instrumentation.waitForIdleSync()
+            dragBubble(button, delta, -80)
+            activity.scenario.onActivity {
+                assertEquals(BubbleSide.RIGHT, current.value.bubbleSide)
+                assertEquals(position, button.screenPosition())
                 assertEquals(0, stopCount)
             }
             assertTrue(File(output, "bubble-01-idle.png").length() > 0)

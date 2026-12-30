@@ -7,6 +7,7 @@ import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.service.recordDroppedTranslation
 import com.charles.livecaptionn.service.withRuntimeError
 import com.charles.livecaptionn.service.buildOverlayUiState
+import com.charles.livecaptionn.service.forNewPopup
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.service.CaptionRuntimeLine
 import com.charles.livecaptionn.service.CaptionRuntimeState
@@ -23,6 +24,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServiceTransformsTest {
+    @Test fun newPopupOnlyResetsTheMenuAndMinimizedState() {
+        val previous = CaptionSettings(overlayControlsExpanded = true, overlayMinimized = true,
+            overlayX = 125, overlayY = 648, overlayWidthDp = 248, readingFocusMode = true)
+        val start = previous.forNewPopup()
+        assertEquals(previous.copy(overlayControlsExpanded = false, overlayMinimized = false), start)
+        val runtime = CaptionRuntimeState()
+        val initial = buildOverlayUiState(runtime, start)
+        assertFalse(initial.controlsExpanded)
+        assertFalse(initial.minimized)
+        assertTrue(buildOverlayUiState(runtime, start.copy(overlayControlsExpanded = true)).controlsExpanded)
+        assertFalse(start.copy(overlayControlsExpanded = true).forNewPopup().overlayControlsExpanded)
+    }
+
 
     // ── recordTranscriptResult ──
 

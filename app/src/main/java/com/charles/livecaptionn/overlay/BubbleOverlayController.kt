@@ -6,10 +6,10 @@ import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.os.SystemClock
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -17,7 +17,6 @@ import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -37,7 +36,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -67,7 +65,19 @@ class BubbleOverlayController(
     private val presentation = BubbleCaptionPresentationState()
     private var captionVisible = false
     private var visibleMessageId: Long? = null
-    private var draggingBubble = false
+    private val drag = BubbleDragListener(
+        bounds = ::dragBounds,
+        position = { view ->
+            val xy = IntArray(2).also { view.getLocationInWindow(it) }
+            val lp = checkNotNull(windowParams)
+            val left = if (lp.gravity and Gravity.HORIZONTAL_GRAVITY_MASK == Gravity.RIGHT)
+                displayWidth() - root.width - lp.x else lp.x
+            Point(left + xy[0], lp.y + xy[1])
+        },
+        move = ::moveBubble,
+        dock = ::dockBubble,
+        restore = ::refreshView,
+    )
     private var timer: Job? = null
     private var scheduledFor: Long? = null
 
@@ -153,26 +163,16 @@ class BubbleOverlayController(
         addView(notice)
         addView(captionPanel)
     }
-    private val activityDot = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private val activityDot = GradientDrawable()
     private val bubbleButton = ImageButton(context).apply {
         setImageResource(R.drawable.ic_overlay_captions)
-        imageTintList = ColorStateList.valueOf(Color.WHITE)
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(OverlayColors.CARD)
-            setStroke(dp(1), OverlayColors.BORDER)
-        }
-        scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-        foreground = activityIndicator()
-        setPadding(dp(10), dp(10), dp(10), dp(10))
+        styleBubble(activityDot)
         contentDescription = "번역 버블 설정 열기"
-        minimumHeight = dp(48)
-        minimumWidth = dp(48)
         setOnClickListener {
             settingsOpen = !settingsOpen
             refreshView()
         }
-        setOnTouchListener(DragListener())
+        setOnTouchListener(drag)
     }
     private val menuContent = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -251,10 +251,8 @@ class BubbleOverlayController(
             root.post {
                 if (!attached) return@post
                 density = context.resources.displayMetrics.density
-                bubbleButton.minimumHeight = dp(48)
-                bubbleButton.minimumWidth = dp(48)
-                bubbleButton.setPadding(dp(10), dp(10), dp(10), dp(10))
-                bubbleButton.foreground = activityIndicator()
+                drag.cancel()
+                bubbleButton.styleBubble(activityDot)
                 dismissButton.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
                 captionContent.setPadding(dp(12), dp(8), 0, dp(8))
                 captionPanel.background = panelBackground()
@@ -274,7 +272,7 @@ class BubbleOverlayController(
                     action.setPadding(dp(8), dp(4), dp(8), dp(4))
                 }
                 // Keep the user's stored position; fit the window to the new display only.
-                if (!draggingBubble) arrangeForSide()
+                arrangeForSide()
                 refreshView()
                 root.requestLayout()
             }
@@ -314,7 +312,7 @@ class BubbleOverlayController(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
-        lp.gravity = Gravity.TOP or if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START
+        lp.gravity = Gravity.TOP or edgeGravity
         lp.x = horizontalMargin()
         lp.y = fittedY(preferredY)
         windowManager.addView(root, lp)
@@ -326,7 +324,7 @@ class BubbleOverlayController(
     }
 
     fun update(ui: OverlayUiState, settings: CaptionSettings) {
-        val updateTextOnly = captionVisible && !settingsOpen && !draggingBubble && settings == latestSettings &&
+        val updateTextOnly = captionVisible && !settingsOpen && !drag.moving && settings == latestSettings &&
             ui.onlyLiveTranslationChanged(latestUi)
         latestUi = ui
         latestSettings = settings
@@ -335,6 +333,7 @@ class BubbleOverlayController(
             storedY = settings.bubbleY
             side = storedSide
             preferredY = storedY.coerceAtLeast(0)
+            drag.cancel()
             arrangeForSide()
         }
         val now = SystemClock.elapsedRealtime()
@@ -393,9 +392,9 @@ class BubbleOverlayController(
         visibleMessageId = null
         pressedCaptionId = null
         captionVisible = false
-        draggingBubble = false
         if (attached) {
             attached = false
+            drag.cancel()
             context.unregisterComponentCallbacks(configurationCallbacks)
             root.removeOnLayoutChangeListener(layoutListener)
             try {
@@ -409,24 +408,24 @@ class BubbleOverlayController(
 
     private fun refreshView() {
         if (!attached) return
-        val hasCaption = captionVisible && !draggingBubble &&
+        val hasCaption = captionVisible && !drag.moving &&
             latestUi?.stopping != true && !settingsOpen
         captionPanel.visibility = if (hasCaption) View.VISIBLE else View.GONE
         val insets = safeInsets()
         val width = bubbleCaptionWidth(displayWidth() - insets.left - insets.right, density)
         val state = latestUi?.let(::overlayStatusLabel)
-        val showNotice = !settingsOpen && !draggingBubble &&
+        val showNotice = !settingsOpen && !drag.moving &&
             (state == NO_SPEECH_STATUS || state == RECOVERING_STATUS || state == DELAYED_STATUS)
         notice.visibility = if (showNotice) View.VISIBLE else View.GONE
         floatingContent.visibility = if (hasCaption || showNotice) View.VISIBLE else View.GONE
-        floatingContent.gravity = if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START
+        floatingContent.gravity = edgeGravity
         val floatingWidth = if (hasCaption) width else ViewGroup.LayoutParams.WRAP_CONTENT
         floatingContent.layoutParams = LinearLayout.LayoutParams(floatingWidth, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(dp(4), 0, dp(4), 0)
         }
         notice.layoutParams = LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = if (hasCaption) dp(4) else 0 }
         captionPanel.layoutParams = LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT)
-        menu.visibility = if (settingsOpen) View.VISIBLE else View.GONE
+        menu.visibility = if (settingsOpen && !drag.moving) View.VISIBLE else View.GONE
         durationAction.text = "자막 유지 " + (latestSettings.bubbleHoldMs / 1000) + "초"
         textSizeAction.text = "글자 크기 " + latestSettings.bubbleTextSizeSp.toInt()
         originalAction.text = if (latestSettings.bubbleShowOriginal) "원문 켜짐" else "원문 숨김"
@@ -470,40 +469,46 @@ class BubbleOverlayController(
         }
     }
 
+    private val edgeGravity: Int
+        get() = if (side == BubbleSide.RIGHT) Gravity.RIGHT else Gravity.LEFT
+
     private fun arrangeForSide() {
-        captionRow.removeAllViews()
-        captionRow.gravity = Gravity.CENTER_VERTICAL or
-            (if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START)
+        captionRow.gravity = Gravity.TOP or edgeGravity
         val buttonParams = LinearLayout.LayoutParams(dp(48), dp(48))
-        if (side == BubbleSide.RIGHT) {
-            captionRow.addView(floatingContent)
-            captionRow.addView(bubbleButton, buttonParams)
-        } else {
-            captionRow.addView(bubbleButton, buttonParams)
-            captionRow.addView(floatingContent)
+        if (bubbleButton.parent == null) captionRow.addView(bubbleButton, buttonParams)
+        else bubbleButton.layoutParams = buttonParams
+        val rtl = context.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val index = if ((side == BubbleSide.RIGHT) != rtl) 0 else 1
+        if (captionRow.indexOfChild(floatingContent) != index) {
+            captionRow.removeView(floatingContent)
+            captionRow.addView(floatingContent, index)
         }
-        root.gravity = if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START
+        root.gravity = Gravity.TOP or edgeGravity
     }
 
     private fun fitAfterLayout() {
-        if (!attached) return
+        if (!attached || drag.moving) return
         val lp = windowParams ?: return
         val fitted = fittedY(preferredY)
-        val gravity = Gravity.TOP or if (side == BubbleSide.RIGHT) Gravity.END else Gravity.START
+        val gravity = Gravity.TOP or edgeGravity
         val horizontalMargin = horizontalMargin()
         if (lp.y != fitted || lp.gravity != gravity || lp.x != horizontalMargin) {
             lp.y = fitted
             lp.gravity = gravity
             lp.x = horizontalMargin
-            try {
-                windowManager.updateViewLayout(root, lp)
-            } catch (_: IllegalArgumentException) {
-                hide()
-                onStop()
-            } catch (_: SecurityException) {
-                hide()
-                onStop()
-            }
+            applyWindowPosition(lp)
+        }
+    }
+
+    private fun applyWindowPosition(lp: WindowManager.LayoutParams) {
+        try {
+            windowManager.updateViewLayout(root, lp)
+        } catch (_: IllegalArgumentException) {
+            hide()
+            onStop()
+        } catch (_: SecurityException) {
+            hide()
+            onStop()
         }
     }
 
@@ -529,19 +534,14 @@ class BubbleOverlayController(
 
     private fun horizontalMargin(): Int {
         val insets = safeInsets()
-        return dp(8) + if (side == BubbleSide.RIGHT) insets.right else insets.left
+        val travel = (displayWidth() - insets.left - insets.right - dp(48)).coerceAtLeast(0)
+        return minOf(dp(8), travel / 2) + if (side == BubbleSide.RIGHT) insets.right else insets.left
     }
 
     private fun panelBackground() = GradientDrawable().apply {
         setColor(Color.argb(235, 18, 20, 25))
         setStroke(dp(1), OverlayColors.BORDER)
         cornerRadius = dp(16).toFloat()
-    }
-
-    private fun activityIndicator() = LayerDrawable(arrayOf(activityDot)).apply {
-        activityDot.setStroke(dp(2), OverlayColors.CARD)
-        setLayerSize(0, dp(14), dp(14))
-        setLayerGravity(0, Gravity.BOTTOM or Gravity.END)
     }
 
     private fun displayWidth(): Int = displayBounds().width()
@@ -559,80 +559,33 @@ class BubbleOverlayController(
             setOnClickListener { action() }
         }
 
-    private inner class DragListener : View.OnTouchListener {
-        private var startRawX = 0f
-        private var startRawY = 0f
-        private var startY = 0
-        private var startSide = BubbleSide.RIGHT
-        private var dragging = false
-        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private fun dragBounds(): BubbleBounds {
+        val display = displayBounds()
+        val bars = safeInsets()
+        return BubbleBounds(OverlayBounds(bars.left, bars.top, display.width() - bars.right,
+            display.height() - bars.bottom), dp(48), dp(8))
+    }
 
-        override fun onTouch(view: View, event: MotionEvent): Boolean {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    startRawX = event.rawX
-                    startRawY = event.rawY
-                    // The expanded settings menu may have clamped the window above its saved Y.
-                    // Start from its actual displayed location to prevent a jump on first move.
-                    startY = windowParams?.y ?: preferredY
-                    startSide = side
-                    dragging = false
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - startRawX
-                    val dy = event.rawY - startRawY
-                    if (!dragging && abs(dx) < slop && abs(dy) < slop) return true
-                    dragging = true
-                    draggingBubble = true
-                    settingsOpen = false
-                    preferredY = fittedY(startY + dy.roundToInt())
-                    side = bubbleSideAt(event.rawX, displayWidth())
-                    // Do not remove/re-add the ImageButton while it owns this touch stream.
-                    refreshView()
-                    return true
-                }
-                MotionEvent.ACTION_UP -> {
-                    val moved = dragging
-                    val finalSide = side
-                    val finalY = preferredY
-                    dragging = false
-                    if (moved) {
-                        // Re-parent only after Android finishes dispatching ACTION_UP.
-                        view.post {
-                            if (!attached) return@post
-                            draggingBubble = false
-                            side = finalSide
-                            preferredY = finalY
-                            arrangeForSide()
-                            latestUi?.let { update(it, latestSettings) } ?: refreshView()
-                            scope.launch {
-                                settingsRepository.update {
-                                    it.copy(bubbleSide = finalSide, bubbleY = finalY)
-                                }
-                            }
-                        }
-                    } else view.performClick()
-                    return true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    val moved = dragging
-                    dragging = false
-                    if (moved) {
-                        // Layout is likewise deferred until the cancelled event unwinds.
-                        view.post {
-                            if (!attached) return@post
-                            draggingBubble = false
-                            side = startSide
-                            preferredY = startY
-                            arrangeForSide()
-                            latestUi?.let { update(it, latestSettings) } ?: refreshView()
-                        }
-                    }
-                    return true
-                }
-            }
-            return false
+    private fun moveBubble(x: Int, y: Int) {
+        val lp = windowParams ?: return
+        // Keep the same touch target attached while the window shrinks to the button.
+        floatingContent.visibility = View.GONE
+        menu.visibility = View.GONE
+        lp.gravity = Gravity.TOP or Gravity.LEFT
+        lp.x = x
+        lp.y = y
+        applyWindowPosition(lp)
+    }
+
+    private fun dockBubble(target: BubbleSide, y: Int) {
+        if (!attached) return
+        settingsOpen = false
+        side = target
+        preferredY = y
+        arrangeForSide()
+        refreshView()
+        scope.launch {
+            settingsRepository.update { it.copy(bubbleSide = target, bubbleY = y) }
         }
     }
 }
