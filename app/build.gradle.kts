@@ -39,7 +39,7 @@ val verifierEndpoint = providers.gradleProperty("billingVerifierUrl")
     .orElse(providers.environmentVariable("BILLING_VERIFIER_URL")).orElse("").get().trim()
 val trustedVerifierEndpoint = Regex("""https://[A-Za-z0-9][A-Za-z0-9.-]*(?:/[A-Za-z0-9/_-]*)?""")
     .matches(verifierEndpoint) && !verifierEndpoint.contains("localhost", ignoreCase = true)
-// Public TLS origin only. A missing address disables the online action in this build.
+// Only the public relay origin belongs in the APK. Release jobs must supply it explicitly.
 val captionRelayOrigin = providers.gradleProperty("captionRelayOrigin")
     .orElse(providers.environmentVariable("CAPTION_RELAY_ORIGIN")).orElse("").get().trim()
 require(captionRelayOrigin.isEmpty() ||
@@ -92,6 +92,9 @@ android {
     }
     buildTypes {
         debug {
+            // Ordinary emulator installs do not inherit the protected Play release environment.
+            val debugOrigin = captionRelayOrigin.ifBlank { "https://livetranscribe-relay-fotgxnegfq-du.a.run.app" }
+            buildConfigField("String", "CAPTION_RELAY_ORIGIN", "\"" + debugOrigin + "\"")
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-test-only"
             buildConfigField("boolean", "GMA_ADS_ENABLED", testAdsEnabled.toString())

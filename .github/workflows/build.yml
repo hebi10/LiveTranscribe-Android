@@ -69,9 +69,6 @@ jobs:
           CAPTION_RELAY_ORIGIN: ${{ vars.CAPTION_RELAY_ORIGIN }}
         run: |
           chmod +x ./gradlew
-          if [[ -z "$CAPTION_RELAY_ORIGIN" ]]; then
-            echo "::warning::Set the public CAPTION_RELAY_ORIGIN repository variable to enable translation in debug APKs."
-          fi
           ./gradlew --no-daemon -PrequireCaptionRelay=${{ inputs.publish_preview == true }} testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest
       - name: Assert debug APK has online caption network permissions
         run: |

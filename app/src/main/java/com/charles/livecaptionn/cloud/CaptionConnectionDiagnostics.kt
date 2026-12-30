@@ -17,7 +17,7 @@ internal class CaptionConnectionDiagnostics(
         val closeCode: Int?,
     )
 
-    /** Socket opening includes Play proof and the ticket. A signal may be music or noise.
+    /** Socket opening includes the relay ticket exchange. A signal may be music or noise.
      * Draw samples end at visible pre-draw, not physical presentation or semantic alignment. */
     data class Timing(
         val connectMs: Long?,

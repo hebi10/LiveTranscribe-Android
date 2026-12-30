@@ -71,7 +71,7 @@ internal class CloudSpeechPipeline(
         inputEnabled && current?.ready == true
     }
 
-    /** Drop the old path even while a Play proof, ticket or configuration is pending. */
+    /** Drop the old path even while a ticket or configuration is pending. */
     fun networkChanged() = synchronized(lock) {
         if (!inputEnabled) return@synchronized
         val connection = current ?: return@synchronized

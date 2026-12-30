@@ -88,7 +88,7 @@ Android 10 이상에서 **동영상 음성**이나 **마이크**를 선택합니
 JDK 17, Android SDK 36, Python 3.12를 사용합니다. 일반 APK는 arm64-v8a와 x86_64를 대상으로 합니다. 기기 내 문자 인식에 필요한 ML Kit 구성요소는 앱과 함께 배포됩니다. 음성 모델 준비나 별도 NDK·CMake 설치 단계는 없습니다.
 
 - 번역 서버의 공개 HTTPS 주소를 `CAPTION_RELAY_ORIGIN` 또는 Gradle 속성 `captionRelayOrigin`으로 지정합니다. 경로, 포트, 사용자 정보가 없는 HTTPS 도메인을 사용합니다. **운영자 OpenAI API 키는 서버 환경에서만 설정합니다.** 앱, Gradle 속성, 저장소에 키를 넣지 마세요.
-- 에뮬레이터에서 테스트할 때도 기기에서 접근할 수 있는 서버 주소가 필요합니다. GitHub Actions 디버그 빌드는 저장소 변수 `CAPTION_RELAY_ORIGIN`을 참조합니다. 디버그 빌드에서 주소를 생략하면 미리보기는 가능하지만 번역을 시작할 수 없습니다. 번역을 위해 Play 인증을 설정할 필요는 없습니다.
+- 일반 디버그 빌드는 별도 설정 없이 운영자 중계의 공개 주소를 사용합니다. 에뮬레이터에서도 동의 후 실제 번역을 시작하면 운영 비용이 발생합니다. 개발용 중계를 사용하려면 빌드 시 `captionRelayOrigin`을 지정하거나 GitHub Actions 저장소 변수 `CAPTION_RELAY_ORIGIN`으로 변경하세요. 모의 검사와 화면 테스트에서는 실제 번역을 요청하지 않습니다.
 - 릴리스 및 배포용 미리보기에는 번역 서버 주소가 필요합니다. 광고 제거 구독용 `PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER`는 결제 검증 설정입니다.
 
 ```bash

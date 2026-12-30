@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.ui.CaptionStartGate
@@ -23,6 +24,12 @@ import org.junit.runner.RunWith
 class FreeRelayConsentTest {
     @get:Rule val compose = createComposeRule()
     private val gate = CaptionStartGate()
+
+    @Test fun emulatorCanPrepareTheRelayWithoutPlay() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val app = context.applicationContext as LiveCaptionApp
+        assertTrue(app.container.cloudCaptionClient.isAvailable)
+    }
 
     private fun showConsent(source: AudioSource, task: CaptionTask) {
         assertTrue(gate.begin())

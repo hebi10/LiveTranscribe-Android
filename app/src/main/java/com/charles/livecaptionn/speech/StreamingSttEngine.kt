@@ -39,7 +39,7 @@ internal class StreamingSttEngine(
     private val scope: CoroutineScope,
     private val onError: (String?) -> Unit = {},
     private val onHint: (String?) -> Unit = {},
-    private val cloud: CloudSpeechPipeline,,
+    private val cloud: CloudSpeechPipeline,
 ) : SpeechEngine {
 
     private val statusMutable = MutableStateFlow(RecognitionStatus.IDLE)
