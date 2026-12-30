@@ -72,7 +72,8 @@ caption_transport = app / "src/main/java/com/charles/livecaptionn/cloud/OpenAiCa
 caption_endpoints = {'"$origin/v1/free/ticket"', '"$origin/v1/free/stream"', '"$origin/v1/free/comic"'}
 if "OPENAI_API_KEY" in build or "CAPTION_RELAY_ORIGIN" not in build:
     raise SystemExit("Caption relay requires a public origin and no operator credential in the app build")
-monetization_root = app / "src/main/java/com/charles/livecaptionn/monetization"
+monetization_package = Path("com/charles/livecaptionn/monetization")
+monetization_root = app / "src/main/java" / monetization_package
 purchase_transport = monetization_root / "PurchaseVerifier.kt"
 if not all(value in build for value in (
     "com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.6.0",
@@ -83,9 +84,30 @@ if not all(value in build for value in (
 )):
     raise SystemExit("Expected fail-closed monetization dependencies/config missing")
 
+ad_sdk = ("com.google.android.libraries.ads.mobile.sdk.", "com.google.android.ump.",
+          "com.google.android.gms.ads.", "MobileAds.initialize(")
+ad_id_paths = re.compile(
+    r"AdvertisingIdClient|getAdvertisingIdInfo|IAdvertisingIdService|AD_ID_SERVICE|"
+    r"ads[./]identifier|adservices[./]adid|androidx[./]ads[./]identifier|"
+    r"com\.google\.android\.gms\.permission\.AD_ID|ACCESS_ADSERVICES_AD_ID", re.I)
+if "com.google.android.gms.ads.APPLICATION_ID" in manifest:
+    raise SystemExit("AdMob metadata belongs only in withAds")
+no_ads_manifest = ET.parse(app / "src/noAds/AndroidManifest.xml").getroot()
+for permission in ("com.google.android.gms.permission.AD_ID", "android.permission.ACCESS_ADSERVICES_AD_ID"):
+    nodes = [node for node in no_ads_manifest.findall("uses-permission")
+             if node.get(android + "name") == permission]
+    if len(nodes) != 1 or nodes[0].get(tools + "node") != "remove":
+        raise SystemExit(f"noAds must remove {permission}")
+
 network_pattern = r'\b(?:java\.net\.(?:URL|HttpURLConnection|Socket)|javax\.net\.ssl\.HttpsURLConnection)\b'
-for path in (app / "src/main/java").rglob("*.kt"):
+for path in (app / "src").rglob("*"):
+    source, *parts = path.relative_to(app / "src").parts
+    if source in ("test", "androidTest") or path.suffix not in (".kt", ".java"):
+        continue
     text = path.read_text(encoding="utf-8")
+    in_monetization = len(parts) > 1 and Path(*parts[1:]).is_relative_to(monetization_package)
+    if ad_id_paths.search(text) or (source != "withAds" and any(s in text for s in ad_sdk)):
+        raise SystemExit(f"Unexpected advertising ID access or SDK outside withAds: {path.relative_to(root)}")
     if any(marker in text for marker in ("OPENAI_API_KEY", ".readKey(", ".storeKey(", ".saveApiKey(",
                                           "personalCredential", "savePersonalCredential", "PersonalOpenAiTransport",
                                           "OpenAiApiKeyStore")):
@@ -94,7 +116,7 @@ for path in (app / "src/main/java").rglob("*.kt"):
                                           "ModelDownloadTransport", "OfflineSpeechPipeline", "NativeTranslationBridge",
                                           "huggingface.co", "sherpa.onnx")):
         raise SystemExit(f"Local translation engine or model download forbidden: {path.relative_to(root)}")
-    if not path.is_relative_to(monetization_root) and any(marker in text for marker in (
+    if not in_monetization and any(marker in text for marker in (
             "BillingIntegrityProof", "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "X-Play-Integrity", "relayTokenFor")):
         raise SystemExit("Caption relay must not require billing or Play verification")
     if "com.google.mlkit" in text and path != caption_transport.parent.parent / "comic/ComicOcr.kt":
@@ -124,13 +146,11 @@ for path in (app / "src/main/java").rglob("*.kt"):
             raise SystemExit("Billing client cannot access speech or translated content")
     elif re.search(network_pattern, text):
         raise SystemExit(f"Forbidden behavior in {path.relative_to(root)}: direct network access")
-    if path.is_relative_to(monetization_root):
+    if in_monetization:
         if any(s in text for s in ("MediaProjection", "transcriptLines", "translatedText", "originalText", "AudioRecord")):
             raise SystemExit(f"Monetization cannot access captions or audio: {path}")
-    elif any(s in text for s in ("com.google.android.libraries.ads.mobile.sdk.",
-                                  "com.android.billingclient.api.", "com.google.android.ump.",
-                                  "com.google.android.play.core.integrity.",
-                                  "MobileAds.initialize(")):
+    elif any(s in text for s in (*ad_sdk, "com.android.billingclient.api.",
+                                  "com.google.android.play.core.integrity.")):
         raise SystemExit(f"Monetization SDK must stay in isolated package: {path}")
     if "Intent.ACTION_VIEW" in text:
         policy_intent = r'Intent\(Intent\.ACTION_VIEW,\s*Uri\.parse\("https://hebi10\.github\.io/LiveTranscribe-Android/privacy-policy\.html"\)\)'

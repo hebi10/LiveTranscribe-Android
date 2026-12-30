@@ -53,10 +53,26 @@ class MonetizationContractTests(unittest.TestCase):
         self.assertIn("providedGmaAppId != testGmaAppId", gradle)
         self.assertIn("testAdsEnabled = providers.gradleProperty", gradle)
         self.assertIn("enableTestAds", gradle)
-        consent = (M / "AdsConsentController.kt").read_text()
+        consent = self.read("app/src/withAds/java/com/charles/livecaptionn/monetization/AdsConsentController.kt")
         self.assertIn("requestConsentInfoUpdate(", consent)
         self.assertIn("loadAndShowConsentFormIfRequired", consent)
         self.assertIn("canRequestAds()", consent)
+
+    def test_packaging_ads_is_a_separate_opt_in(self):
+        gradle = self.read("app/build.gradle.kts")
+        self.assertIn('includeAdsSdk = providers.gradleProperty("includeAdsSdk").orNull == "true"', gradle)
+        self.assertIn('if (includeAdsSdk) "withAds" else "noAds"', gradle)
+        self.assertIn('java.srcDir("src/$adSourceSet/java")', gradle)
+        self.assertIn('manifest.srcFile("src/$adSourceSet/AndroidManifest.xml")', gradle)
+        deps = gradle.split("dependencies {", 1)[1]
+        opt_in = deps.split("if (includeAdsSdk) {", 1)[1].split("}", 1)[0]
+        for module in (":ads-mobile-sdk:", ":user-messaging-platform:"):
+            self.assertEqual(1, deps.count(module))
+            self.assertIn(module, opt_in)
+        purchase = (M / "SubscriptionController.kt").read_text()
+        self.assertIn("if (BuildConfig.GMA_ADS_ENABLED) loadPlans()", purchase)
+        self.assertIn("if (!BuildConfig.GMA_ADS_ENABLED || closed", purchase)
+        self.assertIn("billing.queryPurchasesAsync(", purchase)
 
     def test_service_does_not_log_purchase_token_or_user_captions(self):
         service = self.read("server/billing_verify.py")

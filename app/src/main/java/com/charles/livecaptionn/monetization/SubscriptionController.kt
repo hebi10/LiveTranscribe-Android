@@ -2,6 +2,7 @@ package com.charles.livecaptionn.monetization
 
 import android.app.Activity
 import android.content.Context
+import com.charles.livecaptionn.BuildConfig
 import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
@@ -109,7 +110,8 @@ internal class SubscriptionController(context: Context) {
         val requestRevision = ++refreshRevision
         mutable.value = mutable.value.copy(status = AdFreeStatus.UNKNOWN,
             purchaseReady = false, message = "구독 상태를 다시 확인 중입니다.")
-        loadPlans()
+        // Keep existing purchase verification and restoration, but never sell ad removal without ads.
+        if (BuildConfig.GMA_ADS_ENABLED) loadPlans()
         billing.queryPurchasesAsync(
             QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build()
         ) { result, purchases ->
@@ -176,7 +178,7 @@ internal class SubscriptionController(context: Context) {
     }
 
     fun purchase(activity: Activity, basePlanId: String, recording: Boolean) {
-        if (closed || !billing.isReady || recording || !verifier.configured ||
+        if (!BuildConfig.GMA_ADS_ENABLED || closed || !billing.isReady || recording || !verifier.configured ||
             !mutable.value.purchaseReady || mutable.value.status != AdFreeStatus.INACTIVE) return
         val details = product ?: return
         val offer = basePlan(basePlanId) ?: return

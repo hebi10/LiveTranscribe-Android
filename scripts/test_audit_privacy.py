@@ -16,7 +16,10 @@ class PrivacyAuditTest(unittest.TestCase):
             "scripts/audit_privacy.py",
             "app/src/main/java/com/charles/livecaptionn/monetization/PurchaseVerifier.kt",
             "app/src/main/java/com/charles/livecaptionn/monetization/MonetizationPolicy.kt",
-            "app/src/main/java/com/charles/livecaptionn/monetization/HomeAdBanner.kt",
+            "app/src/withAds/java/com/charles/livecaptionn/monetization/HomeAdBanner.kt",
+            "app/src/withAds/java/com/charles/livecaptionn/monetization/AdsConsentController.kt",
+            "app/src/noAds/java/com/charles/livecaptionn/monetization/NoAds.kt",
+            "app/src/noAds/AndroidManifest.xml",
             "app/build.gradle.kts", "app/src/main/AndroidManifest.xml",
             "app/src/main/res/xml/data_extraction_rules.xml",
             "app/src/main/java/com/charles/livecaptionn/data/TranscriptHistoryStore.kt",
@@ -28,6 +31,25 @@ class PrivacyAuditTest(unittest.TestCase):
     def audit(self):
         return subprocess.run([sys.executable, str(self.root / "scripts/audit_privacy.py")],
                               text=True, capture_output=True)
+
+    def test_ad_id_and_ads_are_not_allowed_in_common_or_no_ads_sources(self):
+        for source, code in (
+            ("main", "import com.google.android.gms.ads.identifier.AdvertisingIdClient"),
+            ("release", "import android.adservices.adid.AdIdManager"),
+            ("noAds", "import com.google.android.ump.UserMessagingPlatform"),
+            ("withAds", "import com.google.android.ump.UserMessagingPlatform"),
+        ):
+            with self.subTest(source=source):
+                path = self.root / f"app/src/{source}/java/Unexpected.java"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(code)
+                self.assertNotEqual(0, self.audit().returncode)
+                path.unlink()
+
+    def test_no_ads_manifest_cannot_restore_ad_id(self):
+        path = self.root / "app/src/noAds/AndroidManifest.xml"
+        path.write_text(path.read_text().replace('tools:node="remove"', 'tools:node="merge"', 1))
+        self.assertIn("must remove", self.audit().stderr)
 
     def test_bundled_comic_ocr_only(self):
         path = self.root / "app/build.gradle.kts"

@@ -190,7 +190,9 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon --no-build-cache --no-configuration-cache --max-workers=2 \
-            -PrequireCaptionRelay=true -Dorg.gradle.jvmargs='-Xmx4g -Dfile.encoding=UTF-8' lintRelease bundleRelease assembleRelease
+            -PincludeAdsSdk=false -PrequireCaptionRelay=true -Dorg.gradle.jvmargs='-Xmx4g -Dfile.encoding=UTF-8' lintRelease bundleRelease assembleRelease
+          java -cp "$RUNNER_TEMP/bundletool.jar" scripts/VerifyAdFreeBundle.java \
+            app/build/outputs/bundle/release/app-release.aab "$ANDROID_VERSION_CODE"
       - name: Verify AAB and APK match the existing app certificate
         run: |
           python3 scripts/play/preflight.py verify-bundle --bundle app/build/outputs/bundle/release/app-release.aab

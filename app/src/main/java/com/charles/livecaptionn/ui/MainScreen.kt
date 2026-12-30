@@ -367,7 +367,10 @@ fun MainScreen(
                     HomePage.SUBSCRIPTION -> {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("광고 제거 구독", style = MaterialTheme.typography.titleMedium)
-                            if (subscription.status == AdFreeStatus.ACTIVE) {
+                            if (!BuildConfig.GMA_ADS_ENABLED) {
+                                Text("이 버전에는 광고가 없습니다. 기존 구독은 자동으로 취소되지 않습니다.",
+                                    style = MaterialTheme.typography.bodyMedium)
+                            } else if (subscription.status == AdFreeStatus.ACTIVE) {
                                 Text("광고 제거 구독이 활성화되어 있습니다.",
                                     style = MaterialTheme.typography.bodyMedium)
                             } else {
