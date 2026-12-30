@@ -32,6 +32,7 @@ import com.charles.livecaptionn.comic.ComicOverlayTest
 import com.charles.livecaptionn.comic.ComicScreenTest
 import com.charles.livecaptionn.data.SettingsRepository
 import com.charles.livecaptionn.overlay.OverlayCaptionMessage
+import com.charles.livecaptionn.overlay.OverlayColors
 import com.charles.livecaptionn.overlay.OverlayController
 import com.charles.livecaptionn.overlay.OverlayUiState
 import com.charles.livecaptionn.service.CaptionPhase
@@ -132,14 +133,41 @@ internal fun View.visibleOverlayChildren(): Sequence<View> = sequence {
 )
 class OverlayVisualCaptureTest
 
-/** Save the app's idle translation screens alongside the API 35 overlay QA, outside the store set. */
-internal fun captureTranslationUi(name: String) {
+/** The overlay has a separate surface. A main-thread idle callback can precede its first frame. */
+private fun captureWithBubble(button: View): Bitmap {
+    val test = InstrumentationRegistry.getInstrumentation()
+    test.uiAutomation.waitForIdle(300, 5_000)
+    val box = android.graphics.Rect()
+    test.runOnMainSync {
+        val (x, y) = button.screenPosition()
+        box.set(x, y, x + button.width, y + button.height)
+    }
+    val pixels = IntArray(box.width() * box.height())
+    val deadline = SystemClock.uptimeMillis() + 3_000L
+    do {
+        val shot = checkNotNull(test.uiAutomation.takeScreenshot())
+        val readable = if (shot.config == Bitmap.Config.HARDWARE)
+            checkNotNull(shot.copy(Bitmap.Config.ARGB_8888, false)) else shot
+        readable.getPixels(pixels, 0, box.width(), box.left, box.top, box.width(), box.height())
+        if (readable !== shot) readable.recycle()
+        if (pixels.count { it == OverlayColors.CARD } > pixels.size / 4 && pixels.any { it == OverlayColors.MINT }) {
+            return shot
+        }
+        shot.recycle()
+        SystemClock.sleep(80)
+    } while (SystemClock.uptimeMillis() < deadline)
+    error("Comic bubble did not appear at $box")
+}
+
+/** Save the app's translation screens alongside the API 35 overlay QA, outside the store set. */
+internal fun captureTranslationUi(name: String, bubble: View? = null) {
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     val context = instrumentation.targetContext
     check(context.packageName == "com.hebi.livetranslate.debug")
     require(name in setOf("duration", "comic", "images", "restart", "comic-bubble", "comic-menu"))
     instrumentation.waitForIdleSync()
-    val shot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+    val shot = if (bubble == null) checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        else captureWithBubble(bubble)
     val file = File(context.getExternalFilesDir(null), "qa-translation-$name.png")
     try {
         file.outputStream().use { check(shot.compress(Bitmap.CompressFormat.PNG, 100, it)) }

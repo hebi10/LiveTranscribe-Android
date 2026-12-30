@@ -80,7 +80,7 @@ class ComicControlsTest {
                 assertFalse(label("다시 번역").isShown)
                 anchor = button.screenPosition()
             }
-            captureTranslationUi("comic-bubble")
+            captureTranslationUi("comic-bubble", button)
             // Move across the midpoint but stop short of the left edge, near the bottom.
             val display = context.resources.displayMetrics
             dragBubble(button, -display.widthPixels * 2 / 3, display.heightPixels * 2 / 3)
@@ -90,14 +90,17 @@ class ComicControlsTest {
                 assertTrue(position[1] > anchor[1])
                 assertFalse(label("다시 번역").isShown)
                 anchor = position
+                controls.setDialogue(listOf(ComicBlock("이미 번역한 말풍선", 80, 100, 180, 160)))
                 assertTrue(button.performClick())
             }
             test.waitForIdleSync()
-            captureTranslationUi("comic-menu")
+            captureTranslationUi("comic-menu", button)
             test.runOnMainSync {
                 assertEquals(anchor, requireNotNull(visibleOverlayAction("만화 번역 메뉴 닫기")).screenPosition())
                 assertTrue(label("사용 04:00").isShown)
                 assertTrue(label("공유 종료까지 86:00").isShown)
+                assertTrue(label("원문 보기").isShown)
+                assertTrue(label("전체 번역 보기").isShown)
                 assertTrue(label("일시정지").height >= button.height)
                 assertTrue(label("일시정지").width >= button.width)
                 assertTrue(label("일시정지").screenPosition()[1] < anchor[1])
