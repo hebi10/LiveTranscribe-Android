@@ -5,7 +5,6 @@ import com.charles.livecaptionn.overlay.visibleOverlayMessages
 import com.charles.livecaptionn.service.CaptionPhase
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.service.buildOverlayUiState
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.CaptionTask
 
@@ -40,11 +39,9 @@ internal fun splitCaptionPresentation(
         hint != null -> hint
         !runtime.running && messages.isNotEmpty() -> if (translating) "번역 완료" else "자막 완료"
         !runtime.running -> "분할 자막"
-        phase == CaptionPhase.PREPARING ->
-            if (runtime.processingEngine == CaptionProcessingEngine.OPENAI) "연결 중" else "음성 인식 준비 중"
-        translating && (runtime.translating || runtime.processingEngine == CaptionProcessingEngine.OPENAI) -> "번역 중"
-        runtime.recognizing || runtime.processingEngine == CaptionProcessingEngine.OPENAI -> "음성 인식 중"
-        else -> "음성 대기 중"
+        phase == CaptionPhase.PREPARING -> "연결 중"
+        translating -> "번역 중"
+        else -> "음성 인식 중"
     }
     return SplitCaptionPresentation(status, messages, reconnecting, paused)
 }

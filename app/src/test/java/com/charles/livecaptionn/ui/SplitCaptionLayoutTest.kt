@@ -3,7 +3,6 @@ package com.charles.livecaptionn.ui
 import com.charles.livecaptionn.service.CaptionRuntimeLine
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.settings.CaptionDisplayMode
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.speech.RecognitionStatus
@@ -14,7 +13,7 @@ import org.junit.Test
 
 class SplitCaptionLayoutTest {
     private val reconnecting = CaptionRuntimeState(
-        running = true, status = RecognitionStatus.LISTENING, processingEngine = CaptionProcessingEngine.OPENAI,
+        running = true, status = RecognitionStatus.LISTENING,
         captureHint = "연결 복구 중", translating = true, transcriptLines = listOf(
             CaptionRuntimeLine(1L, "", "이제 산을 넘어갑니다.", isFinal = true),
             CaptionRuntimeLine(2L, "", "미완성 문장")

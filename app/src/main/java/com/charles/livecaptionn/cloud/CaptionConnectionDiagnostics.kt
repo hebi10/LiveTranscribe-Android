@@ -17,7 +17,7 @@ internal class CaptionConnectionDiagnostics(
         val closeCode: Int?,
     )
 
-    /** Socket opening includes Play proof and the ticket. A signal may be music or noise.
+    /** Socket opening includes the relay ticket exchange. A signal may be music or noise.
      * Draw samples end at visible pre-draw, not physical presentation or semantic alignment. */
     data class Timing(
         val connectMs: Long?,
@@ -110,9 +110,8 @@ internal class CaptionConnectionDiagnostics(
         ended = true
         val now = nowMs()
         val safe = when (code) {
-            in PLAY_TICKET_ERRORS -> code
             "server", "connection", "backpressure", "network_change", "capture", "auth", "quota",
-            "upstream", "permission", "config", "personal_key" -> code
+            "upstream", "permission", "config" -> code
             else -> return
         }
         lastFailure = Failure(safe, now - started, sent?.let { now - it }, received?.let { now - it },

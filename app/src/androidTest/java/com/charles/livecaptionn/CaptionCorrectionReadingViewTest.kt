@@ -15,7 +15,6 @@ import com.charles.livecaptionn.overlay.OverlayCaptionMessage
 import com.charles.livecaptionn.overlay.overlayCaptionMessages
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.service.applyDirectCaption
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.service.CaptionCorrectionRange
 import com.charles.livecaptionn.settings.CorrectionHighlightPalette
 import com.charles.livecaptionn.ui.CaptionReadingState
@@ -63,7 +62,7 @@ class CaptionCorrectionReadingViewTest {
         instrumentation.runOnMainSync {
             val reader = CaptionReadingState()
             val view = CaptionReadingView(instrumentation.targetContext, reader)
-            val state = CaptionRuntimeState(running = true, processingEngine = CaptionProcessingEngine.OPENAI)
+            val state = CaptionRuntimeState(running = true)
             fun render(lines: Int) {
                 val draft = applyDirectCaption(state, 1, "연속해서 이어지는 대사입니다. ".repeat(lines), false)
                 view.render(overlayCaptionMessages(draft), false, 19f, Color.WHITE, Color.LTGRAY, Color.GREEN)

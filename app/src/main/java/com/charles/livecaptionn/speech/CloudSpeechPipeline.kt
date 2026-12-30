@@ -71,7 +71,7 @@ internal class CloudSpeechPipeline(
         inputEnabled && current?.ready == true
     }
 
-    /** Drop the old path even while a Play proof, ticket or configuration is pending. */
+    /** Drop the old path even while a ticket or configuration is pending. */
     fun networkChanged() = synchronized(lock) {
         if (!inputEnabled) return@synchronized
         val connection = current ?: return@synchronized
@@ -328,13 +328,7 @@ internal class CloudSpeechPipeline(
 }
 
 internal fun cloudErrorMessage(code: String): String = when (code) {
-    "personal_key" -> "개인 OpenAI API 키와 모델 사용 권한을 확인해 주세요. (OA-13)"
-    "app_check" -> "Google Play 인증을 확인한 뒤 다시 시작해 주세요. (OA-08)"
-    "play_account" -> "앱을 설치한 Google Play 계정을 확인해 주세요. (OA-09)"
-    "play_device" -> "Google Play에서 기기 인증을 확인해 주세요. (OA-10)"
-    "play_app" -> "Google Play에서 설치한 최신 버전인지 확인해 주세요. (OA-11)"
-    "play_refresh" -> "Google Play 인증을 갱신하지 못했습니다. 잠시 후 다시 시작해 주세요. (OA-12)"
-    "auth" -> "서비스 인증에 실패했습니다. 잠시 뒤 다시 시작해 주세요. (OA-01)"
+    "auth" -> "번역 서버에서 요청을 거부했습니다. 잠시 뒤 다시 시작해 주세요. (OA-01)"
     "quota" -> "서비스 사용량 한도에 도달했습니다. 나중에 다시 시작해 주세요. (OA-02)"
     "config" -> "서비스 설정을 확인할 수 없습니다. 나중에 다시 시작해 주세요. (OA-03)"
     "upstream" -> "음성을 처리하지 못했습니다. 잠시 뒤 다시 시작해 주세요. (OA-04)"

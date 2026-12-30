@@ -14,13 +14,16 @@ class ComicRequestTest {
         val json = JSONObject(body.decodeToString())
         assertEquals(setOf("installation", "nonce", "source", "texts"), json.keys().asSequence().toSet())
         assertEquals("急いで！", json.getJSONArray("texts").getString(0))
-        assertEquals(64, comicHash(body).length)
-        assertNotEquals(comicHash(body), com.charles.livecaptionn.cloud.relayRequestHash(body))
+        assertEquals(install, json.getString("installation"))
+        assertEquals(nonce, json.getString("nonce"))
     }
 
-    @Test fun serverHashVector() {
-        val bytes = """{"installation":"12345678-1234-4123-8abc-0123456789ab","nonce":"87654321-4321-4321-bcde-9876543210ab","source":"ja","texts":["行こう！","待って。"]}""".encodeToByteArray()
-        assertEquals("d62acb446f4d788314da43a8ef895edef38c31854be844b2918881b670ff1f7a", comicHash(bytes))
+    @Test fun repeatedRequestsHaveDistinctNoncesEvenForTheSamePage() {
+        fun page() = JSONObject(comicRequest("ja", listOf("行こう！"), install).decodeToString())
+        val first = page()
+        val next = page()
+        assertEquals(first.getString("installation"), next.getString("installation"))
+        assertNotEquals(first.getString("nonce"), next.getString("nonce"))
     }
 
     @Test fun badShapesAndUnboundedTextAreRejected() {

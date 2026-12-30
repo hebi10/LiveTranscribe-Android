@@ -5,9 +5,11 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -130,7 +132,7 @@ class CaptionToolsUiTest {
         compose.onNodeWithText("현재 설정으로 프리셋 추가").performScrollTo().performClick()
         compose.onNode(hasSetTextAction()).performTextInput("영화 자막")
         compose.onNodeWithText("일본어").performScrollTo().performClick().assertIsSelected()
-        compose.onNodeWithText("원문 함께 표시").performScrollTo().performClick()
+        compose.onNodeWithText("원문 함께 표시").assertDoesNotExist()
         compose.onNodeWithText("저장").performClick()
         waitForSavedItem("영화 자막")
         assertEquals("ja", runBlocking { profiles.list().single().sourceLanguage })
@@ -142,7 +144,8 @@ class CaptionToolsUiTest {
         compose.onNodeWithText("미리 보기").performScrollTo().performClick()
         compose.onNodeWithText("현재 설정").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("적용 후").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("この端末で字幕を読んでいます。").performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("일본어", substring = true) and hasAnyAncestor(isDialog()))
+            .performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("취소").performClick()
         assertNull(applied.value)
         compose.onNodeWithText("미리 보기").performScrollTo().performClick()

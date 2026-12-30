@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Verify the same bundled-model boundary for debug and signed release APKs."""
+"""Keep offline speech and translation assets out of phone and emulator builds."""
 import argparse
-from hashlib import sha256
 from pathlib import Path
 from zipfile import ZipFile
 
-import prepare_language_id as language_id
-import prepare_speech_support as speech
+OFFLINE_ASSETS = ("assets/models/", "assets/speech/", "assets/language-id/",
+                  "assets/qwen3-asr/", "assets/translation/", "assets/vosk/")
+OFFLINE_NATIVE = ("liblivecaption_translation", "libsherpa-onnx", "libonnxruntime",
+                  "libllama", "libggml", "libvosk")
 
 
 def verify_apk(path):
@@ -14,26 +15,19 @@ def verify_apk(path):
         names = apk.namelist()
         if len(names) != len(set(names)):
             raise RuntimeError("Duplicate APK entries cannot be verified")
-        expected = {"assets/speech/silero_vad.onnx": (speech.MODEL.size_bytes, speech.MODEL.sha256)}
-        expected.update({
-            f"assets/language-id/{language_id.MODEL_NAME}/{name}": metadata
-            for name, metadata in language_id.MODEL_MANIFEST.items()
-        })
-        if any(name.startswith("assets/models/") or name.lower().endswith(".gguf") for name in names):
-            raise RuntimeError("Large or legacy recognizer/translation models must not be bundled in the APK")
-        if any(name.startswith("assets/") and name.endswith(".onnx") and name not in expected for name in names):
-            raise RuntimeError("Only speech support and language-ID ONNX assets may be bundled in the APK")
-        for name, (size_bytes, fingerprint) in expected.items():
-            if name not in names or apk.getinfo(name).file_size != size_bytes:
-                raise RuntimeError(f"Packaged support model integrity verification failed: {name}")
-            if sha256(apk.read(name)).hexdigest() != fingerprint:
-                raise RuntimeError(f"Packaged support model integrity verification failed: {name}")
-        if "lib/arm64-v8a/liblivecaption_translation.so" not in names:
-            raise RuntimeError("Local translation JNI runtime is missing")
+        for name in names:
+            lower = name.lower()
+            if (lower.startswith(OFFLINE_ASSETS) or lower.endswith((".gguf", ".onnx"))
+                    or (lower.endswith(".so") and lower.rsplit("/", 1)[-1].startswith(OFFLINE_NATIVE))):
+                raise RuntimeError(f"Offline recognition or translation artifact in APK: {name}")
+        for abi in ("arm64-v8a", "x86_64"):
+            ocr = f"lib/{abi}/libmlkit_google_ocr_pipeline.so"
+            if ocr not in names or apk.getinfo(ocr).file_size == 0:
+                raise RuntimeError(f"Bundled comic OCR runtime is missing for {abi}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
     verify_apk(parser.parse_args().apk)
-    print("Verified bundled support model hashes and local runtime; large models require explicit in-app setup")
+    print("Verified online-only translation and bundled comic OCR for arm64-v8a and x86_64")

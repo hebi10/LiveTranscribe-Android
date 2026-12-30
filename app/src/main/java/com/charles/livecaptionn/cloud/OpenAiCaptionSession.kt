@@ -1,6 +1,5 @@
 package com.charles.livecaptionn.cloud
 
-import com.charles.livecaptionn.monetization.INTEGRITY_TIMEOUT_MS
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -12,9 +11,8 @@ import kotlinx.coroutines.launch
 
 // After the upgrade, the relay still needs to connect, send settings and receive session.updated.
 private const val RELAY_CONFIG_TIMEOUT_MS = 24_000L
-// Allow both proof-and-ticket attempts, the TLS/WebSocket upgrade and 1 s for scheduling.
-private const val RELAY_SOCKET_TIMEOUT_MS =
-    RELAY_TICKET_ATTEMPTS * (INTEGRITY_TIMEOUT_MS + TICKET_TIMEOUT_MS) + 17_000L
+// Bound ticket issuance and TLS/WebSocket upgrade independently of provider configuration.
+private const val RELAY_SOCKET_TIMEOUT_MS = TICKET_TIMEOUT_MS + 17_000L
 internal const val RELAY_STARTUP_TIMEOUT_MS = RELAY_SOCKET_TIMEOUT_MS + RELAY_CONFIG_TIMEOUT_MS
 
 internal interface OpenAiSocket {
@@ -46,7 +44,6 @@ internal class OpenAiCaptionSession(
     private val finishTimeoutMs: Long = if (task == CloudCaptionTask.TRANSLATE) 4_000 else 10_000,
     private val maxSessionMs: Long = 30 * 60_000L,
     timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
-    private val personalKey: Boolean = false,
 ) : CloudCaptionSession, OpenAiSocketListener {
     private enum class State { NEW, CONNECTING, CONFIGURING, READY, FINISHING, TERMINAL }
 
@@ -57,7 +54,7 @@ internal class OpenAiCaptionSession(
     )
 
     private val lock = Any()
-    private val protocol = OpenAiRealtimeProtocol(task, language, personalKey)
+    private val protocol = OpenAiRealtimeProtocol(task, language)
     private val timerScope = CoroutineScope(timerDispatcher + SupervisorJob())
     private val completion = CompletableDeferred<Boolean>()
     private var socket: OpenAiSocket? = null
@@ -80,7 +77,7 @@ internal class OpenAiCaptionSession(
             when (connection) {
                 is OpenAiConnection.Connected -> {
                     socket = connection.socket
-                    armDeadlineLocked(if (personalKey) readyTimeoutMs else RELAY_SOCKET_TIMEOUT_MS,
+                    armDeadlineLocked(RELAY_SOCKET_TIMEOUT_MS,
                         "connection", State.CONNECTING)
                     return true
                 }
@@ -217,9 +214,7 @@ internal class OpenAiCaptionSession(
     private fun failLocked(code: String) = terminateLocked(listOf(stableError(code)), finished = false)
 
     private fun stableError(code: String) = CloudCaptionEvent.Error(when (code) {
-        in PLAY_TICKET_ERRORS -> code
-        "auth" -> if (personalKey) "personal_key" else code
-        "personal_key", "config", "connection", "quota", "upstream", "backpressure", "server", "renew" -> code
+        "auth", "config", "connection", "quota", "upstream", "backpressure", "server", "renew" -> code
         else -> "upstream"
     })
 

@@ -2,7 +2,6 @@ package com.charles.livecaptionn.overlay
 
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.settings.CaptionDisplayMode
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 
 /** Transient scroll-back only: independent of the disk history preference. */
@@ -20,7 +19,7 @@ fun overlayCaptionMessages(
     val recognitionOnly = runtime.captionTask == CaptionTask.TRANSCRIBE
     val displayText = (if (recognitionOnly) line.originalText else line.translatedText).trim()
     val committed = line.isFinal && (recognitionOnly || line.finalTranslationCommitted)
-    val waitForFinal = stableCaptions && runtime.processingEngine != CaptionProcessingEngine.OPENAI
+    val waitForFinal = stableCaptions && line.originalText.isNotBlank() && !recognitionOnly
     if (displayText.isBlank() || (waitForFinal && !committed)) null
     else OverlayCaptionMessage(
         id = line.id,
@@ -32,7 +31,7 @@ fun overlayCaptionMessages(
         // Pausing freezes the same session. Changing this flag would look like a new row
         // and would scroll a tall final caption back to its first line.
         liveTranslation = runtime.running && !runtime.stopping &&
-            runtime.processingEngine == CaptionProcessingEngine.OPENAI && !recognitionOnly,
+            !recognitionOnly,
         onTranslationDrawn = line.onTranslationDrawn
     )
 }.takeLast(MAX_OVERLAY_MESSAGES)

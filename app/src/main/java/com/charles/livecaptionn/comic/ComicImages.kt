@@ -4,7 +4,6 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import com.charles.livecaptionn.di.AppContainer
-import com.charles.livecaptionn.models.OfflineModelPack
 import com.charles.livecaptionn.settings.TranslationDuration
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -67,20 +66,19 @@ internal class ComicImages(
         job?.cancel()
     }
 
-    fun start(source: String, online: Boolean, personal: Boolean, duration: TranslationDuration): Boolean {
+    fun start(source: String, duration: TranslationDuration): Boolean {
         val runtime = app.runtimeStore.state.value
         val prior = state.value
         if (!prior.selected || prior.retryPages.isEmpty() || source !in comicSourceChoices ||
             ComicSession.active || runtime.running || runtime.stopping) return false
-        if (online && !app.cloudCaptionClient.accepts(personal)) return false
-        if (!online && (personal || !app.offlineModels.isReady(OfflineModelPack.COMIC))) return false
+        if (!app.cloudCaptionClient.isAvailable) return false
 
         val options = book.value
         progress.value = prior.copy(running = true)
         job = scope.launch {
             try {
                 progress.value = withTimeoutOrNull(duration.millis) {
-                    withContext(Dispatchers.IO) { process(prior, source, online, personal, options) }
+                    withContext(Dispatchers.IO) { process(prior, source, options) }
                 } ?: state.value.copy(running = false, end = ImageEnd.EXPIRED)
             } catch (cancelled: CancellationException) {
                 progress.value = state.value.copy(running = false, end = ImageEnd.CANCELLED)
@@ -89,21 +87,17 @@ internal class ComicImages(
                 progress.value = state.value.copy(running = false, end = ImageEnd.ENGINE)
             } catch (_: Exception) {
                 progress.value = state.value.copy(running = false, end = ImageEnd.ENGINE)
-            } finally {
-                if (!online) app.translationRepository.close()
             }
         }
         return true
     }
 
     private suspend fun process(
-        prior: ComicImageProgress, source: String, online: Boolean, personal: Boolean, options: ComicBookOptions,
+        prior: ComicImageProgress, source: String, options: ComicBookOptions,
     ): ComicImageProgress = coroutineScope {
-        val translator = if (online) {
-            ComicTranslation(true, source) { language, texts ->
-                app.cloudCaptionClient.translateComic(language, texts, personal)
-            }
-        } else offlineComicTranslation(this, app.translationRepository, source)
+        val translator = ComicTranslation(source) { language, texts ->
+            app.cloudCaptionClient.translateComic(language, texts)
+        }
         try {
             ComicOcr(source, fullPage = true).use { ocr ->
                 runComicImageBatch(prior.total, { progress.value = it }, prior) { page ->

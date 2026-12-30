@@ -47,6 +47,13 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertNotIn("OPENAI_API_KEY", workflow)
         self.assertIn("-PrequireCaptionRelay=true", step)
 
+    def test_debug_inherits_public_relay_origin_without_play_configuration(self):
+        workflow = (ROOT / ".github/workflows/build.yml").read_text()
+        debug = workflow.split("  release-request:", 1)[0]
+        self.assertIn("CAPTION_RELAY_ORIGIN: ${{ vars.CAPTION_RELAY_ORIGIN }}", debug)
+        self.assertNotIn("PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", debug)
+        self.assertNotIn("OPENAI_API_KEY", debug)
+
     def test_debug_package_is_separate_and_release_has_no_debug_signer_fallback(self):
         gradle = (ROOT / "app/build.gradle.kts").read_text()
         self.assertIn('applicationIdSuffix = ".debug"', gradle)

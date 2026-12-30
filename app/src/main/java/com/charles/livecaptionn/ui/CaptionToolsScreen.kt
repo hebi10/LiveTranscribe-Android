@@ -239,7 +239,7 @@ fun CaptionToolsScreen(
                         Text(profile.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         if (supported) {
                             Text(
-                                profileSummary(profile.sourceLanguage, profile.textSizeSp, profile.showOriginal),
+                                profileSummary(profile.sourceLanguage, profile.textSizeSp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -405,8 +405,8 @@ private fun ToolOverview(showProfiles: Boolean, count: Int?, enabled: Boolean, o
                 )
             }
             Text(
-                if (showProfiles) "인식 언어와 글자 크기, 원문 표시 설정을 저장하고 적용 전에 미리 보세요."
-                else "오프라인 한국어 번역 자막에만 적용됩니다. 원문, 온라인 자막, 만화 번역은 그대로 유지됩니다.",
+                if (showProfiles) "원문 자막 인식 언어와 글자 크기를 저장하고 적용 전에 미리 보세요."
+                else "저장한 용어를 관리하고 예문에 적용해 볼 수 있습니다. 온라인 번역에는 적용되지 않습니다.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -591,9 +591,6 @@ private fun ProfileEditorDialog(
     var textSize by remember(initial?.id) {
         mutableStateOf((initial?.textSizeSp ?: currentSettings.textSizeSp).coerceIn(14f, 40f))
     }
-    var showOriginal by remember(initial?.id) {
-        mutableStateOf(initial?.showOriginal ?: currentSettings.showOriginal)
-    }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         shape = MaterialTheme.shapes.extraLarge,
@@ -630,14 +627,7 @@ private fun ProfileEditorDialog(
                 Text("글자 크기: " + textSize.toInt() + "sp")
                 Slider(value = textSize, onValueChange = { textSize = it },
                     valueRange = 14f..40f)
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .toggleable(value = showOriginal, role = Role.Switch,
-                        onValueChange = { showOriginal = it }),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("원문 함께 표시", modifier = Modifier.weight(1f))
-                    Switch(checked = showOriginal, onCheckedChange = null)
-                }
-                ProfileSample("저장할 설정", language, textSize, showOriginal)
+                ProfileSample("저장할 설정", language, textSize)
                 Text("프리셋을 저장해도 현재 자막 설정은 바뀌지 않습니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -648,10 +638,10 @@ private fun ProfileEditorDialog(
                 onClick = {
                     val profile = if (initial == null) CaptionProfile(
                         name = name.trim(), sourceLanguage = language, targetLanguage = "ko",
-                        textSizeSp = textSize, showOriginal = showOriginal
+                        textSizeSp = textSize, showOriginal = initial?.showOriginal ?: false
                     ) else initial.copy(
                         name = name.trim(), sourceLanguage = language, targetLanguage = "ko",
-                        textSizeSp = textSize, showOriginal = showOriginal
+                        textSizeSp = textSize, showOriginal = initial?.showOriginal ?: false
                     )
                     onSave(profile)
                 }
@@ -661,22 +651,21 @@ private fun ProfileEditorDialog(
     )
 }
 
-private fun profileSummary(source: String, size: Float, showOriginal: Boolean): String {
+private fun profileSummary(source: String, size: Float): String {
     val language = if (RecognitionLanguages.normalizeMode(source) == RecognitionLanguages.AUTO) {
         "자동 감지"
     } else RecognitionLanguages.koreanLabel(source)
     val sizeSp = size.coerceIn(14f, 40f).toInt()
-    val original = if (showOriginal) "원문 표시" else "원문 숨김"
-    return "$language → 한국어 · ${sizeSp}sp · $original"
+    return "$language · ${sizeSp}sp"
 }
 
 @Composable
-private fun ProfileSample(title: String, source: String, size: Float, showOriginal: Boolean) {
+private fun ProfileSample(title: String, source: String, size: Float) {
     val sizeSp = size.coerceIn(14f, 40f)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
         Text(
-            profileSummary(source, sizeSp, showOriginal),
+            profileSummary(source, sizeSp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -684,15 +673,6 @@ private fun ProfileSample(title: String, source: String, size: Float, showOrigin
             "이 기기에서 자막을 읽고 있어요.",
             fontSize = sizeSp.sp, lineHeight = (sizeSp * 1.4f).sp, fontWeight = FontWeight.Medium
         )
-        if (showOriginal) {
-            val sourceSp = (sizeSp * 0.8f).coerceAtLeast(12f)
-            Text(
-                if (RecognitionLanguages.normalizeMode(source) == "ja") "この端末で字幕を読んでいます。"
-                else "I'm reading captions on this device.",
-                fontSize = sourceSp.sp, lineHeight = (sourceSp * 1.4f).sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
     }
 }
 
@@ -713,12 +693,12 @@ private fun ProfilePreviewDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("‘" + profile.name + "’ · 오프라인 한국어 번역 예시",
+                Text("‘" + profile.name + "’ · 자막 예시",
                     style = MaterialTheme.typography.bodyMedium)
-                ProfileSample("현재 설정", current.sourceLanguageCode, current.textSizeSp, current.showOriginal)
+                ProfileSample("현재 설정", current.sourceLanguageCode, current.textSizeSp)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                ProfileSample("적용 후", profile.sourceLanguage, profile.textSizeSp, profile.showOriginal)
-                Text("처리 엔진과 기록 저장 여부는 바뀌지 않습니다. 버블 자막은 별도 설정을 사용합니다.",
+                ProfileSample("적용 후", profile.sourceLanguage, profile.textSizeSp)
+                Text("한국어 번역은 언어를 자동으로 감지합니다. 버블 자막은 별도 설정을 사용합니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!canApply) Text("번역을 종료한 뒤 적용해 주세요.", color = MaterialTheme.colorScheme.error)

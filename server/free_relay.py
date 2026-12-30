@@ -7,15 +7,14 @@ import logging
 import os
 import re
 import secrets
-from time import monotonic, time
+from time import monotonic
 
 import aiohttp
 from aiohttp import web
 
-import billing_gateway as integrity
 from comic_protocol import ComicPage, comic_details
 from free_protocol import (
-    AudioInput, Capture, RelayError, UUID4, configuration, installation_id,
+    AudioInput, Capture, PCM_RATE, RelayError, UUID4, configuration, installation_id,
     parse, provider_event, ticket_details,
 )
 
@@ -23,6 +22,9 @@ TICKET = "/v1/free/ticket"
 STREAM = "/v1/free/stream"
 COMIC = "/v1/free/comic"
 TICKET_TTL = 30
+REPLAY_SECONDS = 150
+REQUESTS_PER_MINUTE = 60
+MAX_STREAM_SECONDS = 32 * 60  # The Android client normally renews after 30 minutes.
 MAX_BODY = 1024
 MAX_COMIC_BODY = 8 * 1024
 MAX_COMIC_RESPONSE = 64 * 1024
@@ -43,49 +45,37 @@ def reply(status, code):
     return web.json_response(error(code), status=status, headers={"Cache-Control": "no-store"})
 
 
-def recovery_action(verdict, digest):
-    """Choose a safe hint only AFTER valid_verdict has rejected a request. Never grants access."""
-    if not isinstance(verdict, dict):
-        return "refresh"
-    details = verdict.get("requestDetails")
-    if not isinstance(details, dict):
-        return "refresh"
-    if details.get("requestPackageName") != integrity.PACKAGE or details.get("requestHash") != digest:
-        return "request"
-    app = verdict.get("appIntegrity")
-    if not isinstance(app, dict):
-        return "refresh"
-    if app.get("appRecognitionVerdict") == "UNRECOGNIZED_VERSION":
-        return "app"
-    if app.get("appRecognitionVerdict") != "PLAY_RECOGNIZED":
-        return "refresh"
-    if app.get("packageName") != integrity.PACKAGE:
-        return "app"
-    account = verdict.get("accountDetails")
-    if not isinstance(account, dict):
-        return "refresh"
-    if account.get("appLicensingVerdict") == "UNLICENSED":
-        return "account"
-    if account.get("appLicensingVerdict") != "LICENSED":
-        return "refresh"
-    device = verdict.get("deviceIntegrity")
-    if isinstance(device, dict):
-        labels = device.get("deviceRecognitionVerdict", [])
-        if isinstance(labels, list) and "MEETS_DEVICE_INTEGRITY" not in labels:
-            return "device"
-    # A stale or incomplete result can be checked once using an entirely fresh proof.
-    return "refresh"
+def limit(name, default):
+    value = os.getenv(name, str(default))
+    # Invalid or zero settings disable that route instead of allowing unlimited usage.
+    return int(value) if re.fullmatch(r"[0-9]{1,8}", value) else 0
 
 
-def reject_proof(path, action="request"):
-    response = reply(403, "auth")
-    if path == TICKET:
-        # Fixed categories only. No requests, IDs, SDK payloads, timestamps or provider errors.
-        action = action if action in ("account", "app", "device", "refresh") else "request"
-        response.headers["X-Relay-Recovery"] = action
-        with suppress(OSError):
-            print("ticket_denied " + action, flush=True)
-    return response
+class DailyQuota:
+    """One process-wide rolling limit. Store only counts, never installation IDs."""
+
+    def __init__(self, maximum):
+        self.maximum = maximum
+        self.used = 0
+        self.minutes = deque()
+
+    def available(self):
+        now = int(monotonic() // 60)
+        # Keep a partial minute until its last possible request is 24 hours old.
+        while self.minutes and self.minutes[0][0] < now - 24 * 60:
+            self.used -= self.minutes.popleft()[1]
+        return self.used < self.maximum
+
+    def take(self):
+        # No await between the check and the charge, even with concurrent streams.
+        if not self.available():
+            return False
+        now = int(monotonic() // 60)
+        if not self.minutes or self.minutes[-1][0] != now:
+            self.minutes.append([now, 0])
+        self.minutes[-1][1] += 1
+        self.used += 1
+        return True
 
 
 def single(request, name):
@@ -96,16 +86,6 @@ def single(request, name):
 def operator_key():
     key = os.getenv("OPENAI_API_KEY", "")
     return key if re.fullmatch(r"[!-~]{1,512}", key) else None
-
-
-def decode(proof):
-    # Cancellation of an asyncio task cannot stop an in-flight blocking request.
-    if not integrity.SLOTS.acquire(blocking=False):
-        raise integrity.RateLimited
-    try:
-        return integrity.decode_token(proof)
-    finally:
-        integrity.SLOTS.release()
 
 
 async def read_event(socket, malformed):
@@ -129,17 +109,23 @@ async def send(socket, data):
         await socket.send_json(data)
 
 
-async def pump(client, provider, capture):
+async def pump(client, provider, capture, audio_quota):
     audio = AudioInput(capture.task)
     ready = False
 
     async def upload():
+        reserved = PCM_RATE  # First second reserved before connecting to the provider.
         while True:
             async with asyncio.timeout(IDLE_SECONDS):
                 event = await read_event(client, "config")
             if not ready:
                 raise RelayError("config")
-            await send(provider, audio.accept(event))
+            frame = audio.accept(event)
+            while audio.total_bytes > reserved:
+                if not audio_quota.take():
+                    raise RelayError("quota")
+                reserved += PCM_RATE
+            await send(provider, frame)
 
     async def download():
         nonlocal ready
@@ -175,7 +161,7 @@ async def deny_redirect(*_):
     raise RelayError("upstream")
 
 
-async def bridge(client, capture, key):
+async def bridge(client, capture, key, audio_quota):
     # Only server-built settings and fixed destinations may use the operator's key.
     headers = {"Authorization": "Bearer " + key, "OpenAI-Safety-Identifier": capture.safety_id}
     trace = aiohttp.TraceConfig()
@@ -189,7 +175,8 @@ async def bridge(client, capture, key):
             timeout=aiohttp.ClientWSTimeout(ws_close=1), compress=0,
         ) as provider:
             await send(provider, configuration(capture, upstream=True))
-            await pump(client, provider, capture)
+            async with asyncio.timeout(MAX_STREAM_SECONDS):
+                await pump(client, provider, capture, audio_quota)
 
 
 def handshake_error(status, headers):
@@ -231,7 +218,8 @@ class Relay:
 
     def __init__(self):
         self.attempts = deque()
-        self.proofs: dict[bytes, float] = {}
+        self.audio_quota = DailyQuota(limit("RELAY_DAILY_AUDIO_MINUTES", 600) * 60)
+        self.comic_quota = DailyQuota(limit("RELAY_DAILY_COMIC_REQUESTS", 1000))
         self.nonces: dict[str, float] = {}
         self.tickets: dict[bytes, tuple[float, Capture]] = {}
         self.pending: set[str] = set()
@@ -241,12 +229,11 @@ class Relay:
     def prune(self, now):
         while self.attempts and self.attempts[0] <= now - 60:
             self.attempts.popleft()
-        self.proofs = {k: t for k, t in self.proofs.items() if t > now}
         self.nonces = {k: t for k, t in self.nonces.items() if t > now}
         self.tickets = {k: v for k, v in self.tickets.items() if v[0] > now}
 
     async def post(self, request):
-        # Both endpoints share the same replay, attestation and quota checks.
+        # Both endpoints share the same nonce registry and request limit.
         path = request.raw_path
         if path == TICKET:
             maximum, details = MAX_BODY, ticket_details
@@ -259,9 +246,6 @@ class Relay:
                 or not 0 < (request.content_length or 0) <= maximum
                 or single(request, "Content-Type").split(";")[0].strip().lower() != "application/json"):
             return reply(400, "config")
-        proof = single(request, "X-Play-Integrity")
-        if not integrity.ATTESTATION.fullmatch(proof):
-            return reject_proof(path)
         try:
             async with asyncio.timeout(4):
                 body = await request.read()
@@ -273,33 +257,16 @@ class Relay:
             return reply(424, "config")
         now = monotonic()
         self.prune(now)
-        fingerprint = sha256(proof.encode("ascii")).digest()
-        if nonce in self.nonces or fingerprint in self.proofs:
-            return reject_proof(path)
-        if len(self.attempts) >= integrity.REQUESTS_PER_MINUTE:
+        if nonce in self.nonces:
+            return reply(403, "auth")
+        if len(self.attempts) >= REQUESTS_PER_MINUTE:
             return reply(429, "quota")
         self.attempts.append(now)
-        self.proofs[fingerprint] = now + integrity.REPLAY_SECONDS
-        digest = sha256(f"livetranscribe-free-v1\nPOST\n{path}\n".encode("ascii") + body).hexdigest()
-        try:
-            async with asyncio.timeout(12):
-                verdict = await asyncio.to_thread(decode, proof)
-            if not integrity.valid_verdict(verdict, digest, int(time() * 1000)):
-                return reject_proof(path, recovery_action(verdict, digest))
-        except integrity.Denied:
-            return reject_proof(path, "refresh")
-        except integrity.RateLimited:
-            return reply(429, "quota")
-        except Exception:
-            # Third-party exceptions may contain credentials or response bodies.
-            return reply(503, "server")
-        # Two valid proofs for the same nonce may have raced during decoding.
-        if nonce in self.nonces:
-            return reject_proof(path)
-        now = monotonic()
-        self.nonces[nonce] = now + integrity.REPLAY_SECONDS
+        self.nonces[nonce] = now + REPLAY_SECONDS
         if isinstance(capture, ComicPage):
             return await self.comic(capture, key)
+        if not self.audio_quota.available():
+            return reply(429, "quota")
         ticket = secrets.token_urlsafe(32)
         self.tickets[sha256(ticket.encode("ascii")).digest()] = (now + TICKET_TTL, capture)
         return web.json_response({"ticket": ticket}, headers={"Cache-Control": "no-store"})
@@ -312,6 +279,9 @@ class Relay:
             return response
         if (owner in self.pending or owner in self.active
                 or len(self.pending | self.active.keys()) >= MAX_STREAMS):
+            return reply(429, "quota")
+        # Count even failed or cancelled upstream calls, which may already cost money.
+        if not self.comic_quota.take():
             return reply(429, "quota")
         self.pending.add(owner)
         self.pending_pages.add(owner)
@@ -355,6 +325,8 @@ class Relay:
         key = operator_key()
         if not key:
             return reply(424, "config")
+        if not self.audio_quota.available():
+            return reply(429, "quota")
         self.pending.add(owner)
         connection = code = None
         close_code = 1000
@@ -364,14 +336,17 @@ class Relay:
             async with asyncio.timeout(5):
                 if await read_event(client, "config") != expected:
                     raise RelayError("config")
-            # A network change can leave the old socket half-open. Authenticate
+            # A pre-issued ticket cannot reserve quota or defeat another stream's charges.
+            if not self.audio_quota.take():
+                raise RelayError("quota")
+            # A network change can leave the old socket half-open. Validate
             # the replacement first, then finish both old pumps before dialing.
             previous = self.active.get(owner)
             if previous is not None:
                 if not previous.cancelling():
                     previous.cancel()
                 await asyncio.shield(asyncio.gather(previous, return_exceptions=True))
-            connection = asyncio.create_task(bridge(client, capture, key))
+            connection = asyncio.create_task(bridge(client, capture, key, self.audio_quota))
             self.active[owner] = connection
             self.pending.remove(owner)
             await connection

@@ -1,8 +1,6 @@
 package com.charles.livecaptionn.overlay
 
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
-import com.charles.livecaptionn.settings.CaptionTask
 import kotlin.math.roundToInt
 
 /** Popup controls stay legible above video, independent of the application's appearance setting. */
@@ -24,8 +22,8 @@ internal fun overlayActionColumns(availableDp: Int, count: Int, fontScale: Float
 internal fun popupOpacity(requested: Float, focusCaption: Boolean): Float =
     requested.coerceIn(if (focusCaption) 0.94f else 0.2f, 1f)
 
-internal fun CaptionSettings.supportsPairedOriginal() =
-    task == CaptionTask.TRANSLATE && processingEngine == CaptionProcessingEngine.OFFLINE
+/** The relay returns either a transcript or a translation, never both. */
+internal fun CaptionSettings.supportsPairedOriginal() = false
 
 internal data class OverlayChromeState(
     val normalHeader: Boolean,

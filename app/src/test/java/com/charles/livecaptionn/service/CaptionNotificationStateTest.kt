@@ -1,6 +1,5 @@
 package com.charles.livecaptionn.service
 
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.speech.RecognitionStatus
 import com.charles.livecaptionn.speech.CAPTION_RESPONSE_WAIT
@@ -11,7 +10,6 @@ import org.junit.Test
 class CaptionNotificationStateTest {
     private val cloud = CaptionRuntimeState(
         running = true,
-        processingEngine = CaptionProcessingEngine.OPENAI,
         captionTask = CaptionTask.TRANSCRIBE,
         status = RecognitionStatus.PROCESSING,
     )
@@ -30,16 +28,14 @@ class CaptionNotificationStateTest {
         assertEquals(true, captionNotificationPresentation(delayed).canReconnect)
         for (other in listOf(delayed.copy(paused = true), delayed.copy(stopping = true),
             delayed.copy(running = false), delayed.copy(lastError = "오류"), delayed.copy(captureHint = null),
-            delayed.copy(status = RecognitionStatus.PROCESSING),
-            delayed.copy(processingEngine = CaptionProcessingEngine.OFFLINE))) {
+            delayed.copy(status = RecognitionStatus.PROCESSING))) {
             assertEquals(false, captionNotificationPresentation(other).canReconnect)
         }
     }
 
     @Test fun cloudNotificationShowsMissingPlaybackEvenWhenTheSessionKeepsStreaming() {
         for (hint in listOf("재생 소리 대기 중", "연결 복구 중")) {
-            for (state in listOf(cloud, cloud.copy(status = RecognitionStatus.LISTENING),
-                cloud.copy(processingEngine = CaptionProcessingEngine.OFFLINE))) {
+            for (state in listOf(cloud, cloud.copy(status = RecognitionStatus.LISTENING))) {
                 val silent = state.copy(captureHint = hint)
                 assertEquals(hint, captionNotificationPresentation(silent).message)
                 assertEquals(hint, silent.phaseLabel)

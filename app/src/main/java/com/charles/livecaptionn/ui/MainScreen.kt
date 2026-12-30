@@ -91,14 +91,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.CaptionPlacement
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.RecognitionLanguages
-import com.charles.livecaptionn.translation.ModelSetupStage
 
 private enum class HomePage(val title: String) {
     HOME("실시간 영상 번역"), SETTINGS("설정"), APPEARANCE("자막과 화면 테마"),
-    COMIC("만화 번역"), PREVIEW("자막 미리 보기"), ENGINE("모델과 온라인 자막"), SUBSCRIPTION("광고 제거 구독")
+    COMIC("만화 번역"), PREVIEW("자막 미리 보기"), SUBSCRIPTION("광고 제거 구독")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -113,8 +111,6 @@ fun MainScreen(
     onOpenCaptions: () -> Unit,
     onReviewCaptions: () -> Unit,
     onOpenCaptionTools: () -> Unit,
-    onCancelModelPreparation: () -> Unit,
-    onRemoveOpenAiApiKey: () -> Unit,
     modifier: Modifier = Modifier,
     startPending: Boolean = false,
     audioPermissionSettingsRequired: Boolean = false,
@@ -127,14 +123,13 @@ fun MainScreen(
     onRestoreSubscription: () -> Unit = {},
     allowUpdate: () -> Boolean = { false },
     onPauseResume: () -> Unit = {},
-    onRepairPlay: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val ui by viewModel.state.collectAsStateWithLifecycle()
     val comic by ComicSession.status.collectAsStateWithLifecycle()
     val sessionBusy = ui.runtime.running || ui.runtime.stopping || startPending
     val setup = ui.setupState(startPending, audioPermissionSettingsRequired)
-    val automaticOnlineTranslation = ui.usesOpenAi && ui.settings.task == CaptionTask.TRANSLATE
+    val automaticOnlineTranslation = ui.settings.task == CaptionTask.TRANSLATE
     val languageLabel = if (automaticOnlineTranslation || ui.settings.sourceLanguageCode == RecognitionLanguages.AUTO)
         "언어 자동 감지" else "${RecognitionLanguages.koreanLabel(ui.settings.sourceLanguageCode)} 고정"
     val inputLabel = if (ui.settings.audioSource == AudioSource.SYSTEM) "동영상 음성" else "마이크"
@@ -161,7 +156,6 @@ fun MainScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPermissionState()
-                if (page != HomePage.COMIC && !ComicSession.active && !images.running) viewModel.refreshModelPreparationState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -177,19 +171,18 @@ fun MainScreen(
     val home = page == HomePage.HOME
     val back: () -> Unit = {
         when (page) {
-            HomePage.ENGINE, HomePage.APPEARANCE, HomePage.SUBSCRIPTION -> page = HomePage.SETTINGS
+            HomePage.APPEARANCE, HomePage.SUBSCRIPTION -> page = HomePage.SETTINGS
             HomePage.COMIC -> switchTab(HomePage.HOME)
             else -> page = selectedTab
         }
     }
     BackHandler(enabled = !home, onBack = back)
     val action = ui.homeAction(startPending, setup)
-    var showOpenAiKeyRemoval by remember { mutableStateOf(false) }
     val previewUpdate = LocalPlayUpdates.current?.isPreview == true
     fun canShowUpdate(current: MainUiState): Boolean =
         !choosingTime && !startPending && !ComicSession.active && !images.running && allowUpdate() && (current.canStart || previewUpdate) &&
-            !current.runtime.running && !current.runtime.stopping && !current.openAiKeyBusy &&
-            current.activeModelDownload == null && page == HomePage.HOME && !showOpenAiKeyRemoval && !showPreparation
+            !current.runtime.running && !current.runtime.stopping &&
+            page == HomePage.HOME && !showPreparation
     val canPresentUpdate = canShowUpdate(ui)
     val canInterruptUpdate = { canShowUpdate(viewModel.state.value) }
     PlayUpdateNotice(canPresentUpdate, canInterruptUpdate)
@@ -198,11 +191,8 @@ fun MainScreen(
         HomeActionKind.STOP -> onStop
         HomeActionKind.AUDIO_PERMISSION -> onRequestAudioPermission
         HomeActionKind.OVERLAY_PERMISSION -> onOpenOverlaySettings
-        HomeActionKind.PREPARE_MODELS -> viewModel::prepareSelectedTranslationModel
-        HomeActionKind.PAUSE_DOWNLOAD -> onCancelModelPreparation
         HomeActionKind.BLOCKED -> { {} }
     }
-    val canChangeKey = !ui.openAiKeyBusy && !sessionBusy && !comic.active && !imageState.running
     val window = LocalWindowInfo.current.containerSize
     val density = LocalDensity.current
     val lowHeight = with(density) { window.height.toDp() <= 460.dp }
@@ -228,45 +218,19 @@ fun MainScreen(
         }, dismiss = { choosingTime = false })
     }
 
-    if (showOpenAiKeyRemoval && ui.hasOpenAiApiKey && canChangeKey) {
-        RemoveOpenAiApiKeyDialog(
-            onRemove = {
-                showOpenAiKeyRemoval = false
-                onRemoveOpenAiApiKey()
-            },
-            onDismiss = { showOpenAiKeyRemoval = false }
-        )
-    }
-
     if (home && showPreparation && !sessionBusy) {
         PreparationDialog(
             setup, action,
-            connectionNotice = ui.captionProcessingInfo(ui.settings.processingEngine),
             onProceed = {
-                if (action.kind == HomeActionKind.START || action.kind == HomeActionKind.PAUSE_DOWNLOAD) {
+                if (action.kind == HomeActionKind.START) {
                     showPreparation = false
                 }
                 primaryAction()
             },
             onSplit = { viewModel.updateCaptionPlacement(CaptionPlacement.SPLIT_SCREEN) },
-            onPersonalKey = {
-                showPreparation = false
-                page = HomePage.ENGINE
-            },
             onPreview = {
                 showPreparation = false
                 page = HomePage.PREVIEW
-            },
-            onRefresh = {
-                viewModel.refreshCloudState()
-                if (!viewModel.state.value.onlineAvailable) {
-                    Toast.makeText(context, onlineUnavailableMessage(viewModel.state.value.usesPersonalKey),
-                        Toast.LENGTH_LONG).show()
-                }
-            },
-            onOffline = {
-                showPreparation = false
-                viewModel.selectProcessingEngine(CaptionProcessingEngine.OFFLINE)
             },
             onDismiss = { showPreparation = false }
         )
@@ -311,7 +275,7 @@ fun MainScreen(
                                 Text(durationLabel, style = durationStyle, modifier = Modifier.padding(start = 4.dp))
                             }
                             IconButton(onClick = onHistory) {
-                                Icon(Icons.Outlined.History, if (home) "번역 기록" else "기기 내 음성 번역 기록")
+                                Icon(Icons.Outlined.History, if (home) "번역 기록" else "저장된 음성 번역 기록")
                             }
                             IconButton(onClick = { page = HomePage.SETTINGS }, enabled = !startPending) {
                                 Icon(Icons.Outlined.Settings, "설정")
@@ -333,7 +297,7 @@ fun MainScreen(
                             Tab(selected = !home, onClick = { switchTab(HomePage.COMIC) },
                                 selectedContentColor = MaterialTheme.colorScheme.primary,
                                 unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                enabled = !startPending && ui.activeModelDownload == null,
+                                enabled = !startPending,
                                 modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text("만화 번역", modifier = Modifier.fillMaxWidth(),
                                     fontWeight = if (!home) FontWeight.Bold else FontWeight.Medium,
@@ -348,7 +312,7 @@ fun MainScreen(
             if (home) Column(Modifier.fillMaxWidth()) {
                 if (AdPlacementPolicy.canShowHomeBanner(
                     BuildConfig.GMA_ADS_ENABLED, consent.adsAllowed, subscription.status,
-                    comic.active || imageState.running || !ui.canShowHomeOffer(startPending) || showOpenAiKeyRemoval || showPreparation,
+                    comic.active || imageState.running || !ui.canShowHomeOffer(startPending) || showPreparation,
                     mainScreen = true
                 )) {
                     HomeAdBanner(visible = true)
@@ -365,7 +329,7 @@ fun MainScreen(
                         OutlinedButton(onClick = { ComicSession.stop(context) }, modifier = button) {
                             Text("만화 번역 종료", style = MaterialTheme.typography.titleMedium)
                         }
-                    } else if (action.kind == HomeActionKind.STOP || action.kind == HomeActionKind.PAUSE_DOWNLOAD) {
+                    } else if (action.kind == HomeActionKind.STOP) {
                         OutlinedButton(onClick = primaryAction, enabled = action.enabled, modifier = button) {
                             Text(action.homeLabel, style = MaterialTheme.typography.titleMedium)
                         }
@@ -383,7 +347,7 @@ fun MainScreen(
     ) { padding ->
         if (page == HomePage.COMIC) {
             tabState.SaveableStateProvider("comic") {
-                ComicScreen(Modifier.fillMaxSize().padding(padding), ui, sessionBusy || ui.openAiKeyBusy,
+                ComicScreen(Modifier.fillMaxSize().padding(padding), ui, sessionBusy,
                     onOpenOverlaySettings, images, imageState)
             }
             return@Scaffold
@@ -446,23 +410,8 @@ fun MainScreen(
                             }
                         }
                     }
-                    HomePage.ENGINE -> {
-                        OnlineConnectionSettings(ui, canChangeKey, viewModel::configurePersonalKey) {
-                            showOpenAiKeyRemoval = true
-                        }
-                        HorizontalDivider()
-                        Text("오프라인 모델", style = MaterialTheme.typography.titleMedium)
-                        for (task in listOf(CaptionTask.TRANSCRIBE, CaptionTask.TRANSLATE)) {
-                            val state = ui.modelDetails(task)
-                            val status = state?.modelStatusLabel() ?: "선택 후 확인"
-                            Text("${task.optionLabel} · $status")
-                            state?.modelRemainingLabel()?.let { Text(it) }
-                        }
-                        Text("홈의 세부 설정에서 오프라인을 선택한 뒤 자막 시작을 누르면 필요한 파일을 확인합니다.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
                     HomePage.SETTINGS -> {
-                        if (!sessionBusy && ui.activeModelDownload == null) {
+                        if (!sessionBusy) {
                             SettingsEntry("만화 번역", "화면의 말풍선 번역 또는 이미지 번역과 저장") {
                                 switchTab(HomePage.COMIC)
                             }
@@ -471,18 +420,13 @@ fun MainScreen(
                         SettingsEntry("자막과 화면 테마", "${ui.settings.textSizeSp.toInt()}sp · $placementLabel") {
                             page = HomePage.APPEARANCE
                         }
-                        SettingsEntry("사용자 용어집 · 자막 프리셋", "오프라인 번역 자막의 용어와 자주 쓰는 설정", onOpenCaptionTools)
-                        SettingsEntry(HomePage.ENGINE.title, ui.settings.processingEngine.optionLabel) {
-                            page = HomePage.ENGINE
-                        }
+                        SettingsEntry("사용자 용어집 · 자막 프리셋", "저장한 용어와 자주 쓰는 자막 설정", onOpenCaptionTools)
                         HorizontalDivider()
                         Text("기록 및 개인정보", style = MaterialTheme.typography.titleMedium)
                         Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
                             Column(Modifier.fillMaxWidth().padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    SettingToggle("이 기기에만 저장", ui.settings.saveHistory,
-                                        viewModel::updateSaveHistory)
-                                    Text("기기 내 음성 번역 기록 · 기본 꺼짐\n최대 500개, 꺼도 기존 기록 유지",
+                                    Text("이전에 저장한 번역 기록만 표시합니다.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     OutlinedButton(
@@ -493,7 +437,7 @@ fun MainScreen(
                             }
                         }
                         Text("만화는 기기에서 읽고 온라인 번역에 동의할 때만 인식한 글자를 전송합니다. 화면과 대사는 기록에 저장하지 않습니다. 저장한 이미지는 갤러리의 LiveTranscribe 앨범에서 확인하세요.")
-                        Text("오프라인 자막은 기기에서 처리합니다. 온라인 자막은 매번 동의를 받고 개인 키로 OpenAI에 직접 연결하거나 공용 서비스를 거칩니다. 온라인 자막은 기록에 저장하지 않으며 음성·자막을 광고·결제 요청에 포함하지 않습니다.",
+                        Text("음성은 매번 동의를 받은 후 앱 번역 서버를 거쳐 OpenAI로 전송합니다. 온라인 자막은 기록에 저장하지 않으며 음성·자막을 광고·결제 요청에 포함하지 않습니다.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(onClick = {
@@ -575,57 +519,16 @@ fun MainScreen(
                     AppStatusMessage(message = it, isError = true)
                     val errorCode = ui.captionErrorCode(it)
                     if (errorCode != null) Text("자막 오류 · $errorCode", style = MaterialTheme.typography.labelMedium)
-                    if (!sessionBusy && ui.usesOpenAi && ui.runtime.processingEngine == CaptionProcessingEngine.OPENAI) {
-                        if (ui.isPublicPlayError(it) && !comic.active) {
-                            if (ui.hasOpenAiApiKey) {
-                                Text("저장된 개인 키를 선택하면 Google Play 인증 없이 OpenAI에 직접 연결합니다. 본인 계정에 사용료가 청구됩니다.",
-                                    style = MaterialTheme.typography.bodyMedium)
-                                Button(onClick = { viewModel.configurePersonalKey(true, null) },
-                                    enabled = canChangeKey, modifier = Modifier.heightIn(min = 48.dp)) {
-                                    Text("저장된 개인 키 사용")
-                                }
-                                ui.openAiKeyError?.let { error -> AppStatusMessage(message = error, isError = true) }
-                            }
-                            val canRepair by viewModel.canRepairPlay.collectAsStateWithLifecycle()
-                            if (canRepair) TextButton(onClick = onRepairPlay, enabled = canChangeKey,
-                                modifier = Modifier.heightIn(min = 48.dp)) {
-                                Text("Google Play에서 인증 복구")
-                            }
-                        }
-                        TextButton(onClick = { page = HomePage.ENGINE }, enabled = canChangeKey) {
-                            Text("개인 API 키 설정")
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { viewModel.selectProcessingEngine(CaptionProcessingEngine.OFFLINE) },
-                                modifier = Modifier.heightIn(min = 48.dp)) { Text("오프라인으로 전환") }
-                            TextButton(onClick = viewModel::dismissSessionError,
-                                modifier = Modifier.heightIn(min = 48.dp)) { Text("종료") }
-                        }
+                    if (!sessionBusy) {
+                        TextButton(onClick = viewModel::dismissSessionError,
+                            modifier = Modifier.heightIn(min = 48.dp)) { Text("닫기") }
                     }
                 }
                 ui.runtime.restartNotice?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                ui.activeModelDownload?.let { (task, download) ->
-                    Text("${task.optionLabel} 모델 다운로드 중", style = MaterialTheme.typography.titleSmall)
-                    ModelDownloadProgress(MainSetupState(
-                        modelStage = ModelSetupStage.DOWNLOADING,
-                        downloadedBytes = download.downloadedBytes,
-                        totalBytes = download.totalBytes,
-                        modelTask = task
-                    ))
-                    if (action.kind != HomeActionKind.PAUSE_DOWNLOAD) {
-                        OutlinedButton(onClick = onCancelModelPreparation,
-                            modifier = Modifier.heightIn(min = 48.dp)) { Text("다운로드 일시 중지") }
-                    }
-                }
                 val details: @Composable () -> Unit = {
-                    val processing = when {
-                        !ui.usesOpenAi -> "기기 내"
-                        ui.usesPersonalKey -> "개인 키 · 유료"
-                        else -> "공용 온라인"
-                    }
                     val summaryLanguage = if (density.fontScale > 1.25f) languageLabel.removePrefix("언어 ")
                         else languageLabel
-                    DetailsButton("$summaryLanguage · $processing", expanded) {
+                    DetailsButton("$summaryLanguage · 온라인", expanded) {
                         expanded = !expanded
                         scrollToDetails = expanded
                     }
@@ -663,17 +566,12 @@ fun MainScreen(
                         color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.large) {
                         Column(Modifier.fillMaxWidth().padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            CaptionProcessingSettings(ui, !sessionBusy, viewModel::selectProcessingEngine)
-                            if (ui.usesOpenAi) TextButton(onClick = { page = HomePage.ENGINE }, enabled = canChangeKey) {
-                                Text("개인 API 키 설정")
-                            }
-                            HorizontalDivider()
                             Text("음성 언어", style = MaterialTheme.typography.titleMedium)
                             if (!automaticOnlineTranslation) HomeChoices(
                                 listOf(RecognitionLanguages.AUTO to "자동 감지", "ja" to "일본어", "en" to "영어"),
                                 ui.settings.sourceLanguageCode, !sessionBusy, viewModel::selectSourceLanguage
                             )
-                            Text(if (ui.settings.task == CaptionTask.TRANSLATE) "번역 결과: 한국어" else "인식한 언어로 자막 표시",
+                            Text(if (ui.settings.task == CaptionTask.TRANSLATE) "한국어로 번역" else "인식한 언어로 자막 표시",
                                 fontWeight = FontWeight.Medium)
                             SetupGuidanceText(when {
                                 automaticOnlineTranslation -> "입력 언어를 자동으로 감지하고 한국어 자막만 표시합니다."
@@ -717,13 +615,9 @@ fun MainScreen(
 private fun PreparationDialog(
     setup: MainSetupState,
     action: HomeActionState,
-    connectionNotice: String,
     onProceed: () -> Unit,
     onSplit: () -> Unit,
     onPreview: () -> Unit,
-    onRefresh: () -> Unit,
-    onPersonalKey: () -> Unit,
-    onOffline: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -739,16 +633,10 @@ private fun PreparationDialog(
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (setup.nextStep == SetupStep.CLOUD_RELAY) {
-                        Text(connectionNotice, style = MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick = onPersonalKey, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text("개인 API 키 설정")
-                        }
+                        Text(onlineUnavailableMessage(), style = MaterialTheme.typography.bodyMedium)
                         TextButton(onClick = onPreview, modifier = Modifier.heightIn(min = 48.dp)) {
                             Icon(Icons.Outlined.PlayCircleOutline, null, Modifier.size(20.dp))
                             Text("예문 미리 보기", Modifier.padding(start = 6.dp))
-                        }
-                        TextButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text("다시 시도")
                         }
                     } else {
                         StartSetupGuidance(setup)
@@ -761,11 +649,11 @@ private fun PreparationDialog(
                 }
                 val unavailable = setup.nextStep == SetupStep.CLOUD_RELAY
                 Button(
-                    onClick = if (unavailable) onOffline else onProceed,
+                    onClick = if (unavailable) onDismiss else onProceed,
                     enabled = unavailable || action.enabled,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                 ) {
-                    Text(if (unavailable) "오프라인으로 전환" else action.label, textAlign = TextAlign.Center)
+                    Text(if (unavailable) "닫기" else action.label, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -793,12 +681,11 @@ private fun SettingsEntry(title: String, detail: String, onClick: () -> Unit) {
 @Composable
 private fun StartSetupGuidance(setup: MainSetupState) {
     var showAllDetails by rememberSaveable(setup.isComplete) { mutableStateOf(false) }
-    val deviceContext = LocalContext.current
     val visibleSteps = setup.visibleChecklistSteps(showAllDetails)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!setup.isComplete) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
-            Text(if (setup.nextStep == SetupStep.MODELS) "오프라인 모델" else "권한 확인",
+            Text("권한 확인",
                 style = MaterialTheme.typography.titleMedium)
             Text("${setup.completedSteps}/${setup.totalSteps} 완료",
                 style = MaterialTheme.typography.bodySmall,
@@ -846,56 +733,12 @@ private fun StartSetupGuidance(setup: MainSetupState) {
                 }
             }
             val relayAvailable = setup.cloudRelayAvailable
-            if (SetupStep.CLOUD_RELAY in visibleSteps && relayAvailable != null) SetupChecklistItem(
+            if (SetupStep.CLOUD_RELAY in visibleSteps) SetupChecklistItem(
                 title = "${setup.totalSteps}. 온라인 자막 연결",
                 status = if (relayAvailable) "시작할 때 연결 확인" else "미연결",
                 completed = relayAvailable,
                 next = setup.nextStep == SetupStep.CLOUD_RELAY
             )
-            val modelNext = setup.nextStep == SetupStep.MODELS
-            if (SetupStep.MODELS in visibleSteps) SetupChecklistItem(
-                title = "${setup.totalSteps}. " +
-                    if (setup.modelTask == CaptionTask.TRANSCRIBE) "음성 인식 모델" else "음성·번역 모델",
-                status = setup.modelStatusLabel(),
-                completed = setup.modelStage == ModelSetupStage.READY,
-                next = modelNext,
-                warning = setup.modelStage == ModelSetupStage.ERROR
-            ) {
-                if (setup.modelStage == ModelSetupStage.ERROR) {
-                    Text("모델 준비 오류 · MOD-01", style = MaterialTheme.typography.labelMedium)
-                    Text(setup.modelMessage?.takeIf { it.isNotBlank() }
-                        ?: "모델 준비에 실패했습니다. 연결과 저장 공간을 확인해 주세요.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error)
-                }
-                if (setup.modelStage == ModelSetupStage.CHECKING) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(requireNotNull(setup.modelStageGuidance()),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else if (setup.modelStage != ModelSetupStage.READY &&
-                    (setup.downloadedBytes > 0 || setup.canCancelModelPreparation) &&
-                    (!setup.canCancelModelPreparation || modelNext)) {
-                    ModelDownloadProgress(setup)
-                }
-                setup.activeModelFileLabel()?.let { name ->
-                    Text("현재 파일: $name",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (setup.modelStage != ModelSetupStage.READY) {
-                    setup.modelStorageNotice(deviceContext.noBackupFilesDir.usableSpace)?.let { notice ->
-                        Text(notice.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (notice.insufficient) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (modelNext && setup.canPrepareModels) SetupGuidanceText(setup.modelPreparationGuidance())
-                if (setup.modelStage != ModelSetupStage.CHECKING) {
-                    setup.modelStageGuidance()?.let { SetupGuidanceText(it) }
-                }
-            }
         }
         if (!setup.isComplete) {
             TextButton(
@@ -955,29 +798,3 @@ private fun SetupChecklistItem(
         }
     }
 }
-
-@Composable
-private fun ModelDownloadProgress(setup: MainSetupState) {
-    Text(setup.modelProgressSummary(),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
-    setup.modelRemainingLabel()?.let {
-        Text(it, style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    val progress = setup.downloadProgress
-    if (progress != null) {
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier.fillMaxWidth()
-        )
-        if (progress >= 1f && setup.modelStage != ModelSetupStage.READY) {
-            Text("전송량이 100%여도 파일 검증이 끝나야 준비가 완료됩니다.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    } else if (setup.modelStage == ModelSetupStage.DOWNLOADING) {
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-    }
-}
-

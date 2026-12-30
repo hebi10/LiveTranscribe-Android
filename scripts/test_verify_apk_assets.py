@@ -1,11 +1,9 @@
-from hashlib import sha256
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+import warnings
 from zipfile import ZipFile
 
-import prepare_speech_support as speech
 import verify_apk_assets as audit
 
 
@@ -15,19 +13,11 @@ class ApkAssetsTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.apk = Path(directory.name) / "fixture.apk"
         self.files = {
-            "assets/speech/silero_vad.onnx": b"vad",
-            "assets/language-id/tiny/encoder.onnx": b"encoder",
-            "assets/language-id/tiny/decoder.onnx": b"decoder",
-            "lib/arm64-v8a/liblivecaption_translation.so": b"runtime",
+            "AndroidManifest.xml": b"manifest",
+            "assets/mlkit-google-ocr-models/recognizer.tflite": b"comic OCR",
+            "lib/arm64-v8a/libmlkit_google_ocr_pipeline.so": b"arm",
+            "lib/x86_64/libmlkit_google_ocr_pipeline.so": b"x86",
         }
-        model = speech.ModelFile("silero_vad.onnx", 3, sha256(b"vad").hexdigest(), "fixture")
-        self.addCleanup(patch.stopall)
-        patch.object(audit.speech, "MODEL", model).start()
-        patch.object(audit.language_id, "MODEL_NAME", "tiny").start()
-        patch.object(audit.language_id, "MODEL_MANIFEST", {
-            "encoder.onnx": (7, sha256(b"encoder").hexdigest()),
-            "decoder.onnx": (7, sha256(b"decoder").hexdigest()),
-        }).start()
 
     def verify(self):
         with ZipFile(self.apk, "w") as output:
@@ -35,32 +25,38 @@ class ApkAssetsTest(unittest.TestCase):
                 output.writestr(name, contents)
         audit.verify_apk(self.apk)
 
-    def test_expected_support_models_and_native_runtime_are_allowed(self):
+    def test_bundled_comic_ocr_remains_available_on_phone_and_emulator(self):
         self.verify()
-
-    def test_large_and_legacy_models_are_rejected(self):
-        for name in ("assets/models/legacy.bin", "assets/translation/model.gguf", "assets/asr/encoder.onnx"):
-            with self.subTest(name=name):
-                self.files[name] = b"unexpected"
-                with self.assertRaisesRegex(RuntimeError, "bundled"):
-                    self.verify()
-                del self.files[name]
-
-    def test_all_bundled_support_hashes_are_checked(self):
-        for name in tuple(self.files):
-            if not name.endswith(".onnx"):
-                continue
-            with self.subTest(name=name):
-                original = self.files[name]
-                self.files[name] = b"corrupt"
-                with self.assertRaisesRegex(RuntimeError, "integrity"):
+        for abi in ("arm64-v8a", "x86_64"):
+            with self.subTest(abi=abi):
+                name = f"lib/{abi}/libmlkit_google_ocr_pipeline.so"
+                original = self.files.pop(name)
+                with self.assertRaisesRegex(RuntimeError, abi):
                     self.verify()
                 self.files[name] = original
 
-    def test_missing_translation_runtime_is_rejected(self):
-        del self.files["lib/arm64-v8a/liblivecaption_translation.so"]
-        with self.assertRaisesRegex(RuntimeError, "runtime"):
-            self.verify()
+    def test_offline_asr_translation_and_support_artifacts_are_rejected(self):
+        for name in (
+            "assets/models/legacy.bin", "assets/translation/model.gguf",
+            "assets/asr/encoder.onnx", "assets/speech/silero_vad.onnx",
+            "assets/language-id/tiny/tokens.txt", "assets/other/model.GGUF",
+            "assets/other/encoder.ONNX", "lib/x86_64/libsherpa-onnx-jni.so",
+            "lib/arm64-v8a/liblivecaption_translation.so", "lib/arm64-v8a/libonnxruntime.so",
+            "lib/x86_64/libllama.so", "lib/x86_64/libggml-cpu.so",
+        ):
+            with self.subTest(name=name):
+                self.files[name] = b"unexpected"
+                with self.assertRaisesRegex(RuntimeError, "Offline"):
+                    self.verify()
+                del self.files[name]
+
+    def test_rejects_duplicate_entries(self):
+        self.verify()
+        with ZipFile(self.apk, "a") as output, warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            output.writestr("AndroidManifest.xml", b"second manifest")
+        with self.assertRaisesRegex(RuntimeError, "Duplicate"):
+            audit.verify_apk(self.apk)
 
 
 if __name__ == "__main__":

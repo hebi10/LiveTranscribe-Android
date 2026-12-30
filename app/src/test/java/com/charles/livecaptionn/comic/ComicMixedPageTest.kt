@@ -11,7 +11,7 @@ class ComicMixedPageTest {
 
     @Test fun zoomedRubyOverridesEarlierChineseGuessOnTheSameBubble() = runTest {
         val calls = mutableListOf<String>()
-        val translator = ComicTranslation(true, "auto") { lang, texts ->
+        val translator = ComicTranslation("auto") { lang, texts ->
             calls += lang
             texts.map { if (lang == "ja") "편지" else "화장지" }
         }
@@ -30,7 +30,7 @@ class ComicMixedPageTest {
     @Test fun kanjiRetainJapaneseHintButPronunciationIsNeverSent() = runTest {
         val calls = mutableListOf<Pair<String, List<String>>>()
         for (source in listOf("auto", "zh")) {
-            val translator = ComicTranslation(true, source) { lang, texts ->
+            val translator = ComicTranslation(source) { lang, texts ->
                 calls += lang to texts
                 texts.map { "편지" }
             }
@@ -44,7 +44,7 @@ class ComicMixedPageTest {
         val blocks = readComicPage("auto", 1080, 1920, false) { _, _ -> listOf(en, copy, han, ja) }
         assertEquals(listOf(ja, en, han, copy), blocks)
         val calls = mutableListOf<Pair<String, List<String>>>()
-        val translate = ComicTranslation(true, "auto") { lang, texts ->
+        val translate = ComicTranslation("auto") { lang, texts ->
             calls += lang to texts
             texts.map { "번역 $it" }
         }
@@ -83,7 +83,7 @@ class ComicMixedPageTest {
 
     @Test fun automaticRoutingRetainsAChineseLineAlongsideJapaneseAndEnglish() = runTest {
         val calls = mutableListOf<String>()
-        val service = ComicTranslation(true, "auto") { lang, texts ->
+        val service = ComicTranslation("auto") { lang, texts ->
             calls += lang
             texts.map { "번역" }
         }
@@ -103,7 +103,7 @@ class ComicMixedPageTest {
 
     @Test fun shortAmbiguousHanFollowsConfirmedJapaneseOnceButNotAcrossSessionsOrClearChinese() = runTest {
         val languages = mutableListOf<String>()
-        val service = ComicTranslation(false, "auto") { lang, _ -> languages += lang; listOf("번역") }
+        val service = ComicTranslation("auto") { lang, _ -> languages += lang; listOf("번역") }
         service.run(listOf(ja)) {}
         service.run(listOf(han)) {}
         service.run(listOf(han.copy(text = "你在做什么？"))) {}
@@ -140,7 +140,7 @@ class ComicMixedPageTest {
 
     @Test fun unchangedRepliesLeaveOriginalVisibleAndRetryOnlyMissingPieces() = runTest {
         val calls = mutableListOf<List<String>>()
-        val service = ComicTranslation(true, "auto") { _, texts ->
+        val service = ComicTranslation("auto") { _, texts ->
             calls += texts
             texts.map { if (it == "手紙" && calls.size == 1) " 手紙 " else "번역 $it" }
         }
@@ -156,7 +156,7 @@ class ComicMixedPageTest {
 
     @Test fun unchangedEnglishAndPunctuationOnlyChangesNeverEnterCache() = runTest {
         var requests = 0
-        val service = ComicTranslation(true, "auto") { _, _ ->
+        val service = ComicTranslation("auto") { _, _ ->
             if (++requests == 1) listOf("wait for me.") else listOf("기다려!")
         }
         service.run(listOf(en)) { fail("Do not obscure original") }
@@ -166,7 +166,7 @@ class ComicMixedPageTest {
 
     @Test fun nonKoreanParaphraseNeverCoversTheArtAndOnlyThatReplyIsRetried() = runTest {
         val calls = mutableListOf<List<String>>()
-        val service = ComicTranslation(true, "auto") { _, texts ->
+        val service = ComicTranslation("auto") { _, texts ->
             calls += texts
             texts.map { if (it != "WAIT!") "가자!" else if (calls.size == 1) "Please wait." else "기다려!" }
         }
@@ -182,7 +182,7 @@ class ComicMixedPageTest {
     }
 
     @Test fun unambiguousNamesAcronymsAndNumbersRemainVisibleWithoutCountingAsFailures() = runTest {
-        val service = ComicTranslation(true, "auto") { _, texts -> texts }
+        val service = ComicTranslation("auto") { _, texts -> texts }
         val retained = listOf("Dr. Brown", "NASA", "007", "U.S.A.").map { en.copy(text = it) }
         val page = retained + listOf("WAIT", "GO", "NO").map { en.copy(text = it) }
         val result = service.run(page) { fail("Do not obscure the original") }
@@ -197,7 +197,7 @@ class ComicMixedPageTest {
 
     @Test fun aRegionRetryReusesTheDisplayedJapaneseWordEvenIfItsKanaHintWasCroppedOut() = runTest {
         val calls = mutableListOf<String>()
-        val service = ComicTranslation(true, "auto") { language, texts ->
+        val service = ComicTranslation("auto") { language, texts ->
             calls += language
             texts.map { if (language == "ja") "편지" else "화장지" }
         }
@@ -212,7 +212,7 @@ class ComicMixedPageTest {
 
     @Test fun cancelledOrRejectedSecondLanguageKeepsTheCompletedFirstOne() = runTest {
         val calls = mutableListOf<String>()
-        val service = ComicTranslation(true, "auto") { lang, _ ->
+        val service = ComicTranslation("auto") { lang, _ ->
             calls += lang
             if (calls.size == 2) throw java.io.IOException()
             listOf("번역")

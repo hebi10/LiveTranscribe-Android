@@ -1,6 +1,5 @@
 package com.charles.livecaptionn
 
-import com.charles.livecaptionn.service.CaptionTranslationQueue
 import com.charles.livecaptionn.service.CaptionRuntimeLine
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.service.completedCaptionSession
@@ -9,20 +8,15 @@ import com.charles.livecaptionn.service.interruptedCaptionSession
 import com.charles.livecaptionn.service.recordRejectedTranslation
 import com.charles.livecaptionn.settings.CaptionPlacement
 import com.charles.livecaptionn.speech.RecognitionStatus
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class CaptionSessionCompletionTest {
     @Test fun forcedDestructionCannotReportSuccessfulCompletionOfCancelledTranslations() {
         val running = CaptionRuntimeState(running = true, sessionId = 7L)
         val interrupted = interruptedCaptionSession(running, 7L)
         assertTrue(interrupted.stopping)
         assertFalse(interrupted.lastError.isNullOrBlank())
-        // A cancelled queue can join successfully; that must not erase the interruption.
         val completed = completedCaptionSession(interrupted.lastError, null, drained = true)
         assertEquals(RecognitionStatus.ERROR, completed.status)
         assertEquals(interrupted.lastError, completed.lastError)
@@ -80,36 +74,16 @@ class CaptionSessionCompletionTest {
         assertSame(stopping, failedCaptionStartup(stopping, 8L, "another stopping session"))
     }
 
-    @Test fun failedFinalRetainsErrorAfterDrain() = runTest {
-        var failure: String? = null
-        val queue = CaptionTranslationQueue<String>(this, nowMs = { testScheduler.currentTime }) {
-            try {
-                throw IllegalStateException("translator unavailable")
-            } catch (_: Exception) {
-                failure = "번역 실패"
-            }
-        }
-        queue.submitFinal("confirmed speech")
-        val drained = queue.finish()
-        val completion = completedCaptionSession(failure, null, drained)
-        assertTrue(drained)
-        assertFalse(completion.running)
-        assertEquals(RecognitionStatus.ERROR, completion.status)
-        assertEquals("번역 실패", completion.lastError)
-    }
-
-    @Test fun successfulFinalPersistsBeforeSuccessfulCompletion() = runTest {
-        val history = mutableListOf<String>()
-        val queue = CaptionTranslationQueue<String>(this, nowMs = { testScheduler.currentTime }) {
-            delay(100)
-            history += "한국어: $it"
-        }
-        queue.submitFinal("one")
-        val drained = queue.finish()
-        val completion = completedCaptionSession(null, null, drained)
-        assertEquals(listOf("한국어: one"), history)
-        assertEquals(RecognitionStatus.IDLE, completion.status)
-        assertNull(completion.lastError)
+    @Test fun onlyFinishedRelayRowsAreKeptOnScreenAfterStop() {
+        val submitted = listOf(
+            CaptionRuntimeLine(1, "", "확정", true),
+            CaptionRuntimeLine(2, "", "작성 중", false)
+        )
+        val completed = completedCaptionSession(null, null, drained = true,
+            sessionPlacement = CaptionPlacement.SPLIT_SCREEN, retainedLines = submitted)
+        assertEquals(listOf("확정"), completed.transcriptLines.map { it.translatedText })
+        assertEquals("", completed.originalText)
+        assertEquals(RecognitionStatus.IDLE, completed.status)
     }
 
     @Test fun failureBeforeStopIsPreservedAndTerminalFailureTakesPriority() {

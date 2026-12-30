@@ -47,7 +47,7 @@ class PreviewWorkflowTest(unittest.TestCase):
         self.assertIn("name: hebi-live-translate-TEST-ONLY-debug", self.preview)
         self.assertNotIn("run-id:", self.preview)
         self.assertNotIn("assembleRelease", self.preview)
-        self.assertIn("LiveTranslate-v1.3.1-arm64-preview-separate.apk", self.preview)
+        self.assertIn("LiveTranslate-v1.3.1-arm64-x86_64-preview-separate.apk", self.preview)
         self.assertIn('sha256sum "$PREVIEW_APK" > "$PREVIEW_APK.sha256"', self.preview)
         self.assertIn('--prerelease --latest=false --verify-tag', self.preview)
         self.assertIn('"$PREVIEW_APK" "$PREVIEW_APK.sha256"', self.preview)
@@ -55,9 +55,9 @@ class PreviewWorkflowTest(unittest.TestCase):
     def test_notes_identify_separate_package_and_test_signing_limits(self):
         for text in (
             "com.hebi.livetranslate.debug", "기존 앱을 유지",
-            "자체 모델과 설정", "정식 앱 업데이트가 아닙니다",
+            "인터넷 연결", "정식 앱 업데이트가 아닙니다",
             "테스트용 서명자는 이후 빌드에서 달라질 수",
-            "문장 확정", "언어 감지", "종료", "팝업",
+            "온라인 번역", "화면 이미지", "대사", "x86_64",
         ):
             self.assertIn(text, self.preview)
 
@@ -73,7 +73,7 @@ class PreviewWorkflowTest(unittest.TestCase):
                           'exit 0\n')
             gh.chmod(0o700)
             (directory / "preview-release").mkdir()
-            (directory / "preview-release/LiveTranslate-v1.3.1-arm64-preview-separate.apk").write_bytes(b"fixture APK")
+            (directory / "preview-release/LiveTranslate-v1.3.1-arm64-x86_64-preview-separate.apk").write_bytes(b"fixture APK")
             environment = os.environ.copy()
             environment.update({"PATH": f"{directory}:{environment.get('PATH', '')}",
                                 "GH_CALLS": str(calls), "GITHUB_REPOSITORY": "fixture/repository",
@@ -99,7 +99,7 @@ class PreviewWorkflowTest(unittest.TestCase):
             gh.chmod(0o700)
             output = directory / "preview-release"
             output.mkdir()
-            name = "LiveTranslate-v1.3.1-arm64-preview-separate.apk"
+            name = "LiveTranslate-v1.3.1-arm64-x86_64-preview-separate.apk"
             (output / name).write_bytes(b"fixture APK")
             environment = os.environ.copy()
             environment.update({"PATH": f"{directory}:{environment.get('PATH', '')}",

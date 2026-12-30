@@ -5,7 +5,6 @@ import com.charles.livecaptionn.overlay.MAX_OVERLAY_MESSAGES
 import com.charles.livecaptionn.overlay.OverlayUiState
 import com.charles.livecaptionn.overlay.overlayCaptionMessages
 import com.charles.livecaptionn.settings.CaptionSettings
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.RecognitionLanguages
 
@@ -35,11 +34,8 @@ private fun trimTranscriptLines(lines: List<CaptionRuntimeLine>): List<CaptionRu
 /**
  * Record a new STT result into the transcript line list.
  *
- * Open/closed state is driven solely by [isFinal] (a natural or bounded speech
- * segment boundary), never by whether a translation has landed yet — a translation
- * can land mid-sentence (e.g. during a natural speech pause that triggers
- * the translate debounce but not Vosk's finalizer), and must not cause the
- * next partial of the same utterance to be appended as a duplicate line.
+ * Only [isFinal] closes a segment. An early translation must not cause
+ * the next partial of the same utterance to be appended as a duplicate line.
  *
  * @param lines        Current transcript lines (scroll-back buffer).
  * @param originalText The latest recognized text from STT.
@@ -181,7 +177,10 @@ internal fun retainCompletedCaptions(runtime: CaptionRuntimeState): CaptionRunti
 
 /** Build source and translated display text from the same eligible snapshots. */
 internal fun buildOverlayUiState(runtime: CaptionRuntimeState, settings: CaptionSettings): OverlayUiState {
-    val stableCaptions = settings.stableCaptions && runtime.processingEngine != CaptionProcessingEngine.OPENAI
+    // Only paired rows can have a source waiting for its translation. A relay draft
+    // already contains the display text, including in transcription mode.
+    val stableCaptions = settings.stableCaptions && runtime.captionTask == CaptionTask.TRANSLATE &&
+        runtime.transcriptLines.any { it.originalText.isNotBlank() }
     val messages = overlayCaptionMessages(runtime, stableCaptions)
     val captions = messages.takeLast(if (settings.readingFocusMode &&
         settings.captionDisplayMode == com.charles.livecaptionn.settings.CaptionDisplayMode.CAPTIONS) 1

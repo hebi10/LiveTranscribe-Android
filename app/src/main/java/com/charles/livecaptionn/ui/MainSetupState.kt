@@ -1,46 +1,29 @@
 package com.charles.livecaptionn.ui
 
-import com.charles.livecaptionn.settings.CaptionTask
-import com.charles.livecaptionn.translation.ModelSetupStage
-
-internal enum class SetupStep { AUDIO_PERMISSION, OVERLAY_PERMISSION, MODELS, CLOUD_RELAY }
+internal enum class SetupStep { AUDIO_PERMISSION, OVERLAY_PERMISSION, CLOUD_RELAY }
 
 /** Completed requirements remain reviewable; permission actions never request a caption session. */
 internal data class MainSetupState(
     val isVisible: Boolean = false,
-    val modelStage: ModelSetupStage? = null,
-    val modelMessage: String? = null,
-    val downloadedBytes: Long = 0,
-    val totalBytes: Long = 0,
-    val currentFile: String? = null,
     val audioPermissionAction: AudioPermissionAction = AudioPermissionAction.GRANTED,
     val overlayPermissionNeeded: Boolean = false,
     val overlayPermissionRequired: Boolean = true,
-    val cloudRelayAvailable: Boolean? = null,
-    val modelTask: CaptionTask = CaptionTask.TRANSLATE
+    val cloudRelayAvailable: Boolean = false,
 ) {
     val totalSteps: Int get() = if (overlayPermissionRequired) 3 else 2
     val completedSteps: Int get() =
         (if (audioPermissionAction == AudioPermissionAction.GRANTED) 1 else 0) +
         (if (overlayPermissionRequired && !overlayPermissionNeeded) 1 else 0) +
-        (if (cloudRelayAvailable ?: (modelStage == ModelSetupStage.READY)) 1 else 0)
+        (if (cloudRelayAvailable) 1 else 0)
     val remainingSteps: Int get() = totalSteps - completedSteps
     val isComplete: Boolean get() = remainingSteps == 0
     val nextStep: SetupStep? get() = when {
         !isVisible -> null
-        cloudRelayAvailable == false -> SetupStep.CLOUD_RELAY
+        !cloudRelayAvailable -> SetupStep.CLOUD_RELAY
         audioPermissionAction != AudioPermissionAction.GRANTED -> SetupStep.AUDIO_PERMISSION
         overlayPermissionRequired && overlayPermissionNeeded -> SetupStep.OVERLAY_PERMISSION
-        cloudRelayAvailable == null && modelStage != ModelSetupStage.READY -> SetupStep.MODELS
         else -> null
     }
-
-    val canPrepareModels: Boolean get() =
-        modelStage == ModelSetupStage.NOT_DOWNLOADED || modelStage == ModelSetupStage.ERROR
-    val canCancelModelPreparation: Boolean get() = modelStage == ModelSetupStage.DOWNLOADING
-    val canResumeModelPreparation: Boolean get() = canPrepareModels && downloadedBytes > 0
-    val downloadProgress: Float? get() = if (totalBytes > 0)
-        (downloadedBytes.toDouble() / totalBytes).coerceIn(0.0, 1.0).toFloat() else null
 }
 
 internal fun MainUiState.setupState(
@@ -48,15 +31,8 @@ internal fun MainUiState.setupState(
     audioPermissionSettingsRequired: Boolean = false
 ): MainSetupState {
     if (runtime.running || runtime.stopping || startPending) return MainSetupState()
-    val model = selectedOfflineModel
-    val stage = model.stage.takeUnless { usesOpenAi }
     return MainSetupState(
         isVisible = true,
-        modelStage = stage,
-        modelMessage = model.message.takeIf { stage != null && stage != ModelSetupStage.READY },
-        downloadedBytes = if (stage == null) 0 else model.downloadedBytes.coerceAtLeast(0),
-        totalBytes = if (stage == null) 0 else model.totalBytes.coerceAtLeast(0),
-        currentFile = model.currentFile.takeIf { stage == ModelSetupStage.DOWNLOADING },
         audioPermissionAction = when {
             micPermissionGranted -> AudioPermissionAction.GRANTED
             audioPermissionSettingsRequired -> AudioPermissionAction.OPEN_SETTINGS
@@ -64,7 +40,6 @@ internal fun MainUiState.setupState(
         },
         overlayPermissionNeeded = overlayPermissionRequired && !overlayPermissionGranted,
         overlayPermissionRequired = overlayPermissionRequired,
-        cloudRelayAvailable = onlineAvailable.takeIf { usesOpenAi },
-        modelTask = settings.task
+        cloudRelayAvailable = onlineAvailable,
     )
 }

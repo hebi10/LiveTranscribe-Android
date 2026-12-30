@@ -42,10 +42,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.charles.livecaptionn.overlay.popupOpacity
-import com.charles.livecaptionn.overlay.supportsPairedOriginal
 import com.charles.livecaptionn.settings.CaptionDisplayMode
 import com.charles.livecaptionn.settings.CaptionPlacement
-import com.charles.livecaptionn.settings.CaptionProcessingEngine
 import com.charles.livecaptionn.settings.CaptionSettings
 import com.charles.livecaptionn.settings.CaptionTask
 
@@ -54,14 +52,12 @@ internal data class PreviewText(val primary: String, val original: String?, val 
 internal fun CaptionSettings.previewText(placement: CaptionPlacement): PreviewText {
     val bubble = placement == CaptionPlacement.BUBBLE
     val translate = task == CaptionTask.TRANSLATE
-    val japanese = sourceLanguageCode == "ja" && !(translate && processingEngine == CaptionProcessingEngine.OPENAI)
+    val japanese = sourceLanguageCode == "ja" && !translate
     val sentence = if (japanese) "もうすぐ山を越えます。" else "We're crossing the mountains."
     val focusCaption = readingFocusMode && (bubble || captionDisplayMode == CaptionDisplayMode.CAPTIONS)
-    val includeOriginal = supportsPairedOriginal() && !focusCaption &&
-        (if (bubble) bubbleShowOriginal else showOriginal)
     return PreviewText(
         if (translate) "이제 산을 넘어갑니다." else sentence,
-        sentence.takeIf { includeOriginal },
+        null,
         if (bubble) bubbleTextSizeSp else textSizeSp,
         if (placement == CaptionPlacement.POPUP) popupOpacity(overlayOpacity, focusCaption) else 1f
     )

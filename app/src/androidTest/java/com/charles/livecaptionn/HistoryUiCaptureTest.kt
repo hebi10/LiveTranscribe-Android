@@ -4,11 +4,7 @@ import android.content.ClipDescription
 import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -20,10 +16,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.data.TranscriptEntry
@@ -34,7 +28,6 @@ import com.charles.livecaptionn.ui.historyClipData
 import com.charles.livecaptionn.ui.l10n.UiStringsProvider
 import com.charles.livecaptionn.ui.theme.CaptionFrameTheme
 import java.io.File
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,27 +43,24 @@ class HistoryUiCaptureTest {
     @get:Rule val compose = createComposeRule()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
-    @Test fun emptyHistoryShowsLocalPolicyAndOnlyTogglesFutureSaving() {
+    @Test fun emptyLegacyHistoryCannotEnableNewRecordings() {
         val file = File(instrumentation.targetContext.cacheDir, "history-empty-${System.nanoTime()}.json")
         val store = TranscriptHistoryStore(file, forTesting = true)
-        val saving = MutableStateFlow(false)
         compose.setContent {
             UiStringsProvider {
                 CaptionFrameTheme(darkTheme = true) {
-                    HistoryScreen(store, saving, onHistorySavingChange = { saving.value = it }, onBack = {})
+                    HistoryScreen(store, onBack = {})
                 }
             }
         }
-        val toggle = compose.onNodeWithText("이 기기에만 저장")
-        toggle.assertIsEnabled().assertIsOff().assertHeightIsAtLeast(48.dp)
-        compose.onNodeWithText("최대 500개, 꺼도 기존 기록 유지").performScrollTo().assertIsDisplayed()
-        val list = compose.onNode(hasScrollToIndexAction())
-        list.performScrollToNode(hasText("저장된 기록이 없습니다"))
-        compose.onNodeWithText("저장된 기록이 없습니다").assertIsDisplayed()
+        compose.waitUntil(timeoutMillis = 10_000) {
+            runCatching {
+                compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("저장된 기록이 없습니다"))
+                compose.onNodeWithText("저장된 기록이 없습니다").assertIsDisplayed()
+            }.isSuccess
+        }
+        compose.onNodeWithText("이 기기에만 저장").assertDoesNotExist()
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
-        list.performScrollToNode(hasText("이 기기에만 저장"))
-        toggle.performClick().assertIsOn()
-        toggle.performClick().assertIsOff()
         assertTrue(runBlocking { store.getAll().isEmpty() })
     }
 
@@ -120,16 +110,10 @@ class HistoryUiCaptureTest {
         val output = File(context.getExternalFilesDir(null), "history-qa-captures")
         assertTrue(output.isDirectory || output.mkdirs())
         val darkMode = mutableStateOf(false)
-        val saving = MutableStateFlow(true)
         compose.setContent {
             UiStringsProvider {
                 CaptionFrameTheme(darkTheme = darkMode.value) {
-                    HistoryScreen(
-                        historyStore = store,
-                        historySavingEnabled = saving,
-                        onHistorySavingChange = { saving.value = it },
-                        onBack = {}
-                    )
+                    HistoryScreen(historyStore = store, onBack = {})
                 }
             }
         }
@@ -156,7 +140,7 @@ class HistoryUiCaptureTest {
         compose.waitForIdle()
         capture(output, "qa-13-history-list-dark.png")
 
-        compose.onNodeWithText("이 기기에만 저장").performScrollTo().performClick().assertIsOff()
+        compose.onNodeWithText("이 기기에만 저장").assertDoesNotExist()
         compose.onNode(hasSetTextAction()).performTextInput("another")
         compose.onNode(hasSetTextAction()).performImeAction()
         compose.onNodeWithText("검색 결과 1개 / 전체 2개").assertIsDisplayed()

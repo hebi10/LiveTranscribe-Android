@@ -8,7 +8,6 @@ import subprocess
 from pathlib import Path
 
 PACKAGE = "com.hebi.livetranslate.debug"
-MODEL_BYTES = 2_120_095_795
 RESERVE_BYTES = 16 * 1024 * 1024
 
 
@@ -42,8 +41,7 @@ def build_report(properties, free_kb, installed, apk_hash=None):
     virtual = properties.get("ro.kernel.qemu") == "1" or properties.get("ro.hardware", "").lower() in (
         "ranchu", "goldfish", "vbox86")
     available = free_kb * 1024 if free_kb is not None else None
-    required = MODEL_BYTES + RESERVE_BYTES
-    sufficient = available >= required if available is not None else None
+    sufficient = available >= RESERVE_BYTES if available is not None else None
     return {
         "scope": "QA-REAL-01-A/read-only-prerequisites",
         "package": PACKAGE,
@@ -51,19 +49,19 @@ def build_report(properties, free_kb, installed, apk_hash=None):
         "arm64Supported": arm64,
         "emulatorDetected": virtual,
         "availableStorageBytes": available,
-        "initialModelAndReserveBytes": required,
-        "initialModelSpaceSufficient": sufficient,
+        "storageReserveBytes": RESERVE_BYTES,
+        "reserveSpaceSufficient": sufficient,
         "debugAppInstalled": installed,
         "debugApkSha256": apk_hash,
         "candidateReadyForManualQA": sdk is not None and sdk >= 29 and arm64 and not virtual
         and sufficient is True and installed,
         "actualPhysicalDeviceConfirmed": False,
-        "offlineModelVerified": None,
+        "onlineRelayVerified": None,
         "speechRecognitionVerified": None,
         "firstTranslationVerified": None,
         "secondAiCorrectionVerified": None,
         "playReleaseApproved": False,
-        "limitations": "Preflight only. Physical identity, downloaded model SHA and actual translations require direct manual confirmation. Partial downloads can require less free space."
+        "limitations": "Preflight only. Physical identity, relay connectivity and actual translations require direct manual confirmation."
     }
 
 

@@ -32,7 +32,6 @@ import androidx.core.content.ContextCompat
 import com.charles.livecaptionn.LiveCaptionApp
 import com.charles.livecaptionn.MainActivity
 import com.charles.livecaptionn.R
-import com.charles.livecaptionn.models.OfflineModelPack
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.settings.TranslationDuration
 import kotlinx.coroutines.CoroutineScope
@@ -55,8 +54,6 @@ internal val comicSourceChoices = linkedMapOf(RecognitionLanguages.AUTO to "자�
 internal data class ComicStatus(
     val active: Boolean = false,
     val source: String = RecognitionLanguages.AUTO,
-    val online: Boolean = false,
-    val personalKey: Boolean = false,
     val duration: TranslationDuration = TranslationDuration.DEFAULT,
     val message: String = "",
     val stop: ComicStop? = null,
@@ -69,16 +66,15 @@ internal object ComicSession {
     val appVisible = MutableStateFlow(false)
     val active get() = status.value.active
 
-    fun start(context: Context, source: String, online: Boolean, personalKey: Boolean,
-              duration: TranslationDuration, permission: Intent, book: ComicBookOptions) {
+    fun start(context: Context, source: String, duration: TranslationDuration, permission: Intent,
+              book: ComicBookOptions) {
         if (active) return
-        val selected = ComicStatus(active = true, source = source, online = online,
-            personalKey = personalKey, duration = duration, book = book, message = "만화 앱으로 이동해 주세요.")
+        val selected = ComicStatus(active = true, source = source, duration = duration, book = book,
+            message = "만화 앱으로 이동해 주세요.")
         status.value = selected
         try {
             ContextCompat.startForegroundService(context, Intent(context, ComicService::class.java)
-                .putExtra("language", source).putExtra("online", online)
-                .putExtra("personalKey", personalKey).putExtra("projection", permission))
+                .putExtra("language", source).putExtra("projection", permission))
         } catch (_: RuntimeException) {
             status.value = selected.copy(active = false, book = ComicBookOptions(),
                 message = "화면 공유를 시작하지 못했습니다. 다시 시도해 주세요.")
@@ -113,7 +109,6 @@ internal class ComicService : Service() {
     private val visible get() = sourceVisible && !ComicSession.appVisible.value
     private var frames: ComicFrames? = null
     private var ocr: ComicOcr? = null
-    private var local = false
     private var ending = false
     private var registered = false
     private var sourceVisible = true
@@ -165,7 +160,7 @@ internal class ComicService : Service() {
         }
         renderControls()
         when {
-            authBlocked -> status("공유를 종료하고 앱에서 인증과 온라인 번역 설정을 확인해 주세요.")
+            authBlocked -> status("번역 요청이 거부되었습니다. 공유를 종료한 뒤 다시 시도해 주세요.")
             clock.paused -> status("번역을 일시정지했습니다. 화면 공유는 유지됩니다.")
             visible -> status("스크롤을 멈추면 말풍선을 번역합니다.")
             frames?.isReadingHint(ComicSession.status.value.message) != true ->
@@ -294,14 +289,11 @@ internal class ComicService : Service() {
             val session = ComicSession.status.value
             val runtime = app.runtimeStore.state.value
             check(session.active && session.source in comicSourceChoices && session.source == intent.getStringExtra("language"))
-            check(session.online == intent.getBooleanExtra("online", false))
-            check(session.personalKey == intent.getBooleanExtra("personalKey", false))
             check(!runtime.running && !runtime.stopping && Settings.canDrawOverlays(this))
-            if (session.online && !app.cloudCaptionClient.accepts(session.personalKey)) {
-                end("온라인 번역 설정이 바뀌었습니다. 다시 동의해 주세요.")
+            if (!app.cloudCaptionClient.isAvailable) {
+                end("번역 서버가 설정되지 않았습니다. 앱을 업데이트해 주세요.")
                 return START_NOT_STICKY
             }
-            check(session.online || (!session.personalKey && app.offlineModels.isReady(OfflineModelPack.COMIC)))
             check(getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true)
             val token = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("projection", Intent::class.java)
                 else @Suppress("DEPRECATION") intent.getParcelableExtra<Intent>("projection")
@@ -336,13 +328,8 @@ internal class ComicService : Service() {
             ::chooseRegion, { frames?.showOriginal(it) })
         controls = toolbar
         val recognizer = ComicOcr(session.source).also { ocr = it }
-        local = !session.online
-        val translator = if (session.online) {
-            ComicTranslation(online = true, source = session.source) { language, texts ->
-                app.cloudCaptionClient.translateComic(language, texts, session.personalKey)
-            }
-        } else {
-            offlineComicTranslation(scope, app.translationRepository, session.source)
+        val translator = ComicTranslation(session.source) { language, texts ->
+            app.cloudCaptionClient.translateComic(language, texts)
         }
         frames = ComicFrames(scope, input, recognizer::read, translator, overlay, ::status, { end(it) },
             controlBounds = toolbar::bounds,
@@ -432,7 +419,6 @@ internal class ComicService : Service() {
         }
         projection = null
         if (registered) unregisterReceiver(stopReceiver)
-        if (local) app.translationRepository.close()
         val detail = if (stopped.reason == ComicStopReason.APP) "" else message
         ComicSession.status.value = ComicSession.status.value.copy(active = false, message = detail, stop = stopped,
             book = ComicBookOptions())

@@ -17,8 +17,11 @@ class MonetizationContractTests(unittest.TestCase):
         self.assertIn("status == AdFreeStatus.INACTIVE", policy)
         home = (APP / "ui/MainScreen.kt").read_text()
         self.assertIn("HomeAdBanner(visible = true)", home)
-        self.assertIn("ModelSetupStage.CHECKING", home)
-        self.assertIn("ModelSetupStage.DOWNLOADING", home)
+        self.assertIn("AdPlacementPolicy.canShowHomeBanner(", home)
+        self.assertIn("comic.active || imageState.running || !ui.canShowHomeOffer(startPending) || showPreparation",
+                      " ".join(home.split()))
+        state = (APP / "ui/MainUiState.kt").read_text()
+        self.assertIn("!startPending && !runtime.running && !runtime.stopping", " ".join(state.split()))
         for f in list((APP / "overlay").glob("*.kt")) + list((APP / "speech").glob("*.kt")):
             self.assertNotIn("com.google.android.libraries.ads.mobile.sdk.", f.read_text())
             self.assertNotIn("com.android.billingclient.api.", f.read_text())

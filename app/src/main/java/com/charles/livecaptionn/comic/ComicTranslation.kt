@@ -1,36 +1,14 @@
 package com.charles.livecaptionn.comic
 
 import com.charles.livecaptionn.settings.RecognitionLanguages
-import com.charles.livecaptionn.translation.TranslationRepository
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 internal class ComicRateLimited(
     val retryAllowed: Boolean = true,
     val retryAfterMs: Long = 0L,
 ) : java.io.IOException()
-
-internal fun offlineComicTranslation(
-    scope: CoroutineScope, repository: TranslationRepository, source: String
-): ComicTranslation {
-    // The same serial native worker will reuse the model for the first confirmed page.
-    scope.launch {
-        try {
-            repository.prewarm(source, "ko")
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // The first real request retries loading and reports any persistent error.
-        }
-    }
-    return ComicTranslation(online = false, source = source) { language, texts ->
-        listOf(repository.translateComic(texts.single(), language))
-    }
-}
 
 // The relay limits each request, not the number of bubbles on a page.
 private fun comicParts(text: String): List<String> {
@@ -52,8 +30,7 @@ private fun comicParts(text: String): List<String> {
     return parts
 }
 
-private fun comicBatches(pieces: List<Piece>, online: Boolean): List<List<Piece>> {
-    if (!online) return pieces.chunked(1)
+private fun comicBatches(pieces: List<Piece>): List<List<Piece>> {
     val batches = mutableListOf<List<Piece>>()
     var start = 0
     var chars = 0
@@ -115,7 +92,6 @@ private fun unchanged(original: String, result: String): Boolean {
 }
 
 internal class ComicTranslation(
-    private val online: Boolean,
     private val source: String,
     private val translate: suspend (language: String, texts: List<String>) -> List<String>,
 ) {
@@ -161,7 +137,7 @@ internal class ComicTranslation(
                     return@mapIndexed cached
                 }
             }
-            val cue = if (online && languages.getOrNull(i - 1) == language)
+            val cue = if (languages.getOrNull(i - 1) == language)
                 dialogueCue(language, block.text, blocks[i - 1].text) else null
             comicParts(block.text).map { Piece(language, it, cue) }
         }
@@ -204,13 +180,13 @@ internal class ComicTranslation(
         var requested = 0
         val missing = pieces.filterNot { it in page }.groupBy { it.language }
         for ((language, items) in missing) {
-            for (batch in comicBatches(items, online)) {
+            for (batch in comicBatches(items)) {
                 currentCoroutineContext().ensureActive()
                 val chunk = batch.map { it.text }
                 val results = try {
                     translate(language, chunk)
                 } catch (busy: ComicRateLimited) {
-                    if (!online || retried || !busy.retryAllowed || busy.retryAfterMs > 0) throw busy
+                    if (retried || !busy.retryAllowed || busy.retryAfterMs > 0) throw busy
                     retried = true
                     delay(1_250L)
                     translate(language, chunk)
@@ -240,7 +216,7 @@ internal class ComicTranslation(
             // A failed/cancelled refresh must not poison the previous good translation.
             page.forEach { (piece, translated) -> memory.put(piece.key, translated) }
         }
-        // A file only needs the final layout, even when local translation returns one line at a time.
+        // Image export and refresh publish only the final layout.
         if (refresh || !progressive) publish()
         val retained = numeric + parts.count { it.isNotEmpty() && original(it) }
         return ComicResult(requested, published, blocks.size - published - retained, retained,

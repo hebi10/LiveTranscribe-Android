@@ -13,36 +13,15 @@ import com.charles.livecaptionn.data.CaptionProfileRepository
 import com.charles.livecaptionn.data.SettingsDataStore
 import com.charles.livecaptionn.data.SettingsRepository
 import com.charles.livecaptionn.data.TranscriptHistoryStore
-import com.charles.livecaptionn.data.HistoryRecordingGate
-import kotlinx.coroutines.flow.first
 import com.charles.livecaptionn.service.CaptionRuntimeStore
-import com.charles.livecaptionn.speech.LocalQwenSttClient
-import com.charles.livecaptionn.models.OfflineModelStore
-import com.charles.livecaptionn.translation.LocalTranslationRepository
-import com.charles.livecaptionn.translation.TranslationRepository
-import com.charles.livecaptionn.translation.TranslationModelSetup
-import com.charles.livecaptionn.speech.OfflineSpokenLanguageIdentifier
-import java.io.File
 
 class AppContainer(context: Context) {
     val settingsRepository: SettingsRepository = SettingsDataStore(context.applicationContext)
-    val cloudCaptionClient = CloudCaptionClient(context.applicationContext)
+    val cloudCaptionClient = CloudCaptionClient()
     val runtimeStore = CaptionRuntimeStore()
-    val offlineModels = OfflineModelStore(File(context.noBackupFilesDir, "ai-models"))
-    val translationRepository: TranslationRepository = LocalTranslationRepository {
-        offlineModels.requireReadyFile("hymt_model", com.charles.livecaptionn.models.OfflineModelPack.COMIC)
-    }
-    val translationModels = TranslationModelSetup(offlineModels)
-    val languageIdentifier = OfflineSpokenLanguageIdentifier(context.applicationContext)
     val transcriptHistory = TranscriptHistoryStore(context.applicationContext)
-    val historyRecordingGate = HistoryRecordingGate(
-        readEnabled = { settingsRepository.settingsFlow.first().saveHistory },
-        persistEnabled = { enabled -> settingsRepository.update { it.copy(saveHistory = enabled) } }
-    )
     val captionProfiles: CaptionProfileRepository = FileCaptionProfileRepository(context.applicationContext)
     val glossary: GlossaryRepository = FileGlossaryRepository(context.applicationContext)
-    val localQwenClient = LocalQwenSttClient(context.applicationContext,
-        File(offlineModels.rootDirectory, "qwen3-asr"))
 
     init {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
@@ -54,4 +33,3 @@ class AppContainer(context: Context) {
         }
     }
 }
-

@@ -132,7 +132,7 @@ class ComicImageBatchTest {
     @Test fun exportWaitsForTheWholePageAndReusesTranslationsAcrossImages() = runTest {
         val blocks = (1..18).map { ComicBlock("Hello $it", it, 10, it + 1, 22) }
         val requests = mutableListOf<Int>()
-        val translation = ComicTranslation(true, "en") { _, texts ->
+        val translation = ComicTranslation("en") { _, texts ->
             requests += texts.size
             texts.map { "번역 $it" }
         }

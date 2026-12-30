@@ -1,19 +1,16 @@
 package com.charles.livecaptionn
 
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.settings.AudioSource
 import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.ui.CaptionStartGate
-import com.charles.livecaptionn.ui.MainUiState
-import com.charles.livecaptionn.ui.OnlineConnectionSettings
 import com.charles.livecaptionn.ui.OpenAiStartConsent
 import com.charles.livecaptionn.ui.theme.CaptionFrameTheme
 import org.junit.Assert.assertFalse
@@ -28,27 +25,10 @@ class FreeRelayConsentTest {
     @get:Rule val compose = createComposeRule()
     private val gate = CaptionStartGate()
 
-    @Test fun inputRequiresAValidShapeAndExplicitSaveEvenWithoutARelay() {
-        var saved = false
-        val sample = "s" + "k-" + "fixture".repeat(4)
-        compose.setContent {
-            CaptionFrameTheme(darkTheme = false) {
-                androidx.compose.foundation.layout.Column {
-                    OnlineConnectionSettings(MainUiState(), enabled = true,
-                        configure = { personal, value -> saved = personal && value == sample }, remove = {})
-                }
-            }
-        }
-        compose.onNodeWithText("개인 API 키 입력").performClick()
-        compose.onNode(hasSetTextAction()).performTextInput("invalid")
-        compose.onNodeWithText("저장하고 사용").assertIsNotEnabled()
-        compose.onNodeWithText("취소").performClick()
-        compose.onNodeWithText("개인 API 키 입력").performClick()
-        compose.onNode(hasSetTextAction()).performTextInput(sample)
-        assertFalse(saved)
-        compose.onNodeWithText("저장하고 사용").performClick()
-        compose.onNode(hasSetTextAction()).assertDoesNotExist()
-        assertTrue(saved)
+    @Test fun emulatorCanPrepareTheRelayWithoutPlay() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val app = context.applicationContext as LiveCaptionApp
+        assertTrue(app.container.cloudCaptionClient.isAvailable)
     }
 
     private fun showConsent(source: AudioSource, task: CaptionTask) {
@@ -61,10 +41,10 @@ class FreeRelayConsentTest {
             }
         }
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
-        for (word in listOf("무료", "비용", "운영자", "과금", "중계 서버")) {
+        for (word in listOf("Google Play", "API 키", "오프라인", "모델 다운로드", "OpenAI에 직접")) {
             compose.onNodeWithText(word, substring = true).assertDoesNotExist()
         }
-        for (text in listOf("온라인 자막 서비스를 거쳐 OpenAI", "Google Play Integrity", "임시 설치 식별자")) {
+        for (text in listOf("온라인 자막 서비스를 거쳐 OpenAI", "임시 설치 식별자")) {
             compose.onNodeWithText(text, substring = true).performScrollTo().assertIsDisplayed()
         }
     }
@@ -78,23 +58,23 @@ class FreeRelayConsentTest {
         assertFalse(gate.takeCloudConsent())
     }
 
-    @Test fun personalVideoConsentNamesTheRecipientAndChargesWithoutPlayOrRelayIdentifiers() {
-        assertTrue(gate.begin())
-        assertTrue(gate.awaitCloudConsent(true))
-        compose.setContent {
-            CaptionFrameTheme(darkTheme = false) {
-                OpenAiStartConsent(AudioSource.SYSTEM, CaptionTask.TRANSLATE, personalKey = gate.personalKey,
-                    onAccept = { gate.acceptCloudConsent() }, onDismiss = gate::cancel)
-            }
-        }
-        for (word in listOf("OpenAI에 직접", "사용료", "다른 앱의 소리")) {
-            compose.onNodeWithText(word, substring = true).performScrollTo().assertIsDisplayed()
-        }
-        compose.onNodeWithText("Google Play", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("설치 식별자", substring = true).assertDoesNotExist()
+    @Test fun aVisibleConsentDialogCannotGrantAccessBeforeApproval() {
+        showConsent(AudioSource.MIC, CaptionTask.TRANSLATE)
+        assertTrue(gate.busy)
+        assertFalse(gate.takeCloudConsent())
+        compose.onNodeWithText("취소").performClick()
+        assertFalse(gate.busy)
+    }
+
+    @Test fun systemAudioConsentExpiresAfterUseAndCannotSurviveRecreation() {
+        showConsent(AudioSource.SYSTEM, CaptionTask.TRANSLATE)
         compose.onNodeWithText("동의하고 시작").performClick()
-        assertTrue(gate.takeCloudConsent(true))
-        assertFalse(gate.takeCloudConsent(true))
+        assertFalse(CaptionStartGate(gate.savedStage).takeCloudConsent())
+        assertTrue(gate.takeCloudConsent())
+        assertFalse(gate.takeCloudConsent())
+        gate.cancel()
+        assertTrue(gate.begin())
+        assertFalse(gate.takeCloudConsent())
     }
 
     @Test fun microphoneConsentAppliesToOnlyOneRequestedTranscription() {

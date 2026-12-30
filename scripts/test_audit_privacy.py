@@ -13,16 +13,13 @@ class PrivacyAuditTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         source = Path(__file__).resolve().parents[1]
         for relative in (
-            "scripts/audit_privacy.py", "scripts/prepare_language_id.py",
+            "scripts/audit_privacy.py",
             "app/src/main/java/com/charles/livecaptionn/monetization/PurchaseVerifier.kt",
             "app/src/main/java/com/charles/livecaptionn/monetization/MonetizationPolicy.kt",
             "app/src/main/java/com/charles/livecaptionn/monetization/HomeAdBanner.kt",
             "app/build.gradle.kts", "app/src/main/AndroidManifest.xml",
             "app/src/main/res/xml/data_extraction_rules.xml",
             "app/src/main/java/com/charles/livecaptionn/data/TranscriptHistoryStore.kt",
-            "app/src/main/java/com/charles/livecaptionn/speech/OfflineSpokenLanguageIdentifier.kt",
-            "app/src/main/java/com/charles/livecaptionn/speech/LanguageRecommendationTracker.kt",
-            "app/src/main/java/com/charles/livecaptionn/translation/TranslationModelSetup.kt",
         ):
             target = self.root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -58,13 +55,13 @@ class PrivacyAuditTest(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("isolated package", result.stderr)
 
-    def test_fixed_model_get_transport_is_permitted(self):
+    def test_even_read_only_model_transport_is_rejected(self):
         path = self.root / "app/src/main/java/com/charles/livecaptionn/models/ModelDownloadTransport.kt"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('import java.net.URL\nimport javax.net.ssl.HttpsURLConnection\n'
                         'connection.requestMethod = "GET"\nconnection.doOutput = false\n')
         result = self.audit()
-        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertNotEqual(0, result.returncode, result.stderr)
 
     def test_model_transport_cannot_send_request_body(self):
         path = self.root / "app/src/main/java/com/charles/livecaptionn/models/ModelDownloadTransport.kt"
@@ -174,35 +171,23 @@ class PrivacyAuditTest(unittest.TestCase):
             source + '\nval other = "wss://api.openai.com/v1/realtime"\n',
             source + '\nval extra = Request.Builder().url(other)\n',
             source.replace("followRedirects(false)", "followRedirects(true)"),
-            source.replace("X-Play-Integrity", "Unused"),
+            source + '\nval proof = "X-Play-Integrity"\n',
+            source.replace("X-Installation-Id", "Unused"),
         ):
             path.write_text(modified, encoding="utf-8")
             result = self.audit()
             self.assertNotEqual(0, result.returncode, result.stderr)
             self.assertIn("relay", result.stderr)
 
-    def test_personal_route_is_limited_to_fixed_provider_endpoints(self):
-        path = Path("app/src/main/java/com/charles/livecaptionn/cloud/PersonalOpenAiTransport.kt")
-        source = (Path(__file__).resolve().parents[1] / path).read_text(encoding="utf-8")
-        path = self.root / path
+    def test_translation_never_depends_on_play_or_local_models(self):
+        path = self.root / "app/src/main/java/com/charles/livecaptionn/cloud/CloudCaptionClient.kt"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(source, encoding="utf-8")
-        self.assertEqual(0, self.audit().returncode)
-        for modified in (
-            source.replace("api.openai.com", "example.org"),
-            source.replace("/v1/responses", "/v1/uploads"),
-            source.replace("wss://", "ws://"),
-            source + '\nval extra = Request.Builder().url(other)\n',
-            source + '\nval origin = BuildConfig.CAPTION_RELAY_ORIGIN\n',
-            source + '\nval id = "X-Play-Integrity"\n',
-            source + '\nimport android.graphics.Bitmap\n',
-            source + '\nval other = OkHttpClient.Builder()\n',
-            source.replace('put("store", false)', 'put("store", true)'),
-        ):
-            path.write_text(modified, encoding="utf-8")
+        for forbidden in ("BillingIntegrityProof", "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER",
+                          "OfflineModelStore", "PersonalOpenAiTransport", "LocalQwenSttClient"):
+            path.write_text("val dependency = " + forbidden, encoding="utf-8")
             self.assertNotEqual(0, self.audit().returncode)
 
-    def test_credential_use_is_local_to_the_personal_transport(self):
+    def test_no_personal_credential_use(self):
         path = self.root / "app/src/main/java/com/charles/livecaptionn/Outside.kt"
         path.write_text("val header = store.personalCredential()", encoding="utf-8")
         self.assertNotEqual(0, self.audit().returncode)

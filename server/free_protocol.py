@@ -85,6 +85,7 @@ class AudioInput:
         self.bytes_left = 2 * PCM_RATE
         self.frames_left = 2 * FRAME_RATE
         self.turn = 0
+        self.total_bytes = 0
         self.closed = False
 
     def accept(self, event: dict) -> dict:
@@ -114,6 +115,7 @@ class AudioInput:
                 self.turn += size
                 if self.turn > 13 * PCM_RATE:
                     raise RelayError("config")
+            self.total_bytes += size
             return {"type": self.append, "audio": audio}
         if event.keys() != {"type"}:
             raise RelayError("config")
