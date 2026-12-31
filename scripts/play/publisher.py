@@ -310,6 +310,8 @@ class Publisher:
                 if not any(release.get('status') == status and str(code) in [str(value) for value in release.get('versionCodes', [])]
                            for release in result.get('releases', [])):
                     raise ReleaseError('release absent')
+        except PlayApiError:
+            raise
         except ReleaseError:
             raise ReleaseError('Play edit committed but fresh readback failed; inspect Console before retrying') from None
         return {'package': PACKAGE, 'track': track, 'versionCode': code,
@@ -322,26 +324,59 @@ class Publisher:
         if release_status not in ('draft', 'completed'):
             raise ReleaseError('Only draft or completed test releases are supported')
         code = version_code(code)
-        with self.edit() as edit:
-            used = self.used_versions(edit)
-            if code in used:
-                raise ReleaseError(f'versionCode {code} is already used; allocate a fresh version before building')
-            if code <= max(used | {MIN_VERSION - 1}):
-                raise ReleaseError('Version allocation is stale; allocate above every current Play artifact and rebuild before uploading')
-            bundle_bytes = Path(bundle).read_bytes()
-            bundle_hash = hashlib.sha256(bundle_bytes).hexdigest()
-            uploaded = self.request('POST', edit + '/bundles?uploadType=media', bundle_bytes, 'application/octet-stream')
-            if version_code(uploaded['versionCode']) != code:
-                raise ReleaseError('Uploaded bundle versionCode does not match the allocated version')
-            uploaded_hash = uploaded.get('sha256')
-            if not isinstance(uploaded_hash, str) or not re.fullmatch(r'[a-fA-F0-9]{64}', uploaded_hash) or uploaded_hash.lower() != bundle_hash:
-                raise ReleaseError('Uploaded bundle SHA-256 is missing, invalid or does not match the local AAB; release was not committed')
-            self.request('PUT', edit + '/tracks/internal', {'track': 'internal', 'releases': [
-                {'name': f'1.3.1 ({code})', 'versionCodes': [str(code)], 'status': release_status}]})
-            self.commit(edit, changes_not_sent_for_review)
-        result = self.verify_track(track, code, release_status)
-        result['uploadedBundleSHA256'] = bundle_hash
-        return result
+        stage = 'preflight'
+        bundle_hash = None
+
+        def mark(name):
+            nonlocal stage
+            stage = name
+
+        try:
+            with self.edit() as edit:
+                used = self.used_versions(edit)
+                if code in used:
+                    raise ReleaseError(f'versionCode {code} is already used; allocate a fresh version before building')
+                if code <= max(used | {MIN_VERSION - 1}):
+                    raise ReleaseError('Version allocation is stale; allocate above every current Play artifact and rebuild before uploading')
+                bundle_bytes = Path(bundle).read_bytes()
+                bundle_hash = hashlib.sha256(bundle_bytes).hexdigest()
+                mark('upload')
+                uploaded = self.request('POST', edit + '/bundles?uploadType=media', bundle_bytes, 'application/octet-stream')
+                if version_code(uploaded['versionCode']) != code:
+                    raise ReleaseError('Uploaded bundle versionCode does not match the allocated version')
+                uploaded_hash = uploaded.get('sha256')
+                if not isinstance(uploaded_hash, str) or not re.fullmatch(r'[a-fA-F0-9]{64}', uploaded_hash) or uploaded_hash.lower() != bundle_hash:
+                    raise ReleaseError('Uploaded bundle SHA-256 is missing, invalid or does not match the local AAB; release was not committed')
+                mark('track')
+                self.request('PUT', edit + '/tracks/internal', {'track': 'internal', 'releases': [
+                    {'name': f'1.3.1 ({code})', 'versionCodes': [str(code)], 'status': release_status}]})
+                self.commit(edit, changes_not_sent_for_review, stage_callback=mark)
+            mark('readback')
+            result = self.verify_track(track, code, release_status)
+            result['uploadedBundleSHA256'] = bundle_hash
+            return result
+        except (ReleaseError, KeyError, TypeError, OSError, ValueError, AttributeError) as error:
+            if not isinstance(error, ReleaseError):
+                error = ReleaseError('Invalid deployment input or API response')
+            error.stage = stage
+            error.observation = 'not_needed'
+            if stage in ('commit', 'readback'):
+                error.observation = self.observe_internal(code, bundle_hash, release_status)
+            raise error from None
+
+    def observe_internal(self, code, digest, status):
+        """Use a fresh edit for reads only. Never submit a second commit."""
+        try:
+            with self.edit() as edit:
+                bundles = self.request('GET', edit + '/bundles')['bundles']
+                track = self.request('GET', edit + '/tracks/internal')
+                matches = any(str(b['versionCode']) == str(code) and b['sha256'].lower() == digest
+                              for b in bundles)
+                active = any(r.get('status') == status and str(code) in map(str, r.get('versionCodes', []))
+                             for r in track.get('releases', []))
+                return 'track_and_hash_match' if matches and active else 'not_confirmed'
+        except (ReleaseError, KeyError, TypeError, OSError, ValueError, AttributeError):
+            return 'read_unavailable'
 
     def probe_draft_alpha_validation(self, code, release):
         """Diagnose a rejected completed alpha release without committing any changes."""
@@ -488,6 +523,18 @@ class Publisher:
             ) from None
 
 
+def failure_receipt(error, code):
+    stage = getattr(error, 'stage', 'preflight')
+    record = dict(package=PACKAGE, track='internal', versionCode=code,
+                  stage=stage, status='deployment_failed', retry='manual_review_only',
+                  commitOutcome='unconfirmed' if stage in ('commit', 'readback') else 'not_attempted',
+                  observation=getattr(error, 'observation', 'not_needed'))
+    if isinstance(error, PlayApiError):
+        record.update(httpStatus=error.http_status, apiStatus=error.api_status,
+                      reason=error.safe_reason or error.validation_issue)
+    return record
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--report', type=Path)
@@ -547,6 +594,12 @@ def main():
         return 0
     except (ReleaseError, KeyError, OSError, RuntimeError) as error:
         message = str(error) if isinstance(error, RuntimeError) else 'Release input or API response is invalid'
+        if args.command == 'deploy':
+            result = failure_receipt(error, args.version_code)
+            if args.report:
+                args.report.parent.mkdir(parents=True, exist_ok=True)
+                args.report.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
+            print(json.dumps(result))
         if args.command in ('inspect', 'allocate-first', 'initialize'):
             result = {'package': PACKAGE, 'status': 'api_preflight_blocked', 'deployment': 'not_attempted'}
             if args.command != 'inspect':

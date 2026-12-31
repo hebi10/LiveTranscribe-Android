@@ -79,6 +79,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PLAY_REQUESTED_MODE: ${{ inputs.mode }}
         run: python3 scripts/play/source.py
+      - name: Recheck exact-source screen QA before any signed AAB
+        if: steps.source.outputs.release_mode != 'check'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: python3 scripts/release_checks.py "$SOURCE_SHA"
 
   gates:
     needs: source

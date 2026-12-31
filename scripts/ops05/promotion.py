@@ -6,6 +6,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from release_checks import valid_batch
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -48,7 +51,7 @@ def parse_request(env):
     sha = env.get("EXPECTED_MAIN_SHA", "")
     require(bool(re.fullmatch("[a-f0-9]{40}", sha)) and env.get("GITHUB_SHA") == sha,
             "Approved main SHA does not match the selected workflow")
-    require(bool(re.fullmatch(r"20\d{2}-\d{2}-\d{2}-[A-Za-z0-9-]{2,48}", env.get("BATCH_ID", ""))),
+    require(valid_batch(env.get("BATCH_ID", "")),
             "KST release batch ID is missing or malformed")
     package = env.get("APP_PACKAGE", "")
     require(bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", package)),

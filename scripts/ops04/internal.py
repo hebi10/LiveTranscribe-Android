@@ -7,6 +7,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from release_checks import valid_batch
 import xml.etree.ElementTree as ET
 
 ANDROID = "{http://schemas.android.com/apk/res/android}"
@@ -60,7 +63,7 @@ def guard():
     require(env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get("GITHUB_REF") == "refs/heads/main", "Manual main-only dispatch required")
     require(full_sha(source) and source == env.get("GITHUB_SHA"), "Approved source SHA differs from workflow SHA")
-    require(bool(re.fullmatch(r"20\d{2}-\d{2}-\d{2}-[a-z0-9-]{2,48}", batch)), "Invalid release batch")
+    require(valid_batch(batch), "Invalid release batch")
     # Actions run IDs are not Android versionCodes; GitHub now returns 11+ digit IDs.
     require(bool(re.fullmatch(r"[1-9][0-9]{0,18}", run_id))
             and int(run_id) <= 2**63 - 1, "Invalid source run ID")

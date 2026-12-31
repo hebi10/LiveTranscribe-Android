@@ -33,7 +33,7 @@ on:
         type: string
         required: true
       batch_id:
-        description: 'Asia/Seoul batch ID (YYYY-MM-DD-app)'
+        description: 'KST YYYY-MM-DD + hyphen + 2..48 lowercase letters, digits or hyphens (2026-12-31-live-01)'
         type: string
         required: true
       final_release_approved:

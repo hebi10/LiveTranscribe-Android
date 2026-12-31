@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'scripts/ops05/**'
+      - 'scripts/release_checks.py'
       - '.github/workflows/play-closed-release.yml'
       - '.github/workflows/ops05-safety.yml'
 permissions:

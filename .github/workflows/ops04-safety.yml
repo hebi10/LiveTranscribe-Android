@@ -5,6 +5,7 @@ on:
       - '.github/workflows/play-internal-release.yml'
       - '.github/workflows/ops04-safety.yml'
       - 'scripts/ops04/**'
+      - 'scripts/release_checks.py'
   workflow_dispatch:
 permissions:
   contents: read
