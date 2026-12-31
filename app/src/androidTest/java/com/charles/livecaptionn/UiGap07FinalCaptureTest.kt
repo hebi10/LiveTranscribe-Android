@@ -81,9 +81,14 @@ class UiGap07FinalCaptureTest {
             captures.add(fileName)
         }
 
+        // The Android 10 dark variant starts after a system reboot. Wait for the
+        // first idle frame before polling, without allocating assertion failures.
+        compose.waitForIdle()
+        instrumentation.waitForIdleSync()
         compose.waitUntil(timeoutMillis = 15_000) {
-            runCatching { compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed() }.isSuccess
+            compose.onAllNodesWithText("실시간 영상 번역").fetchSemanticsNodes().size == 1
         }
+        compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed()
         compose.onNodeWithText("자막 시작").assertIsDisplayed()
 
         // App theme defaults to DARK; toggling Android night mode alone is not a UI theme test.
@@ -146,6 +151,15 @@ class UiGap07FinalCaptureTest {
         compose.onNodeWithText("이 기기에만 저장").assertDoesNotExist()
         compose.onNodeWithText("개인 API 키", substring = true).assertDoesNotExist()
         take("settings")
+        if (!BuildConfig.GMA_ADS_ENABLED) {
+            compose.onNodeWithText("기존 구독 확인·관리").performScrollTo().assertIsDisplayed().performClick()
+            compose.onNodeWithText("이 버전에는 광고가 없습니다. 기존 구독은 자동으로 취소되지 않습니다.")
+                .performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("홈 화면의 광고를 제거합니다.", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("구매 내역 다시 확인").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("구독 관리와 취소는", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription("뒤로 가기").performClick()
+        }
         compose.onNodeWithText("자막과 화면 테마").performScrollTo().performClick()
         compose.onNodeWithText(appThemeLabel).performScrollTo().assertIsSelected()
         compose.onNodeWithContentDescription("뒤로 가기").performClick()
