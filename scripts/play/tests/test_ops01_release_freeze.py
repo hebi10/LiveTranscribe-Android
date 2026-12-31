@@ -19,8 +19,7 @@ class ManualPlayFreezeTests(unittest.TestCase):
     def test_legacy_auto_publishers_stay_disabled(self):
         for name in ["play-alpha-approved.yml","play-alpha-draft-direct.yml","play-release-01b.yml","play-ui-gap-closed.yml"]:
             with self.subTest(workflow=name):
-                text = (WORKFLOWS / name).read_text(encoding="utf-8")
-                self.assertIn("if: github.event_name == 'workflow_dispatch'", text)
+                self.assertFalse((WORKFLOWS / name).exists(), name)
 
 
 if __name__ == "__main__":

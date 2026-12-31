@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       batch_id:
-        description: 'KST release batch ID (YYYY-MM-DD-app)'
+        description: 'KST YYYY-MM-DD + hyphen + 2..48 lowercase letters, digits or hyphens (2026-12-31-live-01)'
         required: true
         type: string
       final_batch_approved:
@@ -48,6 +48,10 @@ jobs:
       VERSION_CODE: ${{ inputs.version_code }}
       BUILD_WORKFLOW: 'play-internal.yml'
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Gate release batch, main SHA and required CI
         env:
           GH_TOKEN: ${{ github.token }}
@@ -55,6 +59,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os, re, subprocess, sys
+          from scripts.release_checks import valid_batch, verify_screens
           from datetime import date
           from zoneinfo import ZoneInfo
           def refuse(message):
@@ -69,11 +74,12 @@ jobs:
           if os.environ["GITHUB_EVENT_NAME"]!="workflow_dispatch" or os.environ["GITHUB_REF"]!="refs/heads/main": refuse("Explicit main-only manual request required")
           if os.environ["FINAL_BATCH_APPROVED"]!="true": refuse("Final planned work and QA must be explicitly approved")
           if not re.fullmatch("[a-f0-9]{40}",sha) or sha!=os.environ["GITHUB_SHA"]: refuse("Expected main SHA differs from this workflow source")
-          if not re.fullmatch(r"20\d{2}-\d{2}-\d{2}-[A-Za-z0-9-]{2,50}",batch): refuse("Invalid KST release batch ID")
+          if not valid_batch(batch): refuse("Invalid KST release batch ID")
           if api("repos/"+repo+"/git/ref/heads/main")["object"]["sha"]!=sha: refuse("main changed after request")
           required=json.loads(os.environ["REQUIRED_CI_JSON"])
           if required:
               runs=api("repos/"+repo+"/actions/runs?head_sha="+sha+"&branch=main&per_page=100")["workflow_runs"]
+              verify_screens(sha, runs)
               for name in required:
                   matching=[r for r in runs if r.get("name")==name and r.get("head_sha")==sha and r.get("head_branch")=="main" and r.get("event") in ("push","workflow_dispatch")]
                   if not matching: refuse("Missing exact-main CI: "+name)
@@ -105,6 +111,7 @@ jobs:
           mkdir -p ops03
           python3 - <<'PY'
           import json,os
+          from scripts.release_checks import valid_batch, verify_screens
           from datetime import datetime
           from pathlib import Path
           from zoneinfo import ZoneInfo

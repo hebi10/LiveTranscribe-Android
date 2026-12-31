@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       batch_id:
-        description: 'Approved KST release batch ID'
+        description: 'KST YYYY-MM-DD + hyphen + 2..48 lowercase letters, digits or hyphens (2026-12-31-live-01)'
         required: true
         type: string
       version_code:

@@ -478,5 +478,33 @@ class PublisherTests(unittest.TestCase):
         self.assertTrue(response.closed)
 
 
+class ReleaseDiagnostics(unittest.TestCase):
+    def test_sanitized_and_no_second_commit(self):
+        for stage in ('upload', 'validate', 'commit'):
+            server = PlayServer()
+            def request(method, path, body=None, content_type=None):
+                response = server(method, path, body, content_type)
+                if stage == 'upload' and 'uploadType' in path or stage == 'validate' and ':validate' in path:
+                    raise publisher.PlayApiError(method, 400, 'INVALID_ARGUMENT', diagnostic_reasons=['PRIVATE'])
+                if stage == 'commit' and ':commit' in path:
+                    server.bundles.append(dict(versionCode=35, sha256=hashlib.sha256(b'fixture').hexdigest()))
+                    raise publisher.ReleaseError('PRIVATE')
+                return response
+            with tempfile.NamedTemporaryFile() as bundle:
+                bundle.write(b'fixture')
+                bundle.flush()
+                with self.assertRaises(publisher.ReleaseError) as raised:
+                    publisher.Publisher(request).deploy(bundle.name, 35)
+            receipt = publisher.failure_receipt(raised.exception, 35)
+            self.assertNotIn('PRIVATE', json.dumps(receipt))
+            self.assertEqual(receipt['stage'], stage)
+            self.assertEqual(sum(':commit' in path for _, path, _ in server.calls), int(stage == 'commit'))
+            if stage == 'commit':
+                self.assertEqual(receipt['observation'], 'track_and_hash_match')
+                self.assertEqual(receipt['commitOutcome'], 'unconfirmed')
+            else:
+                self.assertEqual(receipt['httpStatus'], 400)
+
+
 if __name__ == '__main__':
     unittest.main()

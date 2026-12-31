@@ -15,6 +15,7 @@ on:
       - app/src/androidTest/**/BubbleOverlayUiTest.kt
       - scripts/qa/ui_gap_07.py
       - app/src/main/java/com/charles/livecaptionn/ui/**
+      - app/src/main/java/com/charles/livecaptionn/overlay/**
       - app/src/main/java/com/charles/livecaptionn/MainActivity.kt
   push:
     branches: [main]
@@ -29,6 +30,7 @@ on:
       - app/src/androidTest/**/BubbleOverlayUiTest.kt
       - scripts/qa/ui_gap_07.py
       - app/src/main/java/com/charles/livecaptionn/ui/**
+      - app/src/main/java/com/charles/livecaptionn/overlay/**
       - app/src/main/java/com/charles/livecaptionn/MainActivity.kt
 
 permissions:
@@ -51,7 +53,7 @@ jobs:
             variants: phone-dark compact-light160
     env:
       QA_API: ${{ matrix.api }}
-      QA_VARIANTS: ${{ matrix.variants }}
+      QA_VARIANTS: ${{ github.event_name == 'pull_request' && matrix.api == 35 && 'phone-light compact-dark160 fold-cover-light fold-expanded-dark' || matrix.variants }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -166,4 +168,4 @@ jobs:
             bubble-captures/
             app/build/reports/androidTests/connected/
             app/build/outputs/androidTest-results/connected/
-          if-no-files-found: warn
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
