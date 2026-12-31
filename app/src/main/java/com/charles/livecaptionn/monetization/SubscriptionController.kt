@@ -230,7 +230,7 @@ internal class SubscriptionController(context: Context) {
                     uncertain -> AdFreeStatus.UNKNOWN
                     else -> AdFreeStatus.INACTIVE
                 },
-                message = if (confirmed != null) "광고 제거 구독이 적용되었습니다."
+                message = if (confirmed != null) AdPlacementPolicy.activeSubscriptionMessage(BuildConfig.GMA_ADS_ENABLED)
                     else if (uncertain) "구독 검증에 연결할 수 없습니다."
                     else "활성 광고 제거 구독이 없습니다."
             )

@@ -23,6 +23,12 @@ internal object AdPlacementPolicy {
     const val MONTHLY_BASE_PLAN = "monthly"
     const val YEARLY_BASE_PLAN = "yearly"
 
+    fun subscriptionTitle(adsEnabled: Boolean) =
+        if (adsEnabled) "광고 제거 구독" else "기존 구독 확인·관리"
+
+    fun activeSubscriptionMessage(adsEnabled: Boolean) =
+        if (adsEnabled) "광고 제거 구독이 적용되었습니다." else "기존 광고 제거 구독이 활성 상태입니다."
+
     fun canShowHomeBanner(
         configured: Boolean, consent: Boolean, status: AdFreeStatus,
         recording: Boolean, mainScreen: Boolean
