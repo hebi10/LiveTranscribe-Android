@@ -103,11 +103,18 @@ jobs:
           print('Verified native libraries:', len(libraries))
           PY
           "${ANDROID_HOME}/build-tools/36.0.0/zipalign" -c -P 16 -v 4 app/build/outputs/apk/debug/app-debug.apk
+      - name: Record the checked debug APK and build inputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          CAPTION_RELAY_ORIGIN: ${{ vars.CAPTION_RELAY_ORIGIN }}
+        run: python3 scripts/play/debug_evidence.py record
       - name: Upload test-only debug APK (separate application ID)
         uses: actions/upload-artifact@v4
         with:
           name: hebi-live-translate-TEST-ONLY-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/debug-ci.json
           if-no-files-found: error
 
   release-request:

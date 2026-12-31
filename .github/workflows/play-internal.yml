@@ -50,6 +50,7 @@ jobs:
     outputs:
       sha: ${{ steps.source.outputs.sha }}
       mode: ${{ steps.source.outputs.release_mode }}
+      verify_run_id: ${{ steps.source.outputs.verify_run_id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,9 +82,13 @@ jobs:
 
   gates:
     needs: source
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/play-gates.yml
     with:
       source_sha: ${{ needs.source.outputs.sha }}
+      verify_run_id: ${{ needs.source.outputs.verify_run_id }}
 
   release:
     needs: [source, gates]
