@@ -5,6 +5,8 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -81,13 +83,7 @@ class UiGap07FinalCaptureTest {
             captures.add(fileName)
         }
 
-        // The Android 10 dark variant starts after a system reboot. Wait for the
-        // first idle frame before polling, without allocating assertion failures.
-        compose.waitForIdle()
-        instrumentation.waitForIdleSync()
-        compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodesWithText("실시간 영상 번역").fetchSemanticsNodes().size == 1
-        }
+        awaitVisibleHome(name)
         compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed()
         compose.onNodeWithText("자막 시작").assertIsDisplayed()
 
@@ -274,6 +270,46 @@ class UiGap07FinalCaptureTest {
         val exported = readShell("ls -1 /sdcard/Download/hebi-ui-gap-07-captures")
             .lineSequence().filter { it.isNotBlank() }.toSet()
         assertTrue("Capture evidence not exported", exported.containsAll(captures + manifestName))
+    }
+
+    private fun awaitVisibleHome(name: String) {
+        // Android 10 reboots to persist dark mode. A resumed activity may have
+        // semantics before the window is actually on screen. Wake only that AVD.
+        val context = instrumentation.targetContext
+        val power = checkNotNull(context.getSystemService(PowerManager::class.java))
+        val keyguard = checkNotNull(context.getSystemService(android.app.KeyguardManager::class.java))
+        val deadline = SystemClock.uptimeMillis() + 15_000L
+        val afterReboot = Build.VERSION.SDK_INT == 29 && name == "compact-dark160"
+        if (afterReboot) {
+            android.util.Log.i("UiGap07Fixture",
+                "interactive=${power.isInteractive}, locked=${keyguard.isKeyguardLocked}")
+            if (!power.isInteractive && readShell("getprop ro.kernel.qemu").trim() == "1") {
+                readShell("input keyevent KEYCODE_WAKEUP")
+            }
+        }
+        val title = compose.onNodeWithText("실시간 영상 번역")
+        var focused = false
+        var visible = false
+        do {
+            compose.activityRule.scenario.onActivity {
+                val decor = it.window.decorView
+                focused = decor.hasWindowFocus()
+                visible = decor.isShown && decor.getGlobalVisibleRect(android.graphics.Rect())
+            }
+            if (power.isInteractive && !keyguard.isKeyguardLocked && focused && visible) {
+                try {
+                    title.assertIsDisplayed()
+                    return
+                } catch (_: AssertionError) {
+                    // Wait for the first frame, then surface the actual assertion on failure.
+                }
+            }
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < deadline)
+        assertTrue("Home window unavailable ($name, interactive=${power.isInteractive}, " +
+            "locked=${keyguard.isKeyguardLocked}, focused=$focused, visible=$visible)",
+            power.isInteractive && !keyguard.isKeyguardLocked && focused && visible)
+        title.assertIsDisplayed()
     }
 
     private fun capture(folder: File, name: String, variant: Variant) {
