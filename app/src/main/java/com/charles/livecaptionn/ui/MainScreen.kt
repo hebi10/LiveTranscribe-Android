@@ -96,7 +96,9 @@ import com.charles.livecaptionn.settings.RecognitionLanguages
 
 private enum class HomePage(val title: String) {
     HOME("실시간 영상 번역"), SETTINGS("설정"), APPEARANCE("자막과 화면 테마"),
-    COMIC("만화 번역"), PREVIEW("자막 미리 보기"), SUBSCRIPTION("광고 제거 구독")
+    COMIC("만화 번역"), PREVIEW("자막 미리 보기"), SUBSCRIPTION(
+        AdPlacementPolicy.subscriptionTitle(BuildConfig.GMA_ADS_ENABLED)
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -366,7 +368,7 @@ fun MainScreen(
                     HomePage.APPEARANCE -> CaptionAppearance(ui, viewModel)
                     HomePage.SUBSCRIPTION -> {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("광고 제거 구독", style = MaterialTheme.typography.titleMedium)
+                            Text(HomePage.SUBSCRIPTION.title, style = MaterialTheme.typography.titleMedium)
                             if (!BuildConfig.GMA_ADS_ENABLED) {
                                 Text("이 버전에는 광고가 없습니다. 기존 구독은 자동으로 취소되지 않습니다.",
                                     style = MaterialTheme.typography.bodyMedium)
@@ -461,7 +463,11 @@ fun MainScreen(
                         Text("문의 시 앱 버전과 오류 코드만 알려 주세요. 음성, 자막과 개인정보는 보내지 마세요.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         HorizontalDivider()
-                        SettingsEntry("광고 제거 구독", "구독 상태와 구매 내역 확인") {
+                        SettingsEntry(
+                            HomePage.SUBSCRIPTION.title,
+                            if (BuildConfig.GMA_ADS_ENABLED) "구독 상태와 구매 내역 확인"
+                            else "광고 없는 버전입니다. 기존 구독은 자동으로 취소되지 않습니다."
+                        ) {
                             page = HomePage.SUBSCRIPTION
                         }
                         HorizontalDivider()

@@ -58,6 +58,18 @@ class MonetizationContractTests(unittest.TestCase):
         self.assertIn("loadAndShowConsentFormIfRequired", consent)
         self.assertIn("canRequestAds()", consent)
 
+    def test_no_ads_settings_keep_restore_available_and_both_checkout_paths_out_of_the_notice(self):
+        home = (APP / "ui/MainScreen.kt").read_text()
+        self.assertIn("AdPlacementPolicy.subscriptionTitle(BuildConfig.GMA_ADS_ENABLED)", home)
+        tab = home.split("HomePage.SUBSCRIPTION -> {", 1)[1].split("HomePage.SETTINGS -> {", 1)[0]
+        notice, offers = tab.split("if (!BuildConfig.GMA_ADS_ENABLED) {", 1)[1].split("} else if", 1)
+        self.assertIn("기존 구독은 자동으로 취소되지 않습니다.", notice)
+        for callback in ("onMonthlySubscription", "onYearlySubscription"):
+            self.assertNotIn(callback, notice)
+            self.assertIn(callback, offers)
+        self.assertIn("onClick = onRestoreSubscription", tab)
+        self.assertIn("구독 관리와 취소", tab)
+
     def test_packaging_ads_is_a_separate_opt_in(self):
         gradle = self.read("app/build.gradle.kts")
         self.assertIn('includeAdsSdk = providers.gradleProperty("includeAdsSdk").orNull == "true"', gradle)
