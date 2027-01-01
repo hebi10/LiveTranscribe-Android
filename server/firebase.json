@@ -1,6 +1,12 @@
 {
-  "firestore": {
-    "database": "(default)",
-    "rules": "firestore.rules"
-  }
+  "firestore": [
+    {
+      "database": "(default)",
+      "rules": "firestore.rules"
+    },
+    {
+      "database": "baro-production",
+      "rules": "firestore.rules"
+    }
+  ]
 }

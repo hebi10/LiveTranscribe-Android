@@ -1,4 +1,6 @@
 """No actual Firebase project, service account or Play purchase is used."""
+import json
+from pathlib import Path
 import runpy
 import unittest
 from unittest.mock import patch
@@ -19,6 +21,19 @@ PRODUCTION = {
 
 
 class ServerGateTest(unittest.TestCase):
+    def test_both_firestore_databases_are_server_only(self):
+        root = Path(__file__).parent
+        targets = json.loads((root / "firebase.json").read_text(encoding="utf-8"))["firestore"]
+        self.assertIsInstance(targets, list)
+        self.assertCountEqual(targets, [
+            {"database": database, "rules": "firestore.rules"}
+            for database in ("(default)", time_backend.PRODUCTION_DATABASE)
+        ])
+        rules = (root / "firestore.rules").read_text(encoding="utf-8")
+        self.assertIn("match /{document=**}", rules)
+        self.assertEqual([line.strip() for line in rules.splitlines() if line.strip().startswith("allow ")],
+                         ["allow read, write: if false;"])
+
     def test_invalid_config_or_missing_trial_key_never_falls_back_to_free(self):
         for env in ({"TIME_METERING_ENABLED": "True"}, {"TIME_METERING_ENABLED": "true"},
                     {"TIME_SALES_ENABLED": "true"}):
