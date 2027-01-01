@@ -61,6 +61,13 @@ internal class ComicReadingTime(
         translated = shown
     }
 
+    fun dialogueChanged(now: Long, hasLines: Boolean, placed: Int, notify: (blank: Boolean) -> Unit) {
+        // Scrolling clears the dialogue before the overlay drops its old placement count.
+        val shown = hasLines && placed > 0
+        translated(now, shown)
+        notify(!shown)
+    }
+
     fun requested() {
         if (metered) awaitingPage = true
     }

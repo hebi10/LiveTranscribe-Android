@@ -38,6 +38,35 @@ class ComicUsageTest {
         assertEquals(6_600L, clock.used(65_000))
     }
 
+    @Test fun scrollingClearsThePreviousPageBeforeTheNextOcrEvenWithStalePlacement() {
+        val clock = ComicReadingTime(0, metered = true)
+        val sent = mutableListOf<Boolean>()
+        fun dialogue(at: Long, hasLines: Boolean, placed: Int) {
+            clock.dialogueChanged(at, hasLines, placed) { blank ->
+                clock.pulse(at, blank)?.let { sent += it }
+            }
+        }
+        clock.visible(true, 0)
+        clock.requested()
+        dialogue(500, true, 1)
+        // ComicFrames invalidates the dialogue before hiding the previous overlay.
+        for (at in 1_000L..71_000L step 1_000L) {
+            clock.changed(at)
+            dialogue(at, false, 1)
+            assertFalse(clock.ownsPulse(500))
+            assertNull(clock.pulse(at))
+            assertFalse(clock.pauseIfIdle(at))
+        }
+        assertEquals(listOf(true, false), sent)
+        assertEquals(500L, clock.used(71_000))
+        clock.requested()
+        dialogue(71_500, true, 0)
+        assertEquals(listOf(true, false, false), sent)
+        dialogue(72_000, true, 1)
+        assertEquals(listOf(true, false, false, true), sent)
+        assertEquals(1_500L, clock.used(73_000))
+    }
+
     @Test fun aPauseCanReleaseAPendingFirstPageBeforeAnyChargeableDisplay() {
         val clock = ComicReadingTime(0, metered = true)
         clock.visible(true, 1)

@@ -429,11 +429,8 @@ internal class ComicService : Service() {
             },
             onDialogue = { lines ->
                 toolbar.setDialogue(lines)
-                if (lines.isNotEmpty()) {
-                    val placed = overlay.lastLayout.placed > 0
-                    time?.translated(SystemClock.elapsedRealtime(), placed)
-                    sendPulse(blank = !placed)
-                }
+                time?.dialogueChanged(SystemClock.elapsedRealtime(), lines.isNotEmpty(),
+                    overlay.lastLayout.placed, ::sendPulse)
             },
             onNotice = {
                 if (pageNotice != it) {
