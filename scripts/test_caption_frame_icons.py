@@ -15,14 +15,15 @@ class CaptionFrameIconTests(unittest.TestCase):
             root = ET.parse(RES / "mipmap-anydpi-v26" / name).getroot()
             self.assertEqual(root.find("background").get(ANDROID + "drawable"), "@color/ic_launcher_background")
             self.assertEqual(root.find("foreground").get(ANDROID + "drawable"), "@drawable/ic_caption_frame_mark")
-            self.assertEqual(root.find("monochrome").get(ANDROID + "drawable"), "@drawable/ic_caption_frame_mark")
+            self.assertEqual(root.find("monochrome").get(ANDROID + "drawable"), "@drawable/ic_baro_monochrome")
         self.assertEqual(ET.parse(MANIFEST).getroot().find("application").get(ANDROID + "icon"), "@mipmap/ic_launcher")
         colors = (RES / "values/ic_launcher_background.xml").read_text(encoding="utf-8")
-        self.assertIn("#101010", colors)
+        self.assertIn("#3AFAB5", colors)
 
     def test_icon_pngs_have_real_expected_dimensions(self):
         for rel, dimensions in (
             ("app/src/main/res/drawable-nodpi/ic_caption_frame_mark.png", (432, 432)),
+            ("app/src/main/res/drawable-nodpi/ic_baro_monochrome.png", (432, 432)),
             ("assets/branding/caption-frame-store-icon-512.png", (512, 512)),
         ):
             payload = (ROOT / rel).read_bytes()

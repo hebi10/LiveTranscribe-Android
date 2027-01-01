@@ -30,6 +30,7 @@ internal fun OpenAiStartConsent(
     task: CaptionTask,
     onAccept: () -> Unit,
     onDismiss: () -> Unit,
+    metered: Boolean = com.charles.livecaptionn.monetization.TimeWallet.enabled,
 ) {
     val audio = if (source == AudioSource.SYSTEM) "동영상 음성" else "마이크 음성"
     val result = if (task == CaptionTask.TRANSCRIBE) "말한 언어 그대로 자막을 만들기" else "한국어 자막을 만들기"
@@ -43,6 +44,9 @@ internal fun OpenAiStartConsent(
                 Text("$result 위해 $audio 데이터를 온라인 자막 서비스를 거쳐 OpenAI에 실시간으로 전송합니다.")
                 if (source == AudioSource.SYSTEM) {
                     Text("화면 영상은 보내지 않습니다. 동시에 재생되는 다른 앱의 소리도 캡처가 허용된 경우 함께 전송될 수 있습니다.")
+                }
+                if (metered) {
+                    Text("첫 자막을 보내기 전까지 차감을 보류합니다. 응답이 없으면 최대 12초 후 중지하고 차감하지 않습니다. 첫 자막을 보내면 대기 중 처리한 음성도 포함해 차감합니다. 최소화 중에도 차감되며 일시정지 중에는 차감하지 않습니다.")
                 }
                 Text("연결을 관리하기 위해 앱 번역 서버에 임시 설치 식별자를 보냅니다.")
                 Text("앱은 온라인 음성과 자막을 기록으로 저장하지 않습니다. 일시정지하거나 중지하면 새 음성 전송을 멈춥니다.")

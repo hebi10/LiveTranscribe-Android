@@ -3,6 +3,8 @@ package com.charles.livecaptionn.cloud
 import com.charles.livecaptionn.comic.COMIC_MAX_RETRY_MS
 import com.charles.livecaptionn.comic.ComicAuthBlocked
 import com.charles.livecaptionn.comic.ComicRateLimited
+import com.charles.livecaptionn.comic.ComicQuotaExceeded
+import com.charles.livecaptionn.comic.ComicUsageConflict
 import com.charles.livecaptionn.comic.comicRequest
 import com.charles.livecaptionn.comic.readComicReply
 import java.io.IOException
@@ -31,10 +33,14 @@ import okio.ByteString
 
 internal const val TICKET_TIMEOUT_MS = 26_000L
 
-internal fun captionHandshakeError(httpCode: Int?, retryAfter: Boolean = false): String = when (httpCode) {
+internal fun captionHandshakeError(
+    httpCode: Int?, retryAfter: Boolean = false, recovery: String? = null
+): String = when (httpCode) {
     null, 408 -> "connection"
     401, 403 -> "auth"
-    402, 429 -> "quota"
+    409 -> "busy"
+    402 -> "time_exhausted"
+    429 -> if (recovery == "audio_wait") "audio_wait" else "quota"
     in 500..599 -> if (retryAfter) "quota" else "server"
     else -> "config"
 }
@@ -59,6 +65,8 @@ internal fun comicRetryDelay(header: String?, now: Long): Long {
 
 internal fun comicHttpFailure(code: Int, recovery: String?, retryAfter: String?): IOException = when {
     code == 401 || code == 403 || code == 424 -> ComicAuthBlocked()
+    code == 402 || (code == 429 && recovery == "image_limit") -> ComicQuotaExceeded()
+    code == 409 -> ComicUsageConflict()
     code == 429 || (code in 500..599 && retryAfter != null) -> ComicRateLimited(
         code == 429 && canRetryComic(recovery, retryAfter),
         comicRetryDelay(retryAfter, System.currentTimeMillis())
@@ -69,27 +77,46 @@ internal fun comicHttpFailure(code: Int, recovery: String?, retryAfter: String?)
 /** Only a fresh relay ticket can open the WebSocket on the configured origin. */
 internal class OpenAiCaptionTransport(
     private val origin: String,
+    private val metered: Boolean,
 ) {
     init { require(isRelayOrigin(origin)) }
 
-    suspend fun translateComic(source: String, texts: List<String>, installation: String): List<String> {
-        val request = comicPageRequest(source, texts, installation)
-        return executeComic(request) { readComicReply(it, texts.size) }
+    suspend fun translateComic(
+        source: String, texts: List<String>, installation: String, usage: ComicUsage?,
+    ): List<String> {
+        val request = comicPageRequest(source, texts, installation, usage)
+        val translated = executeComic(request) { readComicReply(it, texts.size) }
+        if (metered && usage?.account?.valid != true) throw ComicAuthBlocked()
+        return translated
     }
 
-    internal fun comicPageRequest(source: String, texts: List<String>, installation: String): Request {
+    internal suspend fun comicPageRequest(
+        source: String, texts: List<String>, installation: String, usage: ComicUsage? = null,
+    ): Request {
         val body = comicRequest(source, texts, installation)
         return Request.Builder().url("$origin/v1/free/comic")
             .header("Cache-Control", "no-store")
+            .apply {
+                if (metered) {
+                    if (usage == null) throw ComicAuthBlocked()
+                    header("Authorization", usage.account.bearer())
+                    header("X-Usage-Kind", usage.kind.name.lowercase())
+                    header("X-Usage-Id", usage.id)
+                }
+            }
             .post(body.toRequestBody("application/json".toMediaType())).build()
     }
 
     fun connect(
         task: CloudCaptionTask, language: String, installation: String, listener: OpenAiSocketListener,
+        account: TranslationAccount?,
     ): OpenAiSocket = PendingSocket(listener).apply {
         start {
-            when (val result = postTicket(ticketRequest(ticketPayload(task, language, installation)))) {
-                is TicketResult.Granted -> streamRequest(result.ticket, installation)
+            when (val result = postTicket(ticketRequest(ticketPayload(task, language, installation), account))) {
+                is TicketResult.Granted -> {
+                    if (metered && account?.valid != true) throw ComicAuthBlocked()
+                    streamRequest(result.ticket, installation)
+                }
                 is TicketResult.Failed -> {
                     fail(result.code)
                     null
@@ -98,8 +125,11 @@ internal class OpenAiCaptionTransport(
         }
     }
 
-    internal fun ticketRequest(body: ByteArray): Request =
+    internal suspend fun ticketRequest(body: ByteArray, account: TranslationAccount? = null): Request =
         Request.Builder().url("$origin/v1/free/ticket")
+            .apply {
+                if (metered) header("Authorization", account?.bearer() ?: throw ComicAuthBlocked())
+            }
             .header("Cache-Control", "no-store")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
@@ -188,7 +218,8 @@ internal class OpenAiCaptionTransport(
             return try {
                 call.execute().use { response ->
                     if (response.code != 200) return TicketResult.Failed(
-                        captionHandshakeError(response.code, response.header("Retry-After") != null)
+                        captionHandshakeError(response.code, response.header("Retry-After") != null,
+                            response.header("X-Relay-Recovery"))
                     )
                     val source = response.body.source()
                     if (source.request(2049L)) return TicketResult.Failed("config")
@@ -207,6 +238,8 @@ internal class OpenAiCaptionTransport(
                     synchronized(lock) {
                         if (!stopped) socket = http.newWebSocket(request, this@PendingSocket)
                     }
+                } catch (_: ComicAuthBlocked) {
+                    fail("auth")
                 } catch (_: CancellationException) {
                     fail("auth")
                 } catch (_: IOException) {

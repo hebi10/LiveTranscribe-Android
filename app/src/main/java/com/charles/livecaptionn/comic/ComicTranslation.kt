@@ -59,6 +59,12 @@ private fun comicBatches(pieces: List<Piece>): List<List<Piece>> {
     return batches
 }
 
+/** Count text items, including retries. No source or translation is retained here. */
+internal class ComicTransferStats {
+    var requested = 0
+    var received = 0
+}
+
 internal data class ComicResult(
     val requested: Int, val displayed: Int, val untranslated: Int,
     val retained: Int = 0, // intentional original, excluded from untranslated
@@ -91,10 +97,14 @@ private fun unchanged(original: String, result: String): Boolean {
     return source.isNotEmpty() && source.equals(result.filter { it.isLetterOrDigit() }, ignoreCase = true)
 }
 
+internal fun List<ComicBlock>.hasJapaneseDialogue() = any { it.hasFurigana || scriptOf(it.text) == "ja" }
+
 internal class ComicTranslation(
     private val source: String,
     private val translate: suspend (language: String, texts: List<String>) -> List<String>,
 ) {
+    var lastTransfer = ComicTransferStats()
+        private set
     private val memory = ComicMemory()
     private var pageKeys = emptyMap<ComicBlock, List<Piece>>()
     private var previousJapanese = false
@@ -112,17 +122,20 @@ internal class ComicTranslation(
         refresh: Boolean = false,
         missingOnly: Boolean = false,
         progressive: Boolean = true,
+        previousImageJapanese: Boolean? = null,
         display: (List<ComicBlock>) -> Unit,
     ): ComicResult {
         currentCoroutineContext().ensureActive()
+        val transfer = ComicTransferStats().also { lastTransfer = it }
         val auto = source == RecognitionLanguages.AUTO
-        val hasKana = auto && blocks.any { it.hasFurigana || scriptOf(it.text) == "ja" }
-        if (!refresh) pageHint = previousJapanese
+        val hasKana = auto && blocks.hasJapaneseDialogue()
+        if (!refresh) pageHint = previousImageJapanese ?: previousJapanese
         val languages = blocks.map { block ->
             when {
                 block.text.none(Char::isLetter) -> null
                 auto && block.hasFurigana -> "ja"
-                auto -> comicLanguage(block.text, hasKana, pageHint)
+                // A late crop can omit the kana already read on this same page.
+                auto -> comicLanguage(block.text, hasKana || (refresh && missingOnly && previousJapanese), pageHint)
                 else -> source
             }
         }
@@ -147,12 +160,11 @@ internal class ComicTranslation(
             pageKeys = pageKeys.filterKeys { old ->
                 annotated.none { (new, _) -> new.text == old.text && new.overlapsReading(old) }
             } + annotated
-            previousJapanese = true
         }
         val pieces = parts.flatten().distinct()
         val numeric = blocks.count { it.text.any(Char::isDigit) && it.text.none(Char::isLetter) }
         if (pieces.isEmpty()) return ComicResult(0, 0, 0, retained = numeric)
-        if (auto && !refresh) previousJapanese = hasKana
+        if (auto && (!refresh || hasKana)) previousJapanese = hasKana
         val page = mutableMapOf<Piece, String>()
         val rejected = mutableSetOf<Piece>()
         for (piece in pieces) memory[piece.key]?.let { page[piece] = it }
@@ -177,23 +189,25 @@ internal class ComicTranslation(
         }
         if (!refresh && progressive) publish()
         var retried = false
-        var requested = 0
         val missing = pieces.filterNot { it in page }.groupBy { it.language }
         for ((language, items) in missing) {
             for (batch in comicBatches(items)) {
                 currentCoroutineContext().ensureActive()
                 val chunk = batch.map { it.text }
+                suspend fun request(): List<String> {
+                    transfer.requested += chunk.size
+                    return translate(language, chunk).also { transfer.received += it.size }
+                }
                 val results = try {
-                    translate(language, chunk)
+                    request()
                 } catch (busy: ComicRateLimited) {
                     if (retried || !busy.retryAllowed || busy.retryAfterMs > 0) throw busy
                     retried = true
                     delay(1_250L)
-                    translate(language, chunk)
+                    request()
                 }
                 currentCoroutineContext().ensureActive()
                 check(results.size == chunk.size && results.all { it.isNotBlank() })
-                requested += chunk.size
                 batch.forEachIndexed { i, piece ->
                     val text = piece.text
                     val value = results[i].trim()
@@ -216,14 +230,23 @@ internal class ComicTranslation(
             // A failed/cancelled refresh must not poison the previous good translation.
             page.forEach { (piece, translated) -> memory.put(piece.key, translated) }
         }
+        if (refresh) {
+            // A late reply may have arrived without its question. Preserve the key
+            // that actually succeeded, even if the next full-page scan adds context.
+            val recovered = blocks.zip(parts).filter { (block, sequence) ->
+                sequence.isNotEmpty() && sequence.all { it in page } && previousPieces(block) == null
+            }
+            if (recovered.isNotEmpty()) pageKeys = pageKeys + recovered
+        }
         // Image export and refresh publish only the final layout.
         if (refresh || !progressive) publish()
         val retained = numeric + parts.count { it.isNotEmpty() && original(it) }
-        return ComicResult(requested, published, blocks.size - published - retained, retained,
+        return ComicResult(transfer.requested, published, blocks.size - published - retained, retained,
             nonKorean = parts.count { sequence -> sequence.any { it in rejected } })
     }
 
     fun clear() {
+        lastTransfer = ComicTransferStats()
         memory.clear()
         pageKeys = emptyMap()
         previousJapanese = false

@@ -16,6 +16,8 @@
 - 광고 코드는 `src/withAds`에 보관합니다. 별도 개발 빌드에서만 테스트 광고를 확인하려면 `-PincludeAdsSdk=true -PenableTestAds=true`를 함께 지정합니다. 운영 광고는 유효한 운영 ID 두 개, 동의 요건, 비구독 상태, 유휴 홈 화면이 모두 필요합니다. 향후 광고를 재도입할 때는 Play 신고와 개인정보처리방침을 검토하고 `play-internal.yml`의 무광고 전용 설정과 검사를 함께 재검토합니다.
 - 서명 워크플로는 고정된 bundletool을 이용해 AAB의 패키지와 버전 코드, 모든 모듈의 매니페스트, 라이브러리 메타데이터, DEX와 네이티브 파일에서 알려진 광고 SDK·광고 ID 흔적을 검사합니다. 수동 재검사는 JDK 17에서 `java -cp bundletool.jar scripts/VerifyAdFreeBundle.java app-release.aab 53`처럼 대상 파일과 버전 코드를 지정합니다.
 - 광고 제거 구독은 Google Play Billing을 사용합니다. `PurchaseVerifier`가 보호된 HTTPS 게이트웨이에서 준비 상태를 확인하고 구매 토큰과 정해진 상품 ID를 검증합니다. 준비 확인과 구매 검증에는 Play Integrity를 유지합니다. 게이트웨이는 Google의 판정과 요청 해시를 검증한 후 내부 검증기를 호출합니다. 앱의 음성·자막·번역문을 결제 서버나 광고 요청에 넣지 않습니다.
+- 시간권 지원 빌드에서 Firebase Auth와 Android 인증 관리자로 Google 계정을 연결합니다. 계정 API와 음성 연결권 발급, 만화 번역 요청의 인증 헤더 및 로그 제외 여부를 확인합니다. 구매는 별도 스위치가 필요합니다. [시간권 검증](server/TIME_WALLET.md)에 따라 계정 분리, 10분 중복 지급 차단, 탈퇴, 구매 검증, 재처리와 환불을 시험합니다.
+- 서버의 정산 기록에는 음성이나 화면, 번역 문장을 넣지 않습니다. [공개 방침](docs/privacy-policy.html#account-deletion)의 보관 범위와 계정 삭제 처리를 대조합니다. 웹 삭제 요청 경로, 공개 방침의 시행일과 Play 데이터 보안 신고도 함께 확인합니다.
 - Google Play 앱 업데이트 확인과 설치 안내는 유지합니다. 업데이트 조회와 구독 검증 결과는 번역 연결의 조건으로 사용하지 않습니다.
 - Google SDK 내부의 실제 전송, 호스팅 서비스의 접속 로그, OpenAI의 처리 및 보관은 앱 소스만으로 검증할 수 없습니다. 운영 설정과 Google Play 데이터 보안 신고를 별도로 대조합니다.
 

@@ -51,7 +51,10 @@ data class OverlayUiState(
     val themeId: String = OverlayThemeCatalog.FREE_THEME_ID,
     val fontId: String = OverlayFontCatalog.FREE_FONT_ID,
     val remainingMinutes: Int? = null,
-    val canReconnect: Boolean = false
+    val canReconnect: Boolean = false,
+    val reconnectRevision: Long = 0L,
+    val playbackGuide: String? = null,
+    val meteredTimes: String? = null
 )
 
 
@@ -75,6 +78,7 @@ internal fun overlayStatusLabel(ui: OverlayUiState): String {
         detail == "연결 복구 중" || detail == RECOVERING_STATUS -> RECOVERING_STATUS
         detail == NO_SPEECH_STATUS -> NO_SPEECH_STATUS
         ui.canReconnect -> DELAYED_STATUS
+        ui.playbackGuide != null -> ui.playbackGuide
         ui.suggestedLanguageCode == "en" -> "영어 전환 추천"
         ui.suggestedLanguageCode == "ja" -> "일본어 전환 추천"
         ui.translating -> "번역 중"

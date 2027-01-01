@@ -1,5 +1,6 @@
 package com.charles.livecaptionn.comic
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -17,6 +18,7 @@ import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.MainActivity
 import org.junit.Assert.assertEquals
@@ -32,8 +34,7 @@ class ComicOverlayTest {
     @get:Rule val activity = ActivityScenarioRule(MainActivity::class.java)
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
-    @Test fun tapAndDragReachTheReaderThroughOneTranslatedWindow() {
-        val context = instrumentation.targetContext
+    private fun ensureOverlayPermission(context: Context) {
         assertEquals("com.hebi.livetranslate.debug", context.packageName)
         if (!Settings.canDrawOverlays(context)) {
             ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
@@ -41,6 +42,76 @@ class ComicOverlayTest {
             )).bufferedReader().use { it.readText() }
         }
         assertTrue(Settings.canDrawOverlays(context))
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 31)
+    fun koreanInkKeepsStrongContrastInsideLightDarkAndSmallBalloons() {
+        val context = instrumentation.targetContext
+        ensureOverlayPermission(context)
+        val display = Point()
+        var overlay: ComicOverlay? = null
+        lateinit var sources: List<ComicBlock>
+        try {
+            activity.scenario.onActivity { screen ->
+                @Suppress("DEPRECATION")
+                screen.windowManager.defaultDisplay.getRealSize(display)
+                val x = display.x / 2
+                val unit = minOf(display.x, display.y) / 100
+                val top = display.y / 5
+                val middle = display.y / 2
+                val bottom = display.y * 4 / 5
+                sources = listOf(
+                    ComicBlock("내일은 비가 와요.", x - 22 * unit, top - 2 * unit,
+                        x + 22 * unit, top + 2 * unit, background = Color.rgb(188, 188, 188)),
+                    ComicBlock("어디야?", x - unit, middle - 8 * unit,
+                        x + unit, middle + 8 * unit, dark = true, background = Color.rgb(85, 85, 85)),
+                    ComicBlock("또 봐", x - 5 * unit, bottom - unit, x + 5 * unit, bottom + unit),
+                )
+                overlay = ComicOverlay(context).apply { show(sources, display.x, display.y) }
+            }
+            instrumentation.waitForIdleSync()
+            activity.scenario.onActivity {
+                val layer = windows().single()
+                val offset = IntArray(2)
+                layer.getLocationOnScreen(offset)
+                val drawing = Bitmap.createBitmap(layer.width, layer.height, Bitmap.Config.ARGB_8888)
+                try {
+                    layer.draw(Canvas(drawing))
+                    assertEquals(ComicLayoutCounts(3, 3, 0), overlay!!.lastLayout)
+                    val edgeDistance = (minOf(display.x, display.y) / 200).coerceAtLeast(1)
+                    for ((index, source) in sources.withIndex()) {
+                        var ink = 0
+                        var contrastEdge = 0
+                        for (y in source.top until source.bottom) for (x in source.left until source.right) {
+                            val px = x - offset[0]
+                            val py = y - offset[1]
+                            val pixel = drawing.getPixel(px, py)
+                            assertEquals("Missing backdrop $index", 255, Color.alpha(pixel))
+                            val stroke = if (source.dark) Color.red(pixel) > 220 else Color.red(pixel) < 35
+                            if (stroke) {
+                                ink++
+                                val edge = drawing.getPixel(px + edgeDistance, py)
+                                if (if (source.dark) Color.red(edge) < 20 else Color.red(edge) > 235) {
+                                    contrastEdge++
+                                }
+                            }
+                        }
+                        assertTrue("Lettering moved outside its source $index", ink > 25)
+                        assertTrue("Weak contrast around Korean strokes $index", contrastEdge > 5)
+                    }
+                } finally {
+                    drawing.recycle()
+                }
+            }
+        } finally {
+            activity.scenario.onActivity { overlay?.close() }
+        }
+    }
+
+    @Test fun tapAndDragReachTheReaderThroughOneTranslatedWindow() {
+        val context = instrumentation.targetContext
+        ensureOverlayPermission(context)
         val display = Point()
         val received = mutableListOf<Int>()
         var overlay: ComicOverlay? = null
@@ -91,7 +162,15 @@ class ComicOverlayTest {
                 assertEquals(2, received.count { it == MotionEvent.ACTION_DOWN })
                 assertTrue(MotionEvent.ACTION_MOVE in received)
                 assertEquals(2, received.count { it == MotionEvent.ACTION_UP })
+                assertEquals(ComicLayoutCounts(1, 1, 0), overlay!!.lastLayout)
+                val longLine = column.copy(text = "이 대사의 끝도 전체 번역에서 확인합니다. ".repeat(400))
+                overlay!!.show(listOf(longLine, column.copy(text = " ")), display.x / 2, display.y / 2)
+                assertEquals(ComicLayoutCounts(2, 1, 1), overlay!!.lastLayout)
+                overlay!!.showHint("준비 중", display.x, display.y)
+                assertEquals(ComicLayoutCounts(), overlay!!.lastLayout)
+                overlay!!.show(listOf(column), display.x / 2, display.y / 2)
                 overlay!!.hide()
+                assertEquals(ComicLayoutCounts(), overlay!!.lastLayout)
                 assertTrue(overlay!!.covered.isEmpty())
                 assertTrue(windows().none { it.isShown })
                 overlay!!.show(listOf(column), display.x / 2, display.y / 2)

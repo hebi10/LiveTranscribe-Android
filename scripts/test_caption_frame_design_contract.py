@@ -57,10 +57,11 @@ class CaptionFrameDesignContractTests(unittest.TestCase):
         activity = ACTIVITY_PATH.read_text(encoding="utf-8")
         self.assertRegex(mode, r"SYSTEM,\s*LIGHT,\s*DARK")
         self.assertIn("useDarkColors(isSystemInDarkTheme())", activity)
-        symbol = self.tokens["iconPolicy"]["launcher"]
+        symbols = self.tokens["iconPolicy"]
         for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
             launcher = (LAUNCHER_DIR / name).read_text(encoding="utf-8")
             for role in ("foreground", "monochrome"):
+                symbol = symbols["launcher" if role == "foreground" else role]
                 self.assertIn(
                     f"<{role} android:drawable=\"@drawable/{symbol}\"",
                     launcher,

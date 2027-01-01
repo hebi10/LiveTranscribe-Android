@@ -27,19 +27,29 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.charles.livecaptionn.LiveCaptionApp
 import com.charles.livecaptionn.MainActivity
 import com.charles.livecaptionn.R
+import com.charles.livecaptionn.cloud.ComicUsage
+import com.charles.livecaptionn.cloud.ComicUsageKind
+import com.charles.livecaptionn.monetization.TimeWallet
+import com.charles.livecaptionn.service.balanceLabel
+import com.charles.livecaptionn.service.BalanceWarnings
 import com.charles.livecaptionn.settings.RecognitionLanguages
 import com.charles.livecaptionn.settings.TranslationDuration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.math.roundToInt
 
 internal enum class ComicStopReason {
@@ -100,6 +110,12 @@ internal class ComicService : Service() {
     private var layer: ComicOverlay? = null
     private var controls: ComicControls? = null
     private var time: ComicReadingTime? = null
+    private var usage: ComicUsage? = null
+    private val usageLock = Mutex()
+    private val warnings = BalanceWarnings()
+    private var requested = false
+    private var releasePage: Job? = null
+    private val pulseTick = Runnable { sendPulse() }
     private var busy = false
     private var limited = false
     private var failed = false
@@ -143,6 +159,8 @@ internal class ComicService : Service() {
         val display = virtual ?: return
         val clock = time ?: return
         clock.visible(visible, SystemClock.elapsedRealtime())
+        sendPulse()
+        if (ending) return
         if (!clock.reading) cancelRetryCapture()
         // A still reader may produce just one frame before our own activity stops.
         // Arm the consumer before attaching the surface so that frame cannot be drained
@@ -172,10 +190,17 @@ internal class ComicService : Service() {
         override fun run() {
             if (ending) return
             val clock = time ?: return
-            val remaining = clock.remaining(SystemClock.elapsedRealtime())
+            val now = SystemClock.elapsedRealtime()
+            val remaining = clock.remaining(now)
             if (remaining == 0L) {
                 end("설정한 ${clock.duration.label}이 지나 화면 공유를 종료했습니다.", ComicStopReason.TIMEOUT)
                 return
+            }
+            if (clock.pauseIfIdle(now)) {
+                visibility()
+                val message = "화면이 1분 동안 바뀌지 않아 번역을 일시정지했습니다."
+                status(message)
+                Toast.makeText(this@ComicService, message, Toast.LENGTH_LONG).show()
             }
             renderControls()
             if (!ending) handler.postDelayed(this, minOf(1_000L, remaining))
@@ -191,8 +216,11 @@ internal class ComicService : Service() {
                 return
             }
             val now = SystemClock.elapsedRealtime()
+            val balance = usage?.takeIf { it.account.valid }?.let {
+                TimeWallet.state.value.seconds?.let(::balanceLabel) ?: "잔액 확인 중"
+            }
             controls?.render(ComicControlState(clock.used(now), clock.remaining(now), clock.paused,
-                busy, limited, failed, authBlocked, pageNotice))
+                busy, limited, failed, authBlocked, pageNotice, balance))
         } catch (_: RuntimeException) {
             end("다른 앱 위에 표시 권한을 확인하고 다시 시작해 주세요.")
         }
@@ -208,7 +236,36 @@ internal class ComicService : Service() {
     private fun pageFailed(value: Boolean) {
         failed = value
         time?.failed(value, SystemClock.elapsedRealtime())
+        sendPulse()
         renderControls()
+    }
+
+    private fun sendPulse(blank: Boolean = false) {
+        val session = usage ?: return
+        if (ending) return
+        val clock = time ?: return
+        val now = SystemClock.elapsedRealtime()
+        val active = clock.pulse(now, blank) ?: return
+        handler.removeCallbacks(pulseTick)
+        if (active) handler.postDelayed(pulseTick, 5_000L)
+        val update = scope.launch {
+            // Serialize pause/resume with the previous heartbeat and the final close.
+            val ok = usageLock.withLock {
+                if (active && !clock.ownsPulse(now)) return@launch
+                !ending && session.account.valid && TimeWallet.usage("comic/pulse", session.id, active)
+            }
+            if (ending) return@launch
+            val seconds = TimeWallet.state.value.seconds
+            when {
+                !session.account.valid -> end("로그인 계정이 변경되어 화면 공유를 종료했습니다.")
+                seconds == 0L -> end("번역 시간을 모두 사용해 화면 공유를 종료했습니다.")
+                !ok || seconds == null -> end("남은 시간을 확인하지 못해 화면 공유를 종료했습니다. 연결을 확인해 주세요.")
+                active -> warnings.next(seconds)?.let {
+                    Toast.makeText(this@ComicService, "남은 번역 시간이 ${it}분 이하입니다.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        if (!active) releasePage = update
     }
 
     private fun chooseRegion() {
@@ -219,7 +276,8 @@ internal class ComicService : Service() {
             // Disconnect before showing the picker. Never feed its border or prompt into OCR.
             retryCapture = true
             virtual?.surface = null
-            layer?.hide()
+            // Cancel a pending supplemental read before the picker can receive its result.
+            frames?.showOriginal(true)
             toolbar.selectRegion { box ->
                 retryCapture = false
                 if (ending || !visible || time?.reading != true) return@selectRegion
@@ -314,7 +372,15 @@ internal class ComicService : Service() {
     }
 
     private fun begin(capture: MediaProjection, session: ComicStatus) {
-        time = ComicReadingTime(SystemClock.elapsedRealtime(), session.duration)
+        val account = app.cloudCaptionClient.captureAccount()
+        if (account != null) {
+            if (!account.valid || (TimeWallet.state.value.seconds ?: 0L) <= 0L) {
+                end("로그인과 남은 번역 시간을 확인해 주세요.")
+                return
+            }
+            usage = ComicUsage(account, ComicUsageKind.COMIC)
+        }
+        time = ComicReadingTime(SystemClock.elapsedRealtime(), session.duration, metered = account != null)
         screenSize(screen)
         // Cap capture bandwidth on high-resolution phones without cropping the display.
         val scale = minOf(1f, 2240f / maxOf(screen.x, screen.y), 1200f / minOf(screen.x, screen.y))
@@ -329,11 +395,16 @@ internal class ComicService : Service() {
         controls = toolbar
         val recognizer = ComicOcr(session.source).also { ocr = it }
         val translator = ComicTranslation(session.source) { language, texts ->
-            app.cloudCaptionClient.translateComic(language, texts)
+            // A delayed pause must not release a fresh request for the same sharing session.
+            releasePage?.join()
+            time?.requested()
+            requested = true
+            app.cloudCaptionClient.translateComic(language, texts, usage)
         }
         frames = ComicFrames(scope, input, recognizer::read, translator, overlay, ::status, { end(it) },
             controlBounds = toolbar::bounds,
-            onAuthBlocked = {
+            onAuthBlocked = { message ->
+                if (!authBlocked) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                 authBlocked = true
                 time?.pause(true, SystemClock.elapsedRealtime())
                 visibility()
@@ -348,9 +419,22 @@ internal class ComicService : Service() {
             },
             readDetailed = recognizer::readDetailed,
             readRegion = recognizer::readRegion,
+            readSupplement = recognizer::readSupplement,
             book = session.book,
             onPageFailed = { pageFailed(true) },
-            onDialogue = toolbar::setDialogue,
+            onPageChanged = { time?.changed(SystemClock.elapsedRealtime()) },
+            onNoTranslation = {
+                time?.translated(SystemClock.elapsedRealtime(), false)
+                sendPulse(blank = true)
+            },
+            onDialogue = { lines ->
+                toolbar.setDialogue(lines)
+                if (lines.isNotEmpty()) {
+                    val placed = overlay.lastLayout.placed > 0
+                    time?.translated(SystemClock.elapsedRealtime(), placed)
+                    sendPulse(blank = !placed)
+                }
+            },
             onNotice = {
                 if (pageNotice != it) {
                     pageNotice = it
@@ -359,6 +443,11 @@ internal class ComicService : Service() {
             })
         virtual = checkNotNull(capture.createVirtualDisplay("Comic", w, h, resources.displayMetrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, null, null, handler))
+        if (account != null) scope.launch {
+            TimeWallet.state.collect {
+                if (!account.valid) end("로그인 계정이 변경되어 화면 공유를 종료했습니다.")
+            }
+        }
         scope.launch { ComicSession.appVisible.collect { visibility() } }
         if (!ending) handler.post(tick)
     }
@@ -407,6 +496,12 @@ internal class ComicService : Service() {
         val stopped = ComicSession.status.value.stop ?: ComicStop(reason)
         handler.removeCallbacksAndMessages(null)
         scope.cancel()
+        val session = usage
+        if (requested && session != null) scope.launch(NonCancellable) {
+            usageLock.withLock {
+                if (session.account.valid) TimeWallet.usage("comic/end", session.id)
+            }
+        }
         frames?.close()
         runCatching { controls?.close() }
         runCatching { layer?.close() }

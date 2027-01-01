@@ -62,6 +62,7 @@
   "iconPolicy": {
     "style": "flat, monochrome, material-outlined for in-app controls",
     "launcher": "ic_caption_frame_mark",
+    "monochrome": "ic_baro_monochrome",
     "adaptiveMonochrome": true
   },
   "shapePolicy": {

@@ -6,8 +6,55 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ComicTranslationTest {
+    @Test fun reportedRequestsIncludeBusyAttemptsButDisplayedCountsEveryPosition() = runTest {
+        var attempts = 0
+        val translator = ComicTranslation("en") { _, texts ->
+            if (++attempts == 1) throw ComicRateLimited()
+            texts.map { "기다려!" }
+        }
+        val line = ComicBlock("Wait!", 100, 300, 220, 350)
+        val page = listOf(line, line.copy(top = 780, bottom = 830))
+        val result = translator.run(page) {}
+        assertEquals(2, result.requested)
+        assertEquals(1, translator.lastTransfer.received)
+        assertEquals(2, result.displayed)
+        assertEquals(0, translator.run(page) {}.requested)
+        assertEquals(0, translator.lastTransfer.received)
+    }
+
     private val first = ComicBlock("Go!", 10, 40, 80, 100)
     private val second = ComicBlock("Wait!", 110, 40, 180, 100)
+
+    @Test fun missingOnlyRetryKeepsTheSuccessfulLateReplyWhenItsQuestionReturns() = runTest {
+        val requests = mutableListOf<List<String>>()
+        val translator = ComicTranslation("en") { _, texts ->
+            requests += texts
+            texts.map { if (it == "Wait!" && requests.size == 2) it else "번역 $it" }
+        }
+        val question = first.copy(text = "Ready?")
+        val reply = second.copy(text = "Yes!")
+        val missing = first.copy(text = "Wait!", top = 170, bottom = 230)
+        translator.run(listOf(question)) {}
+        val partial = translator.run(listOf(reply, missing), refresh = true, missingOnly = true) {}
+        assertEquals(1, partial.untranslated)
+        val page = listOf(question, reply.copy(left = reply.left + 2), missing)
+        var seen = emptyList<ComicBlock>()
+        translator.run(page, refresh = true, missingOnly = true) { seen = it }
+        assertEquals(listOf(listOf("Ready?"), listOf("Yes!", "Wait!"), listOf("Wait!")), requests)
+        assertEquals(page.map { it.copy(text = "번역 " + it.text) }, seen)
+    }
+
+    @Test fun lateKanjiUseCurrentPageKanaWithoutSendingTheFirstBubbleAgain() = runTest {
+        val requests = mutableListOf<Pair<String, List<String>>>()
+        val translator = ComicTranslation("auto") { language, texts ->
+            requests += language to texts
+            texts.map { "번역" }
+        }
+        translator.run(listOf(first.copy(text = "またね"))) {}
+        val late = listOf(second.copy(text = "手紙"), second.copy(text = "你好", top = 200, bottom = 240))
+        translator.run(late, refresh = true, missingOnly = true) {}
+        assertEquals(listOf("ja" to listOf("またね"), "ja" to listOf("手紙"), "zh" to listOf("你好")), requests)
+    }
 
     @Test fun automaticTranslationSeparatesCharactersSharedAcrossLanguages() = runTest {
         val translator = ComicTranslation("auto") { language, texts ->
@@ -188,6 +235,8 @@ class ComicTranslationTest {
         val failure = runCatching { translator.run(listOf(first)) { fail() } }.exceptionOrNull()
         assertTrue(failure is ComicRateLimited)
         assertEquals(1, calls)
+        assertEquals(1, translator.lastTransfer.requested)
+        assertEquals(0, translator.lastTransfer.received)
     }
 
     @Test fun multipleBatchesCannotEachSpendThePageBusyRetry() = runTest {

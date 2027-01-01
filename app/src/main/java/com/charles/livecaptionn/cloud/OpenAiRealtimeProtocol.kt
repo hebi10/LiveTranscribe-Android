@@ -21,8 +21,11 @@ internal class OpenAiRealtimeProtocol(
     private val pendingAsrItems = mutableSetOf<String>()
     private var unacknowledgedCommits = 0
     private var turnBytes = 0
+    private var firstTurn = true
+    private var firstSoundBytes = 0
     private var quietBytes = 0
     private var heardSpeech = false
+    private var weakSignalBytes = 0
     private var hasSignal = false
 
     fun configuration(): String {
@@ -72,7 +75,13 @@ internal class OpenAiRealtimeProtocol(
         outbound.appendPcm(resampler.push(bytes, length))
         if (task == CloudCaptionTask.TRANSCRIBE) {
             advanceRecognitionTurn(bytes, length)
-            if (quietBytes >= ASR_QUIET_BYTES || turnBytes >= ASR_MAX_TURN_BYTES) {
+            // Leave time for the first result before the 8 s playback warning. Leading
+            // silence and isolated quiet clicks do not consume this first-turn window.
+            if (firstTurn) {
+                firstSoundBytes = if (heardSpeech || weakSignalBytes > 0) firstSoundBytes + length else 0
+            }
+            if (quietBytes >= ASR_QUIET_BYTES || firstSoundBytes >= ASR_FIRST_TURN_BYTES ||
+                turnBytes >= ASR_MAX_TURN_BYTES) {
                 if (!commitRecognitionTurn(outbound)) return failure("upstream")
             }
         }
@@ -138,6 +147,16 @@ internal class OpenAiRealtimeProtocol(
             quietBytes = 0
         } else if (heardSpeech) {
             quietBytes += length
+        } else if (energy > 0L) {
+            // Quiet continuous sound is not a series of pauses. Ignore isolated clicks.
+            weakSignalBytes += length
+            quietBytes = 0
+        } else if (weakSignalBytes >= ASR_MIN_TURN_BYTES) {
+            // Close a quiet turn only during already accepted digital silence. Never send
+            // extra audio from pause/stop handlers or wait for the 12 s turn limit.
+            quietBytes += length
+        } else {
+            weakSignalBytes = 0
         }
     }
 
@@ -156,9 +175,12 @@ internal class OpenAiRealtimeProtocol(
         if (padding > 0) outbound.appendPcm(resampler.push(ByteArray(padding), padding))
         outbound.appendPcm(resampler.finish())
         outbound += wireEvent("input_audio_buffer.commit")
+        firstTurn = false
+        firstSoundBytes = 0
         turnBytes = 0
         quietBytes = 0
         heardSpeech = false
+        weakSignalBytes = 0
         hasSignal = false
         unacknowledgedCommits += 1
         return true
@@ -206,6 +228,7 @@ internal class OpenAiRealtimeProtocol(
         const val MAX_PCM_FRAME = 6_400
         const val PCM_BYTES_PER_MILLISECOND = 32
         const val ASR_QUIET_BYTES = 550 * PCM_BYTES_PER_MILLISECOND
+        const val ASR_FIRST_TURN_BYTES = 5_000 * PCM_BYTES_PER_MILLISECOND
         const val ASR_MAX_TURN_BYTES = 12_000 * PCM_BYTES_PER_MILLISECOND
         const val ASR_MIN_TURN_BYTES = 200 * PCM_BYTES_PER_MILLISECOND
         const val ASR_RMS_THRESHOLD_SQUARED = 240L * 240L
@@ -223,6 +246,8 @@ internal class OpenAiRealtimeProtocol(
             "model_not_found", "invalid_model", "permission_denied" -> "auth"
             "relay_auth" -> "auth"
             "relay_quota" -> "quota"
+            "relay_no_caption" -> "no_caption"
+            "relay_audio_wait" -> "audio_wait"
             "relay_config" -> "config"
             "relay_connection" -> "connection"
             "relay_server", "server_error" -> "server"

@@ -21,6 +21,8 @@ overlay_state.png
 
 # Google Services JSON — generated from CI secret GOOGLE_SERVICES_JSON_B64
 /app/google-services.json
+/app/src/*/google-services.json
+/firebase-debug*.log
 
 # local tooling artifacts
 /.playwright-mcp/

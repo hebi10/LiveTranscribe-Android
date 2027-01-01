@@ -14,6 +14,113 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ComicOcrTest {
+    @Test fun faintAndInvertedSmallPrintCanTriggerLocalRecovery() = runBlocking {
+        val page = Bitmap.createBitmap(720, 960, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(page)
+            val pen = Paint()
+            canvas.drawColor(Color.rgb(230, 230, 230))
+            pen.color = Color.rgb(28, 28, 28)
+            canvas.drawRect(0f, 480f, 720f, 960f, pen)
+            // Repeated hairlines simulate missed lettering on quiet paper.
+            for ((top, shade) in listOf(194f to 184, 734f to 74)) {
+                pen.color = Color.rgb(shade, shade, shade)
+                repeat(14) { i ->
+                    val left = 320f + i * 4
+                    canvas.drawRect(left, top, left + 2, top + 11, pen)
+                }
+            }
+            val windows = page.smallAreas(emptyList(), emptyList())
+            assertEquals(2, windows.size)
+            assertTrue(windows.first().bounds.contains(350, 200))
+            assertTrue(windows.last().bounds.contains(350, 740))
+            val known = ComicBlock("Hello!", 310, 188, 385, 211)
+            assertEquals(1, page.smallAreas(emptyList(), listOf(known)).size)
+            page.eraseColor(Color.rgb(210, 210, 210))
+            assertTrue(page.smallAreas(emptyList(), emptyList()).isEmpty())
+        } finally { page.recycle() }
+    }
+
+    @Test fun tinyDimSpeechRemainsReadableOnBothDarkAndLightPaper() = runBlocking {
+        val page = Bitmap.createBitmap(720, 960, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(page)
+            val pen = Paint(Paint.ANTI_ALIAS_FLAG)
+            canvas.drawColor(Color.rgb(230, 230, 230))
+            pen.color = Color.rgb(28, 28, 28)
+            canvas.drawRect(0f, 480f, 720f, 960f, pen)
+            pen.textSize = 44f
+            pen.color = Color.BLACK
+            canvas.drawText("Wait for me!", 120f, 146f, pen)
+            pen.textSize = 12f
+            pen.color = Color.rgb(178, 178, 178)
+            canvas.drawText("Hello again", 320f, 354f, pen)
+            pen.color = Color.rgb(80, 80, 80)
+            canvas.drawText("Thank you!", 320f, 756f, pen)
+            ComicOcr("en").use { reader ->
+                val result = reader.read(page)
+                assertTrue(reader.lastRead.recoveryAreas <= 2)
+                assertEquals("Readings $result", 3, result.size)
+                assertTrue(result[0].text.contains("Wait", true))
+                assertTrue(result[1].text.contains("Hello", true) && !result[1].dark && result[1].top in 334..352)
+                assertTrue(result[2].text.contains("Thank", true) && result[2].dark && result[2].top in 736..754)
+            }
+        } finally { page.recycle() }
+    }
+
+    @Test fun aHintClippedByTheFirstCropGetsASecondCropWithRoomAroundIt() = runBlocking {
+        val page = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val first = ComicBlock("Wait!", 490, 1234, 530, 1241)
+            val inside = ComicBlock("Hello", 603, 1234, 645, 1241)
+            val clipped = ComicBlock("Thanks", 732, 1234, 770, 1241)
+            val third = ComicBlock("Stop!", 110, 1550, 144, 1557)
+            val areas = page.smallAreas(listOf(first, inside, clipped, third), emptyList())
+            assertEquals(listOf(first, clipped), areas.map { it.hint })
+            assertTrue(areas.last().bounds.right >= clipped.right + 2)
+        } finally { page.recycle() }
+    }
+
+    @Test fun twoTinyBalloonsAreRecoveredAlongsideFourLargeOnes() = runBlocking {
+        val page = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(page)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 44f }
+            canvas.drawColor(Color.WHITE)
+            repeat(4) { canvas.drawText("Wait for me!", 160f, 220f + it * 268, paint) }
+            paint.textSize = 10f
+            canvas.drawText("Hello again", 488f, 1260f, paint)
+            canvas.drawText("Thank you!", 204f, 1580f, paint)
+            for (source in listOf("en", "auto")) ComicOcr(source).use { reader ->
+                val blocks = reader.read(page)
+                assertEquals("$source $blocks", 6, blocks.size)
+                assertTrue(reader.lastRead.recoveryAreas in 1..2)
+                assertTrue(reader.lastRead.acceptedLines >= 6)
+                assertEquals(4, blocks.count { it.text.contains("Wait", true) })
+                assertTrue(blocks.any { it.text.contains("Hello", true) && it.top in 1238..1258 })
+                assertTrue(blocks.any { it.text.contains("Thank", true) && it.top in 1558..1578 })
+            }
+        } finally { page.recycle() }
+    }
+
+    @Test fun detailedAutomaticReadDoesNotDuplicateKanaAtTheSamePosition() = runBlocking {
+        val page = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(page)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 52f; textLocale = Locale.JAPAN }
+            canvas.drawColor(Color.WHITE)
+            canvas.drawText("もう着くよ", 180f, 300f, paint)
+            paint.textSize = 28f
+            canvas.drawText("またね", 488f, 1260f, paint)
+            ComicOcr("auto").use { reader ->
+                for (blocks in listOf(reader.read(page), reader.readDetailed(page))) {
+                    assertEquals("$blocks", 2, blocks.size)
+                    assertEquals("またね", blocks.last().text.filter(Char::isLetter))
+                }
+            }
+        } finally { page.recycle() }
+    }
+
     @Test fun smallReadingAboveKanjiDoesNotBecomeASecondSentence() = runBlocking {
         val page = Bitmap.createBitmap(900, 720, Bitmap.Config.ARGB_8888)
         try {

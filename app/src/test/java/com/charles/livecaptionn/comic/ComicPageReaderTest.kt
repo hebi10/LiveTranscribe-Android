@@ -6,6 +6,87 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComicPageReaderTest {
+    @Test fun fivePixelDialogueAcceptedOnEnlargementAlsoSurvivesAnAutomaticTinyCrop() = runTest {
+        val word = ComicBlock("Wait here", 22, 64, 56, 69)
+        val speck = ComicBlock("Noise", 23, 90, 39, 94)
+        val menu = ComicBlock("Menu", 20, 10, 41, 17)
+        val result = readComicPage("auto", 144, 114, detailed = false, fullPage = true) { language, zoom ->
+            if (!zoom) emptyList() else when (language) {
+                "ja" -> listOf(word.copy(text = "Waithere"), speck, menu)
+                "en" -> listOf(word, speck, menu)
+                else -> emptyList()
+            }
+        }
+        assertEquals(listOf(word), result)
+    }
+
+    @Test fun automaticTinyCropCanReadKanaOnTheFirstEnlargedPass() = runTest {
+        val text = ComicBlock("またね", 62, 66, 111, 81)
+        val calls = mutableListOf<Pair<String, Boolean>>()
+        val result = readComicPage("auto", 176, 144, detailed = false, fullPage = true) { language, zoom ->
+            calls += language to zoom
+            if (language == "ja" && zoom) listOf(text) else emptyList()
+        }
+        assertEquals(listOf(text), result)
+        assertEquals(listOf("ja" to true), calls)
+    }
+
+    @Test fun tinyCropCorrectsChineseWithoutLoadingAnUnrelatedModel() = runTest {
+        val text = ComicBlock("没关系", 64, 64, 148, 92)
+        val calls = mutableListOf<Pair<String, Boolean>>()
+        val result = readComicPage("auto", 212, 156, detailed = false, fullPage = true) { language, zoom ->
+            calls += language to zoom
+            when (language) {
+                "ja" -> listOf(text.copy(text = "没関系"))
+                "zh" -> listOf(text)
+                else -> emptyList()
+            }
+        }
+        assertEquals(listOf(text), result)
+        assertEquals(listOf("ja" to true, "zh" to true), calls)
+    }
+
+    @Test fun tinyRegionRespectsTheChosenModelAndCanFallBackToOriginalPixels() = runTest {
+        val text = ComicBlock("Hello!", 63, 64, 138, 91)
+        val calls = mutableListOf<Pair<String, Boolean>>()
+        val result = readComicPage("en", 202, 155, detailed = false, fullPage = true) { language, zoom ->
+            calls += language to zoom
+            if (zoom) emptyList() else listOf(text)
+        }
+        assertEquals(listOf(text), result)
+        assertEquals(listOf("en" to true, "en" to false), calls)
+    }
+
+    @Test fun aShiftedLatinGuessOnTopOfKanaNeverReachesTheTranslator() = runTest {
+        val kana = ComicBlock("またね", 493, 1237, 571, 1261)
+        val repeat = kana.copy(top = 1546, bottom = 1570)
+        val english = ComicBlock("Wait!", 620, 1236, 698, 1260)
+        for (guess in listOf(ComicBlock("tta", 516, 1234, 579, 1263), ComicBlock("ABC", 480, 1243, 574, 1267))) {
+            val result = readComicPage("auto", 1080, 1920, detailed = true) { language, _ ->
+                if (language == "en") listOf(guess, english) else listOf(kana, repeat)
+            }
+            assertEquals(listOf(english, kana, repeat), result)
+        }
+    }
+
+    @Test fun enlargedCropRejectsTheSameLatinGuessButPreservesNewSpeech() = runTest {
+        val kana = ComicBlock("またね", 493, 1237, 571, 1261)
+        val guess = ComicBlock("tta", 516, 1234, 579, 1263)
+        val other = guess.copy(top = 1534, bottom = 1563)
+        val crop = listOf(guess, other)
+        for (manual in listOf(false, true)) {
+            val result = readComicPage("auto", 1080, 1920, detailed = manual,
+                recoverSmall = { _, _, _ -> crop }) { language, enlarged ->
+                when {
+                    enlarged -> crop
+                    language == "ja" -> listOf(kana)
+                    else -> emptyList()
+                }
+            }
+            assertEquals(listOf(kana, other), result)
+        }
+    }
+
     private val bubble = ComicBlock("行こう！", 490, 200, 519, 316)
 
     @Test fun aManualRereadCannotReplaceAKanjiNameWithTheChineseModelWhenRubyIdentifiedIt() = runTest {

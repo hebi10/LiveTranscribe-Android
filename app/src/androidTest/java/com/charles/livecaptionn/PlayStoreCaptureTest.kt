@@ -62,7 +62,7 @@ class PlayStoreCaptureTest {
         val directory = File(context.getExternalFilesDir(null), "play-captures")
         assertTrue(directory.isDirectory || directory.mkdirs())
 
-        compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed()
+        compose.onNodeWithText("바로번역").assertIsDisplayed()
         compose.onNodeWithText("한국어 번역").assertIsSelected()
         compose.onNodeWithText("동영상 음성").assertIsSelected()
         compose.onNodeWithText("팝업").assertIsSelected()
@@ -300,10 +300,10 @@ class PlayStoreCaptureTest {
             val feature = Bitmap.createBitmap(1024, 500, Bitmap.Config.ARGB_8888)
             try {
                 val canvas = Canvas(feature)
-                canvas.drawColor(Color.rgb(17, 17, 17))
+                canvas.drawColor(Color.rgb(3, 4, 36))
                 drawLauncherLayers(context, canvas, 64, 142, 216)
-                val title = "실시간 영상 번역"
-                val description = "온라인 음성 인식 · 번역 자막"
+                val title = "바로번역"
+                val description = "영상 소리도, 만화 속 대사도 한국어로"
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.WHITE
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
@@ -314,7 +314,7 @@ class PlayStoreCaptureTest {
                 canvas.drawText(title, 348f, 225f, paint)
                 paint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                 paint.textSize = 28f
-                paint.color = Color.rgb(204, 204, 204)
+                paint.color = Color.rgb(58, 250, 181)
                 assertTrue(description.filterNot { it.isWhitespace() }.all { paint.hasGlyph(it.toString()) })
                 assertTrue(paint.measureText(description) <= 612f)
                 canvas.drawText(description, 348f, 282f, paint)
@@ -331,8 +331,13 @@ class PlayStoreCaptureTest {
         val launcher = requireNotNull(context.getDrawable(R.mipmap.ic_launcher)).mutate()
         if (launcher is AdaptiveIconDrawable) {
             for (layer in listOf(launcher.background, launcher.foreground)) {
-                layer.setBounds(x, y, x + size, y + size)
+                // The adaptive source already reserves its safe zone. Reproduce Android's bleed.
+                val extra = (size * AdaptiveIconDrawable.getExtraInsetFraction()).toInt()
+                canvas.save()
+                canvas.clipRect(x, y, x + size, y + size)
+                layer.setBounds(x - extra, y - extra, x + size + extra, y + size + extra)
                 layer.draw(canvas)
+                canvas.restore()
             }
         } else {
             launcher.setBounds(x, y, x + size, y + size)

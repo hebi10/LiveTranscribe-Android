@@ -3,7 +3,11 @@ package com.charles.livecaptionn.comic
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import com.charles.livecaptionn.cloud.ComicUsage
+import com.charles.livecaptionn.cloud.ComicUsageKind
+import com.charles.livecaptionn.cloud.TranslationAccount
 import com.charles.livecaptionn.di.AppContainer
+import com.charles.livecaptionn.monetization.TimeWallet
 import com.charles.livecaptionn.settings.TranslationDuration
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -19,7 +23,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal data class ComicPhoto(val source: Uri, val saved: Uri? = null)
+internal data class ComicPhoto(
+    val source: Uri,
+    val saved: Uri? = null,
+    val usageId: String = UUID.randomUUID().toString(),
+)
 
 /** Owned by MainViewModel. No persisted URI grants, image paths, OCR text or background restarts. */
 internal class ComicImages(
@@ -31,6 +39,7 @@ internal class ComicImages(
     val pages = photos.asStateFlow()
     val book = MutableStateFlow(ComicBookOptions())
     private var batchId = ""
+    private var languages = ComicImageLanguages()
     private val progress = MutableStateFlow(ComicImageProgress())
     val state = progress.asStateFlow()
     val running get() = state.value.running
@@ -41,6 +50,7 @@ internal class ComicImages(
         val chosen = uris.filter { it.scheme == ContentResolver.SCHEME_CONTENT }.distinct()
         if (chosen.isEmpty()) return
         batchId = UUID.randomUUID().toString()
+        languages = ComicImageLanguages()
         photos.value = chosen.map { ComicPhoto(it) }
         progress.value = ComicImageProgress(chosen.size)
     }
@@ -51,6 +61,7 @@ internal class ComicImages(
         if (index !in items.indices || (target != null && target !in items.indices)) return
         val item = items.removeAt(index)
         if (target != null) items.add(target, item)
+        languages = ComicImageLanguages()
         photos.value = items
         progress.value = ComicImageProgress(items.size)
     }
@@ -73,12 +84,13 @@ internal class ComicImages(
             ComicSession.active || runtime.running || runtime.stopping) return false
         if (!app.cloudCaptionClient.isAvailable) return false
 
+        val account = app.cloudCaptionClient.captureAccount()
         val options = book.value
         progress.value = prior.copy(running = true)
         job = scope.launch {
             try {
                 progress.value = withTimeoutOrNull(duration.millis) {
-                    withContext(Dispatchers.IO) { process(prior, source, options) }
+                    withContext(Dispatchers.IO) { process(prior, source, options, account) }
                 } ?: state.value.copy(running = false, end = ImageEnd.EXPIRED)
             } catch (cancelled: CancellationException) {
                 progress.value = state.value.copy(running = false, end = ImageEnd.CANCELLED)
@@ -93,14 +105,26 @@ internal class ComicImages(
     }
 
     private suspend fun process(
-        prior: ComicImageProgress, source: String, options: ComicBookOptions,
+        prior: ComicImageProgress, source: String, options: ComicBookOptions, account: TranslationAccount?,
     ): ComicImageProgress = coroutineScope {
+        val meter = account?.let { owner ->
+            ImageReservations(photos.value.map { it.usageId }, {
+                TimeWallet.state.value.images.takeIf { owner.valid }
+            }) { id, saved ->
+                withContext(Dispatchers.Main.immediate) {
+                    owner.valid && TimeWallet.usage("image/finish", id, saved) && owner.valid
+                }
+            }
+        }
         val translator = ComicTranslation(source) { language, texts ->
-            app.cloudCaptionClient.translateComic(language, texts)
+            val usage = account?.let {
+                ComicUsage(it, ComicUsageKind.IMAGE, checkNotNull(meter).requestId())
+            }
+            app.cloudCaptionClient.translateComic(language, texts, usage)
         }
         try {
             ComicOcr(source, fullPage = true).use { ocr ->
-                runComicImageBatch(prior.total, { progress.value = it }, prior) { page ->
+                runComicImageBatch(prior.total, { progress.value = it }, prior, meter) { page ->
                     progress.value = state.value.copy(currentPage = page)
                     val input = photos.value[page - 1]
                     ComicPageImage.open(context.contentResolver, input.source).use { image ->
@@ -110,7 +134,7 @@ internal class ComicImages(
                         if (blocks.isEmpty()) return@runComicImageBatch if (image.hasUnresolvedSeams)
                             ImageResult.FAILED else ImageResult.NO_TEXT
                         var translated = emptyList<ComicBlock>()
-                        val result = translator.run(blocks, progressive = false) { translated = it }
+                        val result = languages.translate(page, blocks, translator, meter != null) { translated = it }
                         if (translated.isEmpty()) return@runComicImageBatch when {
                             image.hasUnresolvedSeams -> ImageResult.FAILED
                             result.untranslated == 0 && result.retained > 0 -> ImageResult.ORIGINAL
@@ -121,6 +145,7 @@ internal class ComicImages(
                         val partial = result.untranslated > 0 || image.hasUnresolvedSeams
                         if (partial && input.saved != null) return@runComicImageBatch ImageResult.PARTIAL
                         currentCoroutineContext().ensureActive()
+                        if (account?.valid == false) throw ComicAuthBlocked()
                         val saved = try {
                             image.save(context, options.letter(translated), batchId, page)
                         } catch (_: java.io.IOException) {

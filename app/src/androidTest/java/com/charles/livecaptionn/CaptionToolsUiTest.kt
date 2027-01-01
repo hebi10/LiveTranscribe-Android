@@ -48,7 +48,8 @@ class CaptionToolsUiTest {
 
     private fun waitForSavedItem(text: String) {
         compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty()
+            compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() &&
+                compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty()
         }
         findInToolList(text)
     }
@@ -87,7 +88,13 @@ class CaptionToolsUiTest {
 
         compose.onNodeWithText("수정").performScrollTo().performClick()
         compose.onAllNodes(hasSetTextAction())[1].performTextReplacement("응용 인터페이스")
+        compose.onNodeWithText("응용 인터페이스 사용법을 알아봅니다.").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("저장").performClick()
+        // A dismissed editor can leave a frame of the previous lazy list behind.
+        compose.waitUntil(timeoutMillis = 15_000) {
+            compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() &&
+                compose.onAllNodesWithText("인터페이스").fetchSemanticsNodes().isEmpty()
+        }
         waitForSavedItem("응용 인터페이스")
         assertEquals(1, runBlocking { glossary.list().size })
         assertEquals("응용 인터페이스", runBlocking { glossary.list().single().replacement })

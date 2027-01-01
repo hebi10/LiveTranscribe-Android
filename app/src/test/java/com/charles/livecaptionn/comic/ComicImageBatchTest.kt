@@ -6,6 +6,49 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ComicImageBatchTest {
+    @Test fun meteredOriginalsShareThePreviousLanguageButNeverAReservationOrTranslation() = runTest {
+        val finishes = mutableListOf<Pair<String, Boolean>>()
+        val meter = ImageReservations(listOf("one", "two", "three"), { 5 }) { id, saved ->
+            finishes += id to saved
+            true
+        }
+        val requests = mutableListOf<Pair<String, String>>()
+        val translator = ComicTranslation("auto") { language, texts ->
+            requests += meter.requestId() to language
+            texts.map { if (language == "ja") "편지" else "중국어" }
+        }
+        val label = ComicBlock("手紙", 80, 110, 330, 209)
+        val kana = ComicBlock("またね", 80, 530, 330, 630)
+        val outputs = mutableListOf<String>()
+        val languages = ComicImageLanguages()
+        val result = runComicImageBatch(3, {}, meter = meter) { page ->
+            val blocks = if (page == 1) listOf(label, kana) else listOf(label)
+            languages.translate(page, blocks, translator, metered = true) { outputs += it.first().text }
+            ImageResult.SAVED
+        }
+        assertEquals(ImageEnd.COMPLETE, result.end)
+        assertEquals(listOf("one" to "ja", "two" to "ja", "three" to "zh"), requests)
+        assertEquals(listOf("편지", "편지", "중국어"), outputs)
+        assertEquals(listOf("one" to true, "two" to true, "three" to true), finishes)
+    }
+
+    @Test fun retryUsesTheOriginalPrecedingPageAndNeverHintsAnotherSelection() = runTest {
+        val languages = ComicImageLanguages()
+        val label = listOf(ComicBlock("手紙", 80, 110, 330, 209))
+        val calls = mutableListOf<String>()
+        fun translator(source: String) = ComicTranslation(source) { language, texts ->
+            calls += language
+            texts.map { "번역" }
+        }
+        val first = translator("auto")
+        languages.translate(1, listOf(label.single().copy(text = "またね")), first, true) {}
+        languages.translate(3, label, first, true) {}
+        languages.translate(2, label, translator("auto"), true) {}
+        languages.translate(2, label, translator("zh"), true) {}
+        ComicImageLanguages().translate(2, label, translator("auto"), true) {}
+        assertEquals(listOf("ja", "zh", "ja", "zh", "zh"), calls)
+    }
+
     @Test fun intentionalOriginalsNeedNoRetryButInvalidTranslationsDo() = runTest {
         val result = runComicImageBatch(2, {}) { if (it == 1) ImageResult.ORIGINAL else ImageResult.NO_KOREAN }
         assertEquals(listOf(2), result.retryPages)

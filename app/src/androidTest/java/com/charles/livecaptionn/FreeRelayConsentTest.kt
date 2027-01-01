@@ -49,6 +49,18 @@ class FreeRelayConsentTest {
         }
     }
 
+    @Test fun meteredVideoExplainsTheHoldAndFirstResultBeforeConsent() {
+        compose.setContent {
+            CaptionFrameTheme(darkTheme = true) {
+                OpenAiStartConsent(AudioSource.SYSTEM, CaptionTask.TRANSLATE,
+                    onAccept = {}, onDismiss = {}, metered = true)
+            }
+        }
+        for (fragment in listOf("첫 자막", "대기 중 처리한 음성", "차감하지 않습니다", "일시정지 중에는 차감하지 않습니다")) {
+            compose.onNodeWithText(fragment, substring = true).performScrollTo().assertIsDisplayed()
+        }
+    }
+
     @Test fun systemAudioDisclosesOtherAppsAndCancelNeverGrantsConsent() {
         showConsent(AudioSource.SYSTEM, CaptionTask.TRANSLATE)
         compose.onNodeWithText("한국어 자막", substring = true).assertExists()

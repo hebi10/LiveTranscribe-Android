@@ -15,7 +15,23 @@ for artifact in ("text-recognition", "text-recognition-japanese", "text-recognit
     dependency = f'implementation("com.google.mlkit:{artifact}:16.0.1")'
     build_without_caption_websocket = re.sub(r"(?m)^[ \t]*" + re.escape(dependency) + r"[ \t]*$", "",
                                             build_without_caption_websocket, count=1)
+# Only the pinned authentication client stack is allowed. Reject extra versions
+# and every unrelated SDK (including analytics, crash reports and client databases).
+for dependency in (
+    'implementation(platform("com.google.firebase:firebase-bom:34.19.0"))',
+    'implementation("com.google.firebase:firebase-auth")',
+    'implementation("androidx.credentials:credentials:1.5.0")',
+    'implementation("androidx.credentials:credentials-play-services-auth:1.5.0")',
+    'implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")',
+    'implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")',
+    'apply(plugin = "com.google.gms.google-services")',
+):
+    if build.count(dependency) != 1:
+        raise SystemExit("Expected one reviewed authentication dependency per component")
+    build_without_caption_websocket = re.sub(r"(?m)^[ \t]*" + re.escape(dependency) + r"[ \t]*$", "",
+                                            build_without_caption_websocket, count=1)
 blocked_dependencies = (
+    "androidx.credentials", "libraries.identity.googleid",
     "firebase", "play-services-ads", "retrofit", "okhttp",
     "work-runtime", "google-services", "mlkit", "play-services", "sherpa-onnx", "llama.cpp"
 )
@@ -139,13 +155,26 @@ for path in (app / "src").rglob("*"):
             raise SystemExit(f"Forbidden behavior in {path.relative_to(root)}: OpenAI caption transport must stay isolated")
         if re.search(r'\bapi\.openai\.com\b', text, flags=re.IGNORECASE):
             raise SystemExit(f"OpenAI address outside caption transport: {path.relative_to(root)}")
-    if path == purchase_transport:
+    if path == monetization_root / "WalletApi.kt":
+        if (not all(value in text for value in (
+                "BuildConfig.CAPTION_RELAY_ORIGIN", "!isRelayOrigin(origin)", "HttpsURLConnection",
+                "instanceFollowRedirects = false", 'requestMethod = "POST"', '"Bearer $bearer"'))
+                or re.findall(r'\bURL\((.*?)\)', text) != ['"$origin/v1/account/${request.op}"']
+                or re.search(r'(?i)https?://|Log\.|printStackTrace', text)):
+            raise SystemExit("Account requests must use the configured HTTPS relay without redirects or logging")
+    elif path == purchase_transport:
         if "HttpsURLConnection" not in text or "BuildConfig.BILLING_VERIFIER_URL" not in text:
             raise SystemExit("Billing verification must use configured HTTPS endpoint")
         if any(s in text for s in ("transcriptLines", "originalText", "translatedText", "RECORD_AUDIO")):
             raise SystemExit("Billing client cannot access speech or translated content")
     elif re.search(network_pattern, text):
         raise SystemExit(f"Forbidden behavior in {path.relative_to(root)}: direct network access")
+    if any(s in text for s in ("com.google.firebase.", "androidx.credentials.", "libraries.identity.googleid.")):
+        if not in_monetization or any(
+            line.startswith("import com.google.firebase.") and not line.startswith("import com.google.firebase.auth.")
+            for line in text.splitlines()
+        ):
+            raise SystemExit("Account SDKs are restricted to authentication in the isolated account package")
     if in_monetization:
         if any(s in text for s in ("MediaProjection", "transcriptLines", "translatedText", "originalText", "AudioRecord")):
             raise SystemExit(f"Monetization cannot access captions or audio: {path}")

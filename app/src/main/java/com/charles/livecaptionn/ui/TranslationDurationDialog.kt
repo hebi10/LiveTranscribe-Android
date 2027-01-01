@@ -30,7 +30,7 @@ internal fun TranslationDurationDialog(
 ) {
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text("번역 시간") },
+        title = { Text("자동 종료") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
@@ -38,6 +38,10 @@ internal fun TranslationDurationDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
+                if (com.charles.livecaptionn.monetization.TimeWallet.enabled) {
+                    Text("충전한 시간과 별개입니다. 먼저 종료해도 쓰지 않은 잔액은 남습니다.",
+                        style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 12.dp))
+                }
                 Column(Modifier.selectableGroup()) {
                     for (duration in TranslationDuration.entries) {
                         Row(

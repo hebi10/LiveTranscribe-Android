@@ -4,6 +4,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PlaybackSignalWatchdogTest {
+    @Test fun sparseQuietSamplesAreInputAndBytesOutsideTheReadAreIgnored() {
+        val frame = ByteArray(640)
+        frame[638] = 1
+        assertEquals(false, hasAudioSamples(frame, 638))
+        assertEquals(true, hasAudioSamples(frame, 640))
+        val hints = mutableListOf<String?>()
+        val watchdog = PlaybackSignalWatchdog(hints::add)
+        repeat(30) {
+            watchdog.observe(hasAudioSamples(frame, if (it % 3 == 0) 640 else 638), it * 1000L)
+        }
+        assertEquals(emptyList<String?>(), hints)
+    }
+
     @Test fun missingPlaybackIsReportedAgainAfterAudioReturns() {
         val hints = mutableListOf<String?>()
         val watchdog = PlaybackSignalWatchdog { hints += it }

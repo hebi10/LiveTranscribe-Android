@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">실시간 영상 번역</string>
+    <string name="app_name">바로번역</string>
     <string name="notification_channel_name">실시간 자막</string>
     <string name="notification_channel_desc">번역 자막 실행 중 표시되는 알림입니다.</string>
     <string name="notification_title">영상 번역 실행 중</string>

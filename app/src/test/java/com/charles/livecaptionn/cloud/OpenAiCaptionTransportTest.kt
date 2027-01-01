@@ -1,6 +1,10 @@
 package com.charles.livecaptionn.cloud
 
+import com.charles.livecaptionn.comic.ComicAuthBlocked
+import com.charles.livecaptionn.comic.ComicQuotaExceeded
+import com.charles.livecaptionn.comic.ComicUsageConflict
 import java.io.IOException
+import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,9 +43,13 @@ class OpenAiCaptionTransportTest {
     }
 
     @Test fun handshakeFailuresSeparateTransientFromPermanentErrors() {
+        assertEquals("time_exhausted", captionHandshakeError(402))
+        assertEquals("busy", captionHandshakeError(409))
         assertEquals("auth", captionHandshakeError(401))
         assertEquals("auth", captionHandshakeError(403))
         assertEquals("quota", captionHandshakeError(429))
+        assertEquals("audio_wait", captionHandshakeError(429, retryAfter = true, recovery = "audio_wait"))
+        assertEquals("quota", captionHandshakeError(429, retryAfter = true, recovery = "other"))
         assertEquals("config", captionHandshakeError(424))
         assertEquals("config", captionHandshakeError(302))
         assertEquals("server", captionHandshakeError(503))
@@ -49,9 +57,9 @@ class OpenAiCaptionTransportTest {
         assertEquals("connection", captionHandshakeError(null))
     }
 
-    @Test fun translationTicketCoversTheExactRequestPostedToTheRelay() {
+    @Test fun translationTicketCoversTheExactRequestPostedToTheRelay() = runTest {
         val body = ticketPayload(CloudCaptionTask.TRANSLATE, "auto", installation, nonce)
-        val request = OpenAiCaptionTransport(origin).ticketRequest(body)
+        val request = OpenAiCaptionTransport(origin, metered = false).ticketRequest(body)
         val raw = okio.Buffer().also { request.body!!.writeTo(it) }.readByteArray()
         assertTrue(body.contentEquals(raw))
         assertEquals("translate", JSONObject(raw.decodeToString()).getString("task"))
@@ -69,8 +77,8 @@ class OpenAiCaptionTransportTest {
         }
     }
 
-    @Test fun requestsOnlyUseConfiguredOriginAndScopedHeaders() {
-        val client = OpenAiCaptionTransport(origin)
+    @Test fun requestsOnlyUseConfiguredOriginAndScopedHeaders() = runTest {
+        val client = OpenAiCaptionTransport(origin, metered = false)
         val body = ticketPayload(CloudCaptionTask.TRANSCRIBE, "ja", installation)
         val issue = client.ticketRequest(body)
         assertEquals("$origin/v1/free/ticket", issue.url.toString())
@@ -89,6 +97,55 @@ class OpenAiCaptionTransportTest {
         assertEquals(installation, stream.header("X-Installation-Id"))
         assertNull(stream.header("X-Play-Integrity"))
         assertThrows(IllegalArgumentException::class.java) { client.streamRequest("invalid", installation) }
+    }
+
+    @Test fun accountAuthenticationIsScopedToTicketAndComicPostsAndRefreshedOnReconnect() = runTest {
+        val client = OpenAiCaptionTransport(origin, metered = true)
+        var generation = 0
+        val account = TranslationAccount({ "one" }) { "fake-${++generation}" }
+        val body = ticketPayload(CloudCaptionTask.TRANSLATE, "auto", installation)
+        val first = client.ticketRequest(body, account)
+        assertEquals("Bearer fake-1", first.header("Authorization"))
+        assertNull(first.header("X-Usage-Id"))
+        assertEquals("Bearer fake-2", client.ticketRequest(body, account).header("Authorization"))
+        for (kind in ComicUsageKind.entries) {
+            val usage = ComicUsage(account, kind, nonce)
+            val comic = client.comicPageRequest("en", listOf("Hello"), installation, usage)
+            assertEquals("Bearer fake-${kind.ordinal + 3}", comic.header("Authorization"))
+            assertEquals(if (kind == ComicUsageKind.IMAGE) "image" else "comic", comic.header("X-Usage-Kind"))
+            assertEquals(nonce, comic.header("X-Usage-Id"))
+            val raw = okio.Buffer().also { comic.body!!.writeTo(it) }.readUtf8()
+            assertFalse(raw.contains(nonce))
+            assertFalse(raw.contains("fake-"))
+        }
+        val stream = client.streamRequest(ticket, installation)
+        assertEquals("Bearer $ticket", stream.header("Authorization"))
+        assertNull(stream.header("X-Usage-Id"))
+        assertNull(stream.header("X-Usage-Kind"))
+    }
+
+    @Test fun missingOrSwitchedAccountsNeverProduceAnAnonymousMeteredRequest() = runTest {
+        val relay = OpenAiCaptionTransport(origin, metered = true)
+        val body = ticketPayload(CloudCaptionTask.TRANSLATE, "auto", installation)
+        var owner = "one"
+        val switched = TranslationAccount({ owner }) { owner = "two"; "fake" }
+        val missing = TranslationAccount({ "one" }) { null }
+        for (account in listOf(null, missing, switched)) {
+            assertTrue(runCatching { relay.ticketRequest(body, account) }.exceptionOrNull() is ComicAuthBlocked)
+            val usage = account?.let { ComicUsage(it, ComicUsageKind.COMIC) }
+            assertTrue(runCatching {
+                relay.comicPageRequest("ja", listOf("はい"), installation, usage)
+            }.exceptionOrNull() is ComicAuthBlocked)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ComicUsage(switched, ComicUsageKind.IMAGE, "not-an-id")
+        }
+    }
+
+    @Test fun accountQuotaAndReservationConflictsAreNotOrdinaryRateLimits() {
+        assertTrue(comicHttpFailure(429, "image_limit", null) is ComicQuotaExceeded)
+        assertTrue(comicHttpFailure(402, null, null) is ComicQuotaExceeded)
+        assertTrue(comicHttpFailure(409, null, null) is ComicUsageConflict)
     }
 
     @Test fun invalidOriginsAndTicketResponsesFailClosed() {

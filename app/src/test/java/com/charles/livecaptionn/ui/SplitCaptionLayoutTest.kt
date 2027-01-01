@@ -1,5 +1,6 @@
 package com.charles.livecaptionn.ui
 
+import com.charles.livecaptionn.service.PlaybackStage
 import com.charles.livecaptionn.service.CaptionRuntimeLine
 import com.charles.livecaptionn.service.CaptionRuntimeState
 import com.charles.livecaptionn.settings.CaptionDisplayMode
@@ -26,6 +27,19 @@ class SplitCaptionLayoutTest {
         assertEquals(listOf(1L), messages.map { it.id })
         val restored = splitCaptionPresentation(reconnecting.copy(captureHint = null), settings)
         assertEquals(listOf(2L), restored.messages.map { it.id })
+    }
+
+    @Test fun splitDistinguishesPreparingReadyAndManualRecovery() {
+        val running = CaptionRuntimeState(running = true, status = RecognitionStatus.PROCESSING,
+            playbackStage = PlaybackStage.PREPARING)
+        fun status(state: CaptionRuntimeState) = splitCaptionPresentation(state, CaptionSettings()).status
+        assertTrue(status(running).contains("재생"))
+        val live = running.copy(status = RecognitionStatus.LISTENING, playbackStage = PlaybackStage.READY)
+        assertTrue(status(live).contains("준비 완료"))
+        val delayed = live.copy(captureHint = com.charles.livecaptionn.speech.CAPTION_RESPONSE_WAIT)
+        assertTrue(delayed.canReconnect)
+        assertEquals("자막 응답 지연", status(delayed))
+        assertFalse(delayed.copy(captureHint = "재생 소리 대기 중").canReconnect)
     }
 
     @Test fun reconnectingIsReportedInsteadOfConcurrentTranslation() {

@@ -61,20 +61,23 @@ internal fun HomeStudio(
         val scaled = LocalDensity.current.fontScale > 1.25f
         val short = availableHeight < 485.dp || scaled
         val wide = maxWidth >= 620.dp && availableHeight < 500.dp
+        // With 4 dp of outer padding the normal two-column controls need 204 dp.
+        val tightLandscape = wide && !scaled && availableHeight < 204.dp
         val compactText = scaled && maxWidth < 380.dp
         val gap = if (wide || compactText) 6.dp else if (short) 10.dp else 16.dp
         val imageHeight = (availableHeight - if (short) 354.dp else 414.dp)
             .coerceIn(104.dp, (maxWidth * 0.58f).coerceIn(104.dp, 290.dp))
         val selectors: @Composable () -> Unit = {
             TaskPicker(settings.task, compactText, onTask)
-            AudioPicker(settings.audioSource, short, compactText, onSource)
+            AudioPicker(settings.audioSource, short, compactText, tightLandscape, onSource)
         }
         val placement: @Composable () -> Unit = {
             HomeChoices(placements, settings.captionPlacement, true, onPlacement)
         }
         if (wide) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gap)) {
+                val controlGap = if (tightLandscape) 4.dp else gap
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(controlGap)) {
                     selectors()
                     placement()
                 }
@@ -127,10 +130,20 @@ private fun TaskPicker(selected: CaptionTask, narrow: Boolean, onSelect: (Captio
 
 @Composable
 private fun AudioPicker(
-    selected: AudioSource, compact: Boolean, textOnly: Boolean, onSelect: (AudioSource) -> Unit,
+    selected: AudioSource, compact: Boolean, textOnly: Boolean, tightLandscape: Boolean,
+    onSelect: (AudioSource) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.large
+    val minHeight = when {
+        tightLandscape -> 48.dp
+        textOnly -> 52.dp
+        compact -> 76.dp
+        else -> 100.dp
+    }
+    val iconSize = if (tightLandscape) 18.dp else if (compact) 27.dp else 34.dp
+    val iconGap = if (tightLandscape) 2.dp else if (compact) 4.dp else 8.dp
+    val inset = if (tightLandscape) 2.dp else if (textOnly) 4.dp else 10.dp
     Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         for (source in listOf(AudioSource.SYSTEM, AudioSource.MIC)) {
             val active = source == selected
@@ -140,18 +153,18 @@ private fun AudioPicker(
                     .background(if (active) colors.primary.copy(alpha = 0.09f) else colors.surfaceContainer)
                     .border(if (active) 1.5.dp else 1.dp, if (active) colors.primary else colors.outlineVariant, shape)
                     .selectable(active, role = Role.RadioButton) { onSelect(source) }
-                    .heightIn(min = if (textOnly) 52.dp else if (compact) 76.dp else 100.dp),
+                    .heightIn(min = minHeight),
                 contentAlignment = Alignment.Center
             ) {
                 if (active && !textOnly) Icon(Icons.Outlined.CheckCircle, null,
                     Modifier.align(Alignment.TopEnd).padding(10.dp).size(16.dp), tint = colors.primary)
                 Column(
-                    Modifier.padding(horizontal = 6.dp, vertical = if (textOnly) 4.dp else 10.dp),
+                    Modifier.padding(horizontal = 6.dp, vertical = inset),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
+                    verticalArrangement = Arrangement.spacedBy(iconGap)
                 ) {
                     if (!textOnly) Icon(if (video) Icons.Outlined.GraphicEq else Icons.Outlined.MicNone,
-                        null, Modifier.size(if (compact) 27.dp else 34.dp),
+                        null, Modifier.size(iconSize),
                         tint = if (active) colors.primary else colors.onSurfaceVariant)
                     Text(if (video) "동영상 음성" else "마이크",
                         style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,

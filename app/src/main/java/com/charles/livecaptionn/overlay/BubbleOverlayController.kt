@@ -13,6 +13,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.view.ContextThemeWrapper
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
@@ -21,6 +22,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.ImageButton
+import androidx.appcompat.widget.AppCompatImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -48,7 +50,7 @@ class BubbleOverlayController(
     private val settingsRepository: SettingsRepository,
     private val onPauseResume: () -> Unit,
     private val onStop: () -> Unit,
-    private val onReconnect: () -> Unit = {}
+    private val onReconnect: (Long) -> Unit = {}
 ) {
     private val context = bubbleWindowContext(sourceContext)
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -124,19 +126,27 @@ class BubbleOverlayController(
         addView(captionContent)
     }
     private var pressedCaptionId: Long? = null
-    private val dismissButton = ImageButton(context).apply {
+    private val dismissButton = object : AppCompatImageButton(
+        ContextThemeWrapper(context, androidx.appcompat.R.style.Theme_AppCompat), null, 0
+    ) {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> pressedCaptionId = visibleMessageId
+                MotionEvent.ACTION_CANCEL -> pressedCaptionId = null
+            }
+            return super.dispatchTouchEvent(event)
+        }
+
+        override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean {
+            if (action == android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) pressedCaptionId = null
+            return super.performAccessibilityAction(action, arguments)
+        }
+    }.apply {
         setImageResource(R.drawable.ic_overlay_close)
         imageTintList = ColorStateList.valueOf(Color.LTGRAY)
         setBackgroundColor(Color.TRANSPARENT)
         contentDescription = "이 자막 숨기기"
         tooltipText = contentDescription
-        setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> pressedCaptionId = visibleMessageId
-                MotionEvent.ACTION_CANCEL -> pressedCaptionId = null
-            }
-            false // Let ImageButton handle activation, including accessibility clicks.
-        }
         setOnClickListener {
             val id = pressedCaptionId ?: visibleMessageId
             pressedCaptionId = null
@@ -167,6 +177,7 @@ class BubbleOverlayController(
     private val bubbleButton = ImageButton(context).apply {
         setImageResource(R.drawable.ic_overlay_captions)
         styleBubble(activityDot)
+        enableBubbleMoves(::dragBounds, { side to dragBounds().clampY(preferredY) }, ::dockBubble)
         contentDescription = "번역 버블 설정 열기"
         setOnClickListener {
             settingsOpen = !settingsOpen
@@ -223,7 +234,13 @@ class BubbleOverlayController(
         scope.launch { settingsRepository.update { it.copy(readingFocusMode = next) } }
     }
     private val pauseAction = menuAction("일시정지") { onPauseResume() }
-    private val reconnectAction = menuAction("다시 연결") { onReconnect() }.apply { visibility = View.GONE }
+    private val reconnectAction = menuAction("다시 연결") {
+        latestUi?.takeIf { it.canReconnect }?.let { onReconnect(it.reconnectRevision) }
+    }.apply { visibility = View.GONE }
+    private val soundHelp = menuAction("소리 확인") {
+        android.widget.Toast.makeText(context, com.charles.livecaptionn.speech.PLAYBACK_HELP,
+            android.widget.Toast.LENGTH_LONG).show()
+    }.apply { visibility = View.GONE }
     private val stopAction = menuAction("번역 종료") { onStop() }
     private val resetAction = menuAction("버블 위치 초기화") {
         side = BubbleSide.RIGHT
@@ -266,7 +283,7 @@ class BubbleOverlayController(
                 menuContent.setPadding(dp(8), dp(8), dp(8), dp(8))
                 statusText.textSize = 14f
                 for (action in listOf(durationAction, textSizeAction, originalAction,
-                    focusAction, resetAction, reconnectAction, pauseAction, stopAction)) {
+                    focusAction, resetAction, reconnectAction, soundHelp, pauseAction, stopAction)) {
                     action.textSize = 14f
                     action.minHeight = dp(48)
                     action.setPadding(dp(8), dp(4), dp(8), dp(4))
@@ -284,6 +301,7 @@ class BubbleOverlayController(
     init {
         menuContent.addView(statusText)
         menuContent.addView(reconnectAction)
+        menuContent.addView(soundHelp)
         menuContent.addView(durationAction)
         menuContent.addView(textSizeAction)
         menuContent.addView(originalAction)
@@ -369,7 +387,7 @@ class BubbleOverlayController(
             View.VISIBLE else View.GONE
         val label = overlayStatusLabel(ui)
         notice.show(ui, label)
-        statusText.text = bubbleStatusLabel(ui)
+        statusText.text = listOfNotNull(bubbleStatusLabel(ui), ui.meteredTimes).joinToString("\n")
         activityDot.setColor(when {
             ui.status == RecognitionStatus.ERROR -> OverlayColors.ERROR
             ui.stopping || ui.isPaused || ui.status == RecognitionStatus.IDLE ||
@@ -415,7 +433,8 @@ class BubbleOverlayController(
         val width = bubbleCaptionWidth(displayWidth() - insets.left - insets.right, density)
         val state = latestUi?.let(::overlayStatusLabel)
         val showNotice = !settingsOpen && !drag.moving &&
-            (state == NO_SPEECH_STATUS || state == RECOVERING_STATUS || state == DELAYED_STATUS)
+            (state == NO_SPEECH_STATUS || state == RECOVERING_STATUS || state == DELAYED_STATUS ||
+                latestUi?.playbackGuide != null)
         notice.visibility = if (showNotice) View.VISIBLE else View.GONE
         floatingContent.visibility = if (hasCaption || showNotice) View.VISIBLE else View.GONE
         floatingContent.gravity = edgeGravity
@@ -441,6 +460,7 @@ class BubbleOverlayController(
         }
         pauseAction.text = if (latestUi?.isPaused == true) "$action 재개" else "일시정지"
         reconnectAction.visibility = if (latestUi?.canReconnect == true) View.VISIBLE else View.GONE
+        soundHelp.visibility = if (state == NO_SPEECH_STATUS) View.VISIBLE else View.GONE
         pauseAction.setTextColor(OverlayColors.MINT)
         stopAction.text = "$action 종료"
         pauseAction.isEnabled = latestUi?.stopping != true

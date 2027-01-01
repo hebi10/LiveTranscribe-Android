@@ -114,7 +114,21 @@ class BubbleOverlayUiTest {
                 button = requireNotNull(visibleOverlayAction("번역 버블 설정 열기"))
             }
             instrumentation.waitForIdleSync()
-            activity.scenario.onActivity { position = button.screenPosition() }
+            activity.scenario.onActivity {
+                position = button.screenPosition()
+                val actions = button.createAccessibilityNodeInfo().actionList
+                assertTrue("No accessible move actions on the caption bubble",
+                    actions.any { it.label == "버블 왼쪽으로 이동" })
+                assertTrue(button.performAccessibilityAction(R.id.overlay_move_left, null))
+            }
+            instrumentation.waitForIdleSync()
+            activity.scenario.onActivity {
+                assertTrue(button.screenPosition()[0] < position[0])
+                requireNotNull(visibleOverlayAction("번역 버블 설정 열기"))
+                assertTrue(button.performAccessibilityAction(R.id.overlay_move_right, null))
+            }
+            instrumentation.waitForIdleSync()
+            activity.scenario.onActivity { assertEquals(position, button.screenPosition()) }
             val delta = context.resources.displayMetrics.widthPixels * 2 / 3
             dragBubble(button, -delta, 80, cancel = true)
             activity.scenario.onActivity {

@@ -53,6 +53,12 @@ internal fun CaptionRuntimeState.recordTranslationTiming(elapsedMs: Long, queued
     copy(translationElapsedMs = elapsedMs.coerceAtLeast(0L),
         translationLatency = translationLatency.record(elapsedMs, queuedMs))
 
+enum class PlaybackStage(val label: String) {
+    PREPARING("연결 중 · 준비 후 재생하세요"),
+    READY("준비 완료 · 재생하세요"),
+    WAITING("소리 감지 · 자막 대기 중")
+}
+
 data class CaptionRuntimeState(
     val originalText: String = "",
     val translatedText: String = "",
@@ -85,11 +91,28 @@ data class CaptionRuntimeState(
     val recognitionLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
     val translationLatency: CaptionLatencyWindow = CaptionLatencyWindow(),
     val captionTask: CaptionTask = CaptionTask.TRANSLATE,
-    val remainingMinutes: Int? = null
+    val remainingMinutes: Int? = null,
+    val balanceSeconds: Long? = null,
+    val playbackStage: PlaybackStage? = null,
+    val reconnectRevision: Long = 0L
 ) {
+    internal val meteredTimes: String? get() {
+        val seconds = balanceSeconds?.takeIf { running && !stopping } ?: return null
+        return listOfNotNull(balanceLabel(seconds), remainingMinutes?.let { "자동 종료 ${it}분" })
+            .joinToString(" · ")
+    }
+
+    internal val playbackGuide: String? get() = playbackStage?.label?.takeIf {
+        running && !paused && !stopping && lastError.isNullOrBlank() && captureHint.isNullOrBlank() &&
+            status != RecognitionStatus.ERROR && status != RecognitionStatus.PAUSED
+    }
+
     internal val canReconnect: Boolean get() = running && !paused && !stopping &&
         status == RecognitionStatus.LISTENING &&
         lastError.isNullOrBlank() && captureHint == CAPTION_RESPONSE_WAIT
+
+    internal fun acceptsReconnect(session: Long, revision: Long): Boolean =
+        canReconnect && sessionId == session && reconnectRevision == revision
 
     val phase: CaptionPhase get() = when {
         stopping -> CaptionPhase.STOPPING
@@ -106,6 +129,7 @@ data class CaptionRuntimeState(
         val currentPhase = phase
         if (running && currentPhase in setOf(CaptionPhase.PREPARING, CaptionPhase.WAITING, CaptionPhase.PROCESSING)) {
             captureHint?.takeIf { it.isNotBlank() }?.let { return it }
+            playbackGuide?.let { return it }
             if (currentPhase == CaptionPhase.PREPARING) return "OpenAI 연결 중"
             if (currentPhase == CaptionPhase.WAITING) return "OpenAI 음성 전송 중"
         }
@@ -140,7 +164,8 @@ internal enum class CaptionNotificationPauseAction { PAUSE, RESUME }
 internal data class CaptionNotificationPresentation(
     val message: String,
     val pauseAction: CaptionNotificationPauseAction?,
-    val canReconnect: Boolean = false
+    val canReconnect: Boolean = false,
+    val reconnectRevision: Long = 0L
 )
 
 internal fun captionNotificationPresentation(runtime: CaptionRuntimeState): CaptionNotificationPresentation {
@@ -153,10 +178,12 @@ internal fun captionNotificationPresentation(runtime: CaptionRuntimeState): Capt
     val message = when {
         !runtime.lastError.isNullOrBlank() -> runtime.lastError
         !runtime.captureHint.isNullOrBlank() -> runtime.captureHint
+        runtime.playbackGuide != null -> requireNotNull(runtime.playbackGuide)
         runtime.status == RecognitionStatus.LISTENING -> "OpenAI $task · 음성 전송 중"
         else -> "OpenAI 연결 중 · $task"
     }
-    return CaptionNotificationPresentation(message, CaptionNotificationPauseAction.PAUSE, runtime.canReconnect)
+    return CaptionNotificationPresentation(message, CaptionNotificationPauseAction.PAUSE,
+        runtime.canReconnect, runtime.reconnectRevision)
 }
 
 private fun captionProcessingTimesMessage(recognitionMs: Long, translationMs: Long): String? {
@@ -270,7 +297,7 @@ internal fun completedCaptionSession(
                 else -> line.finalTranslationCommitted && line.translatedText.isNotBlank()
             }
         }.takeLast(MAX_OVERLAY_MESSAGES)
-            .map { it.copy(correctionRanges = emptyList(), correctionHighlightUntilMs = 0L) }
+            .map { it.copy(correctionRanges = emptyList(), correctionHighlightUntilMs = 0L, onTranslationDrawn = null) }
         else emptyList()
     return CaptionRuntimeState(
         originalText = completedLines.lastOrNull()?.originalText.orEmpty(),

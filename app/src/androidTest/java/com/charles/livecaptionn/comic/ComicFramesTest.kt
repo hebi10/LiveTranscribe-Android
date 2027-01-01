@@ -35,6 +35,222 @@ import org.junit.runner.RunWith
 class ComicFramesTest {
     @get:Rule val activity = ActivityScenarioRule(MainActivity::class.java)
 
+    @Test fun rapidScrollPublishesOnlyTheFinalPageEvenWhenEarlierRepliesArriveLast() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        assertEquals("com.hebi.livetranslate.debug", context.packageName)
+        if (!Settings.canDrawOverlays(context)) {
+            ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
+                "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow"
+            )).bufferedReader().use { it.readText() }
+        }
+        val runs = InstrumentationRegistry.getArguments().getString("comicScrollRuns")?.toInt() ?: 1
+        require(runs in 1..10)
+        repeat(runs) {
+            for (interval in listOf(150L, 400L)) checkScroll(interval)
+        }
+    }
+
+    private fun checkScroll(interval: Long) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val input = ImageReader.newInstance(320, 480, PixelFormat.RGBA_8888, 4)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val changes = LinkedBlockingQueue<Boolean>()
+        val shown = LinkedBlockingQueue<String>()
+        val errors = LinkedBlockingQueue<String>()
+        val late = CompletableDeferred<Unit>()
+        val delayed = AtomicInteger()
+        val returned = AtomicInteger()
+        lateinit var overlay: ComicOverlay
+        lateinit var frames: ComicFrames
+        try {
+            activity.scenario.onActivity { screen ->
+                overlay = ComicOverlay(screen)
+                val translator = ComicTranslation("en") { _, words ->
+                    val word = words.single()
+                    if (word != "Page 20") {
+                        delayed.incrementAndGet()
+                        withContext(NonCancellable) { late.await() }
+                        returned.incrementAndGet()
+                    }
+                    listOf("번역 $word")
+                }
+                frames = ComicFrames(scope, input, { bitmap ->
+                    // Read the actual captured generation, even if a queued frame was dropped.
+                    val page = Color.red(bitmap.getPixel(160, 240)) % 128
+                    listOf(ComicBlock("Page $page", 40, 100, 220, 150))
+                }, translator, overlay, {}, { errors.offer(it) },
+                    onPageChanged = { changes.offer(true) },
+                    onDialogue = { lines -> if (lines.isNotEmpty()) shown.offer(lines.single().text) })
+                frames.setVisible(true)
+            }
+            for (page in 1..20) {
+                val next = SystemClock.uptimeMillis() + interval
+                val canvas = input.surface.lockCanvas(null)
+                try {
+                    val shade = if (page % 2 == 0) 128 + page else page
+                    canvas.drawColor(Color.rgb(shade, shade, shade))
+                } finally { input.surface.unlockCanvasAndPost(canvas) }
+                assertEquals("${interval}ms page $page", true, changes.poll(3, TimeUnit.SECONDS))
+                if (page < 20) SystemClock.sleep((next - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+            }
+            assertEquals("${interval}ms", "번역 Page 20", shown.poll(5, TimeUnit.SECONDS))
+            if (interval == 400L) assertTrue("No in-flight translations", delayed.get() > 0)
+            instrumentation.runOnMainSync { late.complete(Unit) }
+            instrumentation.waitForIdleSync()
+            assertEquals(delayed.get(), returned.get())
+            assertTrue("Stale replies: $shown", shown.isEmpty())
+            assertTrue("Unexpected page change", changes.isEmpty())
+            assertTrue(errors.toString(), errors.isEmpty())
+            activity.scenario.onActivity { assertEquals(1, overlay.lastLayout.placed) }
+        } finally {
+            instrumentation.runOnMainSync {
+                scope.cancel()
+                late.complete(Unit)
+                frames.close()
+                overlay.close()
+                input.close()
+            }
+        }
+    }
+
+    @Test fun lateDialogueIsAddedOnceForTwelveSmallPrintCases() = checkLateDialogue("First")
+
+    @Test fun lateDialogueIsDetectedWhenOnlyAnAcronymWasReadInitially() = checkLateDialogue("NASA")
+
+    private fun checkLateDialogue(firstWord: String) {
+        val retained = firstWord == "NASA"
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        assertEquals("com.hebi.livetranslate.debug", context.packageName)
+        if (!Settings.canDrawOverlays(context)) {
+            ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
+                "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow"
+            )).bufferedReader().use { it.readText() }
+        }
+        val failed = mutableListOf<String>()
+        for ((language, text) in listOf("en" to "Hello!", "ja" to "またね", "zh" to "没关系")) {
+            for (source in listOf(language, "auto")) for (size in listOf(16f, 28f)) {
+                if (retained && (source != "en" || size != 28f)) continue
+                val label = "$language $source $size"
+                val input = ImageReader.newInstance(1080, 1920, PixelFormat.RGBA_8888, 4)
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                val ocr = ComicOcr(source)
+                val shown = LinkedBlockingQueue<List<ComicBlock>>()
+                val requests = LinkedBlockingQueue<List<String>>()
+                val pages = AtomicInteger()
+                val reads = AtomicInteger()
+                val cropEvents = LinkedBlockingQueue<String>()
+                val errors = LinkedBlockingQueue<String>()
+                var hasDisplayed = false
+                val originalKept = CountDownLatch(1)
+                val first = ComicBlock(firstWord, 140, 210, 300, 270)
+                val controls = Rect(10, 900, 260, 1040)
+                lateinit var overlay: ComicOverlay
+                lateinit var pipeline: ComicFrames
+                fun draw(late: Boolean) {
+                    val canvas = input.surface.lockCanvas(null)
+                    try {
+                        canvas.drawColor(Color.WHITE)
+                        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            textSize = 64f
+                            textLocale = Locale.forLanguageTag(language)
+                        }
+                        canvas.drawText(firstWord, 140f, 260f, paint)
+                        if (late) {
+                            canvas.drawRect(controls, paint)
+                            // An intentionally retained acronym has no overlay rectangle on the next frame.
+                            if (!retained) canvas.drawRect(150f, 215f, 250f, 250f, paint)
+                            paint.textSize = size
+                            canvas.drawText(text, 488f, 1264f, paint)
+                        }
+                    } finally { input.surface.unlockCanvasAndPost(canvas) }
+                }
+                try {
+                    activity.scenario.onActivity {
+                        overlay = ComicOverlay(context)
+                        val translator = ComicTranslation(source) { _, words ->
+                            requests.offer(words)
+                            words.map { if (it == firstWord) (if (retained) it else "처음") else "추가" }
+                        }
+                        pipeline = ComicFrames(scope, input, { listOf(first) }, translator, overlay, {},
+                            { errors.offer(it) },
+                            controlBounds = { _, _ -> listOf(controls) },
+                            onPageChanged = { pages.incrementAndGet() },
+                            onNoTranslation = { originalKept.countDown() },
+                            onDialogue = {
+                                if (it.isNotEmpty()) hasDisplayed = true
+                                if (hasDisplayed) shown.offer(it)
+                            },
+                            readSupplement = { crop ->
+                                reads.incrementAndGet()
+                                if (crop.width >= input.width || crop.height >= input.height) errors.offer("full frame")
+                                val start = SystemClock.uptimeMillis()
+                                cropEvents.offer("${crop.width}x${crop.height}")
+                                ocr.readSupplement(crop).also { lines ->
+                                    val elapsed = SystemClock.uptimeMillis() - start
+                                    cropEvents.offer("${lines.size} lines in ${elapsed}ms")
+                                    android.util.Log.i("ComicOcrQA",
+                                        "$label ${lines.size} lines ${elapsed}ms calls=${ocr.lastRead.recognizerCalls}")
+                                }
+                            })
+                        pipeline.setVisible(true)
+                    }
+                    draw(false)
+                    val initial = if (retained) {
+                        assertTrue(label, originalKept.await(4, TimeUnit.SECONDS))
+                        assertTrue(label, shown.isEmpty())
+                        null
+                    } else {
+                        val firstUpdate = shown.poll(4, TimeUnit.SECONDS).orEmpty()
+                        assertEquals(label, 1, firstUpdate.size)
+                        firstUpdate.single().also { assertEquals(label, "처음", it.text) }
+                    }
+                    SystemClock.sleep(1_000L)
+                    draw(true)
+                    val update = shown.poll(6, TimeUnit.SECONDS)
+                    if (update == null) {
+                        // Preserve the original deadline. Observe any slow recognizer for diagnostics only.
+                        val lateSize = if (reads.get() > 0 && cropEvents.size == 1)
+                            shown.poll(8, TimeUnit.SECONDS)?.size else null
+                        fail("$label no update within 6s; pages=$pages crops=$cropEvents requests=${requests.size} " +
+                            "late=$lateSize errors=$errors")
+                    }
+                    val updated = update.orEmpty()
+                    assertEquals("$label pages=$pages crops=$cropEvents", if (retained) 1 else 2, updated.size)
+                    if (initial != null) assertTrue(label, initial in updated)
+                    assertTrue(label, updated.any { it.text == "추가" && it.top in 1220..1263 && it.left in 450..510 })
+                    draw(true)
+                    assertNull(label, shown.poll(150, TimeUnit.MILLISECONDS))
+                    assertEquals("$label page changes", 1, pages.get())
+                    assertEquals("$label crop reads", 1, reads.get())
+                    assertEquals(label, listOf(firstWord), requests.poll())
+                    val added = requests.poll().orEmpty()
+                    assertEquals("$label $cropEvents", 1, added.size)
+                    assertEquals("$label $cropEvents", text.filter(Char::isLetterOrDigit),
+                        added.single().filter(Char::isLetterOrDigit))
+                    assertTrue(label, requests.isEmpty())
+                    assertTrue("$label $errors", errors.isEmpty())
+                    // onDialogue publishes both counters before the queue signals this thread.
+                    assertEquals(label, 1, pipeline.supplementalReads)
+                    assertEquals(label, 1, pipeline.supplementalBalloons)
+                } catch (error: AssertionError) {
+                    failed += "$label ${error.message}"
+                } finally {
+                    instrumentation.runOnMainSync {
+                        scope.cancel()
+                        pipeline.close()
+                        overlay.close()
+                        input.close()
+                        ocr.close()
+                    }
+                }
+            }
+        }
+        val total = if (retained) 1 else 12
+        assertTrue("${total - failed.size}/$total recovered. $failed", failed.isEmpty())
+    }
+
     @Test fun pausingIgnoresAnInFlightReplyAndResumesFromAFreshFrame() {
         val input = ImageReader.newInstance(640, 960, PixelFormat.RGBA_8888, 4)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -169,6 +385,9 @@ class ComicFramesTest {
             }
             draw()
             assertEquals(true, idle.poll(5, TimeUnit.SECONDS))
+            activity.scenario.onActivity {
+                assertTrue("A recoverable error belongs in the collapsed controls", overlay.covered.isEmpty())
+            }
             repeat(3) {
                 activity.scenario.onActivity {
                     assertTrue(failures.isEmpty())
