@@ -45,6 +45,7 @@ class ReadingFocusUiTest {
 
     @Test fun splitViewSeparatesRecoveryPauseAndSilenceAtLargeFontScale() {
         var starts = 0
+        var reconnects = 0
         var dismissed = false
         val runtime = mutableStateOf(CaptionRuntimeState(
             running = true, status = RecognitionStatus.LISTENING,
@@ -65,6 +66,7 @@ class ReadingFocusUiTest {
                         onReadingFocusChange = {}, onTextSizeChange = {}, onDisplayModeChange = {},
                         onStart = { starts++ }, onAcceptLanguage = {}, onDismissLanguage = {},
                         onDismissError = { dismissed = true },
+                        onReconnect = { reconnects++ },
                         modifier = Modifier.size(width = 320.dp, height = 360.dp)
                     )
                 }
@@ -80,6 +82,21 @@ class ReadingFocusUiTest {
         compose.runOnIdle { runtime.value = runtime.value.copy(captureHint = "재생 소리 대기 중") }
         compose.onNodeWithText("재생 소리 대기 중").assertIsDisplayed()
         compose.onNodeWithText("다시 연결 중").assertDoesNotExist()
+        compose.onNodeWithText("다시 연결").assertDoesNotExist()
+        compose.onNodeWithText("소리 확인").assertIsDisplayed().performClick()
+        compose.onNodeWithText(com.charles.livecaptionn.speech.PLAYBACK_HELP).assertIsDisplayed()
+        compose.onNodeWithText("닫기").performClick()
+        compose.runOnIdle { runtime.value = runtime.value.copy(
+            captureHint = com.charles.livecaptionn.speech.CAPTION_RESPONSE_WAIT, transcriptLines = emptyList()) }
+        compose.onNodeWithText("자막 응답 지연").assertIsDisplayed()
+        compose.onNodeWithText("소리 확인").assertDoesNotExist()
+        compose.onNodeWithText("다시 연결").assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(1, reconnects)
+            assertEquals(0, starts)
+            runtime.value = runtime.value.copy(captureHint = null)
+        }
+        compose.onNodeWithText("다시 연결").assertDoesNotExist()
         compose.onNodeWithText("종료").performClick()
         compose.onNodeWithText("종료 중").assertIsDisplayed()
         compose.runOnIdle {

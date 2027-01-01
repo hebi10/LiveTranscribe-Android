@@ -29,6 +29,7 @@ import com.charles.livecaptionn.overlay.BubbleDragListener
 import com.charles.livecaptionn.overlay.OverlayBounds
 import com.charles.livecaptionn.overlay.OverlayChromeMetrics
 import com.charles.livecaptionn.overlay.OverlayColors
+import com.charles.livecaptionn.overlay.enableBubbleMoves
 import com.charles.livecaptionn.overlay.styleBubble
 import com.charles.livecaptionn.settings.BubbleSide
 import kotlin.math.roundToInt
@@ -42,6 +43,7 @@ internal data class ComicControlState(
     val failed: Boolean = false,
     val blocked: Boolean = false,
     val pageNotice: String = "",
+    val balance: String? = null,
 )
 
 /** The only touchable window. Keep it small so the reader can still pan and zoom. */
@@ -84,6 +86,7 @@ internal class ComicControls(
     private val panelWidth = minOf(dp(240), range.x(BubbleSide.RIGHT) - range.x(BubbleSide.LEFT) + size)
     private val stacked = ui.resources.configuration.fontScale >= 1.3f || panelWidth < dp(232)
     private var expanded = false
+    private var attention = false
     private var side = BubbleSide.RIGHT
     private var anchor = range.clampY(dp(16))
     private val params = LayoutParams(
@@ -121,6 +124,7 @@ internal class ComicControls(
     )
     private val bubble = ImageButton(ui).apply {
         styleBubble(indicator)
+        enableBubbleMoves({ range }, { side to anchor }, ::dockBubble)
         setOnTouchListener(drag)
         setOnClickListener {
             expanded = !expanded
@@ -137,10 +141,12 @@ internal class ComicControls(
     private var originalShown = false
     private var canCompare = false
     private val refreshButton = action("다시 번역") {
+        collapseForCapture()
         resetOriginal()
         retry()
     }
     private val areaButton = action("영역 다시 읽기") {
+        collapseForCapture()
         resetOriginal()
         selectArea()
     }
@@ -162,6 +168,10 @@ internal class ComicControls(
     private val notice = label().apply {
         visibility = View.GONE
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val rereadHint = label().apply {
+        text = "빠진 말풍선은 ‘영역 다시 읽기’로 선택하세요. 언어가 틀리면 홈에서 원문 언어를 직접 고르세요."
+        visibility = View.GONE
     }
     private val transcript = label().apply {
         gravity = Gravity.START
@@ -211,6 +221,7 @@ internal class ComicControls(
         column.addView(notice)
         column.addView(row(pauseButton, stopButton))
         column.addView(row(refreshButton, areaButton))
+        column.addView(rereadHint)
         column.addView(reading)
         column.addView(transcript)
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -321,8 +332,15 @@ internal class ComicControls(
         bubble.setImageResource(when {
             open -> R.drawable.ic_overlay_close
             paused -> R.drawable.ic_overlay_pause
+            attention -> android.R.drawable.ic_dialog_alert
             else -> R.drawable.ic_overlay_source
         })
+    }
+
+    private fun collapseForCapture() {
+        if (!expanded) return
+        expanded = false
+        showMenu()
     }
 
     private fun showMenu() {
@@ -357,10 +375,13 @@ internal class ComicControls(
 
     fun render(state: ComicControlState) {
         if (closed) return
-        val elapsed = "사용 " + comicTime(state.used)
+        val elapsed = state.balance ?: ("사용 " + comicTime(state.used))
         if (timer.text.toString() != elapsed) timer.text = elapsed
-        if (paused != state.paused) {
+        // Status changes never change the menu or the user's scroll position.
+        val issue = state.blocked || state.failed || state.limited || state.pageNotice.isNotEmpty()
+        if (paused != state.paused || attention != issue) {
             paused = state.paused
+            attention = issue
             updateBubble(expanded && !drag.moving)
         }
         val left = "공유 종료까지 " + comicTime(state.remaining + 999L)
@@ -370,6 +391,8 @@ internal class ComicControls(
         pauseButton.isEnabled = !state.blocked
         refreshButton.isEnabled = !state.busy && !state.paused && !state.limited && !state.blocked
         areaButton.isEnabled = refreshButton.isEnabled
+        rereadHint.visibility = if (areaButton.isEnabled && state.pageNotice.isNotEmpty())
+            View.VISIBLE else View.GONE
         canCompare = !state.busy && !state.blocked && !state.paused
         updateComparison()
         areaButton.alpha = if (areaButton.isEnabled) 1f else 0.55f
@@ -387,20 +410,15 @@ internal class ComicControls(
             else -> ""
         }
         indicator.setColor(when {
-            state.blocked || state.failed || state.limited || state.pageNotice.isNotEmpty() -> OverlayColors.ERROR
+            attention -> OverlayColors.ERROR
             state.paused -> OverlayColors.SUBTLE
             else -> OverlayColors.MINT
         })
-        if (Build.VERSION.SDK_INT >= 30) {
-            bubble.stateDescription = listOf(elapsed, message).filter { it.isNotBlank() }.joinToString(", ")
-        }
         if (notice.text.toString() != message) {
             notice.text = message
             notice.visibility = if (message.isEmpty()) View.GONE else View.VISIBLE
-            if (state.blocked || (state.failed || state.pageNotice.isNotEmpty()) && !state.limited && !state.paused) {
-                expanded = true
-                showMenu()
-            }
+            // The menu exposes the clocks. Avoid a TalkBack announcement on every timer tick.
+            androidx.core.view.ViewCompat.setStateDescription(bubble, message.ifBlank { null })
         }
         if (!attached) {
             windows.addView(root, params)

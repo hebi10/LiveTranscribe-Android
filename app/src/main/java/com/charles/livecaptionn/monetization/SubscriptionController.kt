@@ -43,6 +43,7 @@ internal class SubscriptionController(context: Context) {
     private val billing = BillingClient.newBuilder(context.applicationContext)
         .setListener(PurchasesUpdatedListener { result, purchases ->
             if (closed) return@PurchasesUpdatedListener
+            if (TimeWallet.onPurchasesUpdated(result, purchases)) return@PurchasesUpdatedListener
             if (result.responseCode == BillingClient.BillingResponseCode.OK && purchases != null) {
                 verifyPurchases(purchases)
             } else if (result.responseCode == BillingClient.BillingResponseCode.USER_CANCELED) {
@@ -77,12 +78,14 @@ internal class SubscriptionController(context: Context) {
                 if (closed) return
                 if (result.responseCode == BillingClient.BillingResponseCode.OK) {
                     connected = true
+                    TimeWallet.bindBilling(billing)
                     refresh()
                 } else {
                     ++refreshRevision
                     ++plansRevision
                     product = null
                     connected = false
+                    TimeWallet.unbindBilling(billing)
                     mutable.value = mutable.value.copy(status = AdFreeStatus.UNKNOWN,
                         purchaseReady = false, message = "Google Play 구독 연결을 확인할 수 없습니다.")
                 }
@@ -91,6 +94,7 @@ internal class SubscriptionController(context: Context) {
                 connected = false
                 connecting = false
                 if (!closed) {
+                    TimeWallet.unbindBilling(billing)
                     ++refreshRevision
                     ++plansRevision
                     product = null
@@ -103,7 +107,7 @@ internal class SubscriptionController(context: Context) {
     }
 
     fun refresh() {
-        if (closed || !billing.isReady) {
+        if (closed || !connected || !billing.isReady) {
             start()
             return
         }
@@ -270,6 +274,7 @@ internal class SubscriptionController(context: Context) {
 
     fun close() {
         closed = true
+        TimeWallet.unbindBilling(billing)
         scope.cancel()
         billing.endConnection()
     }

@@ -4,13 +4,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Only an explicit command-line request may create a debug APK with the Play package name.
+val baroLicenseTest = gradle.startParameter.projectProperties["baroLicenseTest"] == "true"
+
 // Release credentials are supplied only to an explicitly requested, trusted build.
 // Never fall back to the debug key or a newly generated key for an update APK.
 val releaseSigningNames = listOf(
     "ANDROID_RELEASE_KEYSTORE_PATH", "ANDROID_RELEASE_STORE_PASSWORD",
     "ANDROID_RELEASE_KEY_ALIAS", "ANDROID_RELEASE_KEY_PASSWORD", "ANDROID_RELEASE_CERT_SHA256"
 )
-val releaseSigningEnvironment = releaseSigningNames.associateWith { providers.environmentVariable(it).orNull }
+val releaseSigningEnvironment = releaseSigningNames.associateWith {
+    if (baroLicenseTest) null else providers.environmentVariable(it).orNull
+}
 val hasReleaseSigning = releaseSigningEnvironment.values.all { !it.isNullOrBlank() }
 val requestedVersionCode = providers.gradleProperty("versionCode")
     .orElse(providers.environmentVariable("ANDROID_VERSION_CODE")).orElse("53").get()
@@ -48,6 +53,34 @@ require(captionRelayOrigin.isEmpty() ||
     Regex("""https://(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}""").matches(captionRelayOrigin)) {
     "captionRelayOrigin must be an HTTPS origin with a DNS name, without a path or credentials"
 }
+// A regular build never initializes account credentials or sells time.
+val timeMetering = providers.gradleProperty("timeMeteringEnabled").orNull == "true"
+val timeSales = providers.gradleProperty("timeSalesEnabled").orNull == "true"
+require(!timeSales || timeMetering) { "Time sales require metering" }
+if (baroLicenseTest) {
+    val options = gradle.startParameter.projectProperties
+    require(gradle.startParameter.taskNames == listOf(":app:assembleBillingTest")) {
+        "License testing only supports the standalone :app:assembleBillingTest APK task"
+    }
+    require(!providers.environmentVariable("CI").orNull.toBoolean() &&
+        !providers.environmentVariable("GITHUB_ACTIONS").orNull.toBoolean()) {
+        "The license test APK is for local testing only"
+    }
+    require(!includeAdsSdk && playCaptureAbi == null) { "License testing requires no ads and both supported ABIs" }
+    require(timeMetering && options["timeMeteringEnabled"] == "true") { "License testing requires explicit metering" }
+    require(!timeSales || options["timeSalesEnabled"] == "true") { "Time sales require an explicit opt-in" }
+    val billingTestOrigin = Regex("""https://baro-wallet-qa-[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)*\.run\.app""")
+    require(options["captionRelayOrigin"] == captionRelayOrigin &&
+        captionRelayOrigin.length <= 261 && billingTestOrigin.matches(captionRelayOrigin)) {
+        "License testing requires an explicit HTTPS baro-wallet-qa Cloud Run origin"
+    }
+    val qaConfig = file("src/billingTest").resolve(com.google.gms.googleservices.GoogleServicesTask.JSON_FILE_NAME)
+    require(qaConfig.isFile) { "The billingTest variant requires its own Google sign-in configuration" }
+}
+if (timeMetering) {
+    require(captionRelayOrigin.isNotEmpty()) { "Metering requires an explicit account relay origin" }
+    apply(plugin = "com.google.gms.google-services")
+}
 val subscriptionId = "remove_ads"
 // Public project number, not a credential. Missing or invalid configuration disables checkout.
 val integrityProjectNumber = providers.gradleProperty("playIntegrityCloudProjectNumber")
@@ -74,6 +107,8 @@ android {
         ndk { abiFilters += playCaptureAbi?.let { setOf(it) } ?: setOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
+        buildConfigField("boolean", "TIME_METERING_ENABLED", timeMetering.toString())
+        buildConfigField("boolean", "TIME_SALES_ENABLED", timeSales.toString())
         buildConfigField("long", "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "${integrityProjectNumber}L")
         buildConfigField("String", "CAPTION_RELAY_ORIGIN", "\"" + captionRelayOrigin + "\"")
         buildConfigField("String", "REMOVE_ADS_SUBSCRIPTION_ID", "\"" + subscriptionId + "\"")
@@ -105,6 +140,18 @@ android {
                 buildConfigField("String", "GMA_BANNER_UNIT_ID", "\"" + testBannerUnitId + "\"")
             }
         }
+        if (baroLicenseTest) {
+            create("billingTest") {
+                initWith(getByName("debug"))
+                check(isDebuggable && signingConfig?.name == "debug") { "License tests must use debug signing" }
+                applicationIdSuffix = null
+                versionNameSuffix = "-billing-test"
+                matchingFallbacks += "debug"
+                buildConfigField("boolean", "GMA_ADS_ENABLED", "false")
+                buildConfigField("long", "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "0L")
+                buildConfigField("String", "BILLING_VERIFIER_URL", "\"\"")
+            }
+        }
         release {
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("existingRelease")
             buildConfigField("boolean", "GMA_ADS_ENABLED", liveGmaReady.toString())
@@ -121,7 +168,11 @@ android {
         }
     }
     sourceSets {
+        if (timeMetering) getByName("main").res.srcDir("src/metered/res")
         getByName("main").java.srcDir("src/$adSourceSet/java")
+        if (baroLicenseTest) {
+            getByName("billingTest").manifest.srcFile("src/noAds/AndroidManifest.xml")
+        }
         // Keep the existing debug/release task names and the common app manifest.
         listOf("debug", "release").forEach { type ->
             getByName(type).manifest.srcFile("src/$adSourceSet/AndroidManifest.xml")
@@ -189,6 +240,12 @@ dependencies {
         implementation("com.google.android.ump:user-messaging-platform:4.0.0")
     }
     implementation("com.android.billingclient:billing-ktx:9.1.0")
+    implementation(platform("com.google.firebase:firebase-bom:34.19.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
     implementation("com.google.android.play:integrity:1.6.0")
     implementation(composeBom)
     androidTestImplementation(composeBom)

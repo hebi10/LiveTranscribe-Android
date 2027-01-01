@@ -9,10 +9,12 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
-import android.widget.Button
 import android.widget.LinearLayout
+import androidx.appcompat.widget.AppCompatButton
 import androidx.core.content.ContextCompat
+import androidx.core.widget.TextViewCompat
 import kotlin.math.roundToInt
 
 /** One accessible target for a label and optional icon, even on the minimized strip. */
@@ -22,10 +24,18 @@ internal class PopupActionButton(
     description: String,
     private val primary: Boolean = false,
     private val destructive: Boolean = false,
+    private val compact: Boolean = false,
     weight: Float = 1f,
     onClick: () -> Unit
 ) {
-    val view = Button(context, null, 0)
+    // A queued accessibility click can arrive after Stop disabled the whole strip.
+    class ActionView(context: Context) : AppCompatButton(
+        ContextThemeWrapper(context, androidx.appcompat.R.style.Theme_AppCompat), null, 0
+    ) {
+        override fun performClick(): Boolean = isEnabled && super.performClick()
+    }
+
+    val view = ActionView(context)
     private var iconId = 0
 
     init {
@@ -62,17 +72,21 @@ internal class PopupActionButton(
         minimumHeight = layoutParams.height
         minimumWidth = dp(OverlayChromeMetrics.TOUCH_DP)
         val shape = GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
+            cornerRadius = dp(if (compact) 12 else 14).toFloat()
             setColor(when {
                 primary -> OverlayColors.MINT
                 destructive -> 0x24FF938C
                 else -> 0x20FFFFFF
             })
         }
-        val inset = InsetDrawable(shape, dp(3), dp(4), dp(3), dp(4))
+        // Shrink only the visible chrome. Keep the entire 48dp row tappable.
+        val vertical = dp(if (compact) 7 else 4)
+        val inset = InsetDrawable(shape, dp(3), vertical, dp(3), vertical)
         background = RippleDrawable(ColorStateList.valueOf(0x48FFFFFF), inset, null)
         compoundDrawablePadding = dp(5)
-        setAutoSizeTextTypeUniformWithConfiguration(dp(11), maxTextPx, 1, TypedValue.COMPLEX_UNIT_PX)
+        TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+            this, dp(11), maxTextPx, 1, TypedValue.COMPLEX_UNIT_PX
+        )
         fitIcon()
     }
 

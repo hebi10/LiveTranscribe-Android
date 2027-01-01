@@ -51,6 +51,7 @@ internal class ComicMotion {
     private var claimed = false
     private var waitingForDialogue = false
     private val reading = Mutex()
+    private var supplemented = false
     private var interruptedPreview = false
 
     val pendingId: Long? get() = revision.takeIf { reference != null && !claimed }
@@ -116,6 +117,7 @@ internal class ComicMotion {
     private fun accept(frame: IntArray, nowMs: Long) {
         reference = frame.copyOf()
         revision++
+        supplemented = false
         changedAt = nowMs
         claimed = false
         waitingForDialogue = false
@@ -198,6 +200,29 @@ internal class ComicMotion {
                 }
             } finally {
                 release(image)
+            }
+        }
+    }
+
+    /** Wait once after the first result. A reader can emit just one late frame,
+     * or none at all. Never request a new page or wait for another callback. */
+    suspend fun <Frame : Any> readSupplement(
+        page: Long,
+        capture: suspend () -> Frame?,
+        recognize: suspend (Frame) -> List<ComicBlock>,
+        release: (Frame) -> Unit,
+    ): List<ComicBlock>? {
+        if (!current(page) || supplemented || waitingForDialogue) return null
+        supplemented = true
+        delay(1_150L)
+        return reading.withLock {
+            if (!current(page)) return null
+            val latest = capture() ?: return null
+            try {
+                if (!current(page)) return null
+                recognize(latest).takeIf { current(page) }
+            } finally {
+                release(latest)
             }
         }
     }

@@ -22,6 +22,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import com.charles.livecaptionn.monetization.TimeWallet
+import com.charles.livecaptionn.monetization.WalletPanel
 import androidx.compose.material.icons.outlined.Timer
 import com.charles.livecaptionn.comic.ComicSession
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -95,7 +98,7 @@ import com.charles.livecaptionn.settings.CaptionTask
 import com.charles.livecaptionn.settings.RecognitionLanguages
 
 private enum class HomePage(val title: String) {
-    HOME("실시간 영상 번역"), SETTINGS("설정"), APPEARANCE("자막과 화면 테마"),
+    HOME("바로번역"), GUIDE("사용 방법"), WALLET("내 시간"), SETTINGS("설정"), APPEARANCE("자막과 화면 테마"),
     COMIC("만화 번역"), PREVIEW("자막 미리 보기"), SUBSCRIPTION(
         AdPlacementPolicy.subscriptionTitle(BuildConfig.GMA_ADS_ENABLED)
     )
@@ -148,6 +151,15 @@ fun MainScreen(
         mutableStateOf(if (comic.active || imageState.running) HomePage.COMIC else HomePage.HOME)
     }
     var page by rememberSaveable { mutableStateOf(selectedTab) }
+    val wallet by TimeWallet.state.collectAsStateWithLifecycle()
+    val blocked = translationBlock(TimeWallet.enabled, wallet.signedIn, wallet.seconds, wallet.images)
+    val working = sessionBusy || comic.active || imageState.running
+    var guideTarget by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var fromSettings by rememberSaveable { mutableStateOf(false) }
+    fun openHelpOrAccount(target: HomePage) {
+        fromSettings = page == HomePage.SETTINGS
+        page = target
+    }
     val atTabs = page == HomePage.HOME || page == HomePage.COMIC
     fun switchTab(tab: HomePage) {
         selectedTab = tab
@@ -173,6 +185,7 @@ fun MainScreen(
     val home = page == HomePage.HOME
     val back: () -> Unit = {
         when (page) {
+            HomePage.GUIDE, HomePage.WALLET -> page = if (fromSettings) HomePage.SETTINGS else selectedTab
             HomePage.APPEARANCE, HomePage.SUBSCRIPTION -> page = HomePage.SETTINGS
             HomePage.COMIC -> switchTab(HomePage.HOME)
             else -> page = selectedTab
@@ -189,7 +202,7 @@ fun MainScreen(
     val canInterruptUpdate = { canShowUpdate(viewModel.state.value) }
     PlayUpdateNotice(canPresentUpdate, canInterruptUpdate)
     val primaryAction: () -> Unit = when (action.kind) {
-        HomeActionKind.START -> onStart
+        HomeActionKind.START -> if (blocked == null) onStart else { { openHelpOrAccount(HomePage.WALLET) } }
         HomeActionKind.STOP -> onStop
         HomeActionKind.AUDIO_PERMISSION -> onRequestAudioPermission
         HomeActionKind.OVERLAY_PERMISSION -> onOpenOverlaySettings
@@ -203,7 +216,7 @@ fun MainScreen(
     val compactStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
     val title = if (page == HomePage.COMIC) "만화 번역기" else page.title
     val duration = ui.settings.duration
-    val durationLabel = duration.label
+    val durationLabel = if (TimeWallet.enabled) "자동 종료 ${duration.label}" else duration.label
     val durationStyle = MaterialTheme.typography.labelLarge
     val canSetTime = !sessionBusy && !comic.active && !imageState.running
     val measurer = rememberTextMeasurer()
@@ -246,7 +259,7 @@ fun MainScreen(
                 contentAlignment = Alignment.Center
             ) {
                 val width = minOf(maxWidth, contentWidth)
-                val actions = if (atTabs) 168.dp + durationWidth else 80.dp
+                val actions = if (atTabs) 216.dp + durationWidth else 80.dp
                 val stacked = atTabs && width < compactWidth + actions
                 val compact = width < labelWidth + actions
                 val pageHeading: @Composable (Modifier) -> Unit = { titleModifier ->
@@ -271,10 +284,13 @@ fun MainScreen(
                                 onClick = { choosingTime = true },
                                 enabled = canSetTime,
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("translation-duration")
-                                    .semantics { contentDescription = "번역 시간 ${duration.label}" },
+                                    .semantics { contentDescription = "자동 종료 ${duration.label}" },
                             ) {
                                 Icon(Icons.Outlined.Timer, null, Modifier.size(18.dp))
                                 Text(durationLabel, style = durationStyle, modifier = Modifier.padding(start = 4.dp))
+                            }
+                            IconButton(onClick = { openHelpOrAccount(HomePage.GUIDE) }, enabled = !startPending) {
+                                Icon(Icons.AutoMirrored.Outlined.HelpOutline, "사용 방법")
                             }
                             IconButton(onClick = onHistory) {
                                 Icon(Icons.Outlined.History, if (home) "번역 기록" else "저장된 음성 번역 기록")
@@ -331,6 +347,10 @@ fun MainScreen(
                         OutlinedButton(onClick = { ComicSession.stop(context) }, modifier = button) {
                             Text("만화 번역 종료", style = MaterialTheme.typography.titleMedium)
                         }
+                    } else if (blocked != null && !sessionBusy) {
+                        Button(onClick = { openHelpOrAccount(HomePage.WALLET) }, modifier = button) {
+                            Text(if (wallet.signedIn) blocked else "Google 로그인 · 첫 로그인 10분 무료")
+                        }
                     } else if (action.kind == HomeActionKind.STOP) {
                         OutlinedButton(onClick = primaryAction, enabled = action.enabled, modifier = button) {
                             Text(action.homeLabel, style = MaterialTheme.typography.titleMedium)
@@ -350,7 +370,16 @@ fun MainScreen(
         if (page == HomePage.COMIC) {
             tabState.SaveableStateProvider("comic") {
                 ComicScreen(Modifier.fillMaxSize().padding(padding), ui, sessionBusy,
-                    onOpenOverlaySettings, images, imageState)
+                    onOpenOverlaySettings, images, imageState, guideTarget,
+                    { guideTarget = null }, { openHelpOrAccount(HomePage.WALLET) })
+            }
+            return@Scaffold
+        }
+        if (page == HomePage.WALLET && TimeWallet.enabled) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+                val host = context as? android.app.Activity
+                if (host != null) WalletPanel(host, working, back, onRestoreSubscription)
+                else Text("계정 화면을 열 수 없습니다. 앱을 다시 열어 주세요.")
             }
             return@Scaffold
         }
@@ -415,7 +444,28 @@ fun MainScreen(
                             }
                         }
                     }
+                    HomePage.GUIDE -> TranslationGuide(!working) { topic ->
+                        when (topic) {
+                            GuideTopic.VIDEO, GuideTopic.MIC -> {
+                                viewModel.selectAudioSource(if (topic == GuideTopic.MIC) AudioSource.MIC else AudioSource.SYSTEM)
+                                if (topic == GuideTopic.VIDEO) viewModel.selectCaptionTask(CaptionTask.TRANSLATE)
+                                switchTab(HomePage.HOME)
+                            }
+                            GuideTopic.COMIC, GuideTopic.IMAGES -> {
+                                guideTarget = topic == GuideTopic.IMAGES
+                                switchTab(HomePage.COMIC)
+                            }
+                        }
+                    }
                     HomePage.SETTINGS -> {
+                        SettingsEntry("사용 방법", "영상 자막, 마이크, 만화와 이미지 저장") {
+                            openHelpOrAccount(HomePage.GUIDE)
+                        }
+                        if (TimeWallet.enabled) {
+                            SettingsEntry("내 시간", if (wallet.signedIn)
+                                "남은 시간 ${wallet.remainingTime} · 이미지 ${wallet.remainingImages}"
+                                else "Google 로그인 · 첫 로그인 10분 무료") { openHelpOrAccount(HomePage.WALLET) }
+                        }
                         if (!sessionBusy) {
                             SettingsEntry("만화 번역", "화면의 말풍선 번역 또는 이미지 번역과 저장") {
                                 switchTab(HomePage.COMIC)
@@ -488,6 +538,11 @@ fun MainScreen(
                     .padding(horizontal = if (maxWidth < 350.dp) 12.dp else 18.dp, vertical = if (lowHeight) 2.dp else 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (TimeWallet.enabled && wallet.signedIn) {
+                    SettingsEntry("남은 시간 ${wallet.remainingTime}", "이미지 ${wallet.remainingImages} · 내 시간") {
+                        openHelpOrAccount(HomePage.WALLET)
+                    }
+                }
                 if (imageState.running) {
                     SettingsEntry("이미지 번역 중", imageState.summary) { switchTab(HomePage.COMIC) }
                     return@Column

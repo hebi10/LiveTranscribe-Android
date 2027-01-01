@@ -41,7 +41,7 @@ internal class OpenAiCaptionSession(
     private val onEvent: (CloudCaptionEvent) -> Unit,
     private val diagnostics: CaptionConnectionDiagnostics? = null,
     private val readyTimeoutMs: Long = RELAY_CONFIG_TIMEOUT_MS,
-    private val finishTimeoutMs: Long = if (task == CloudCaptionTask.TRANSLATE) 4_000 else 10_000,
+    private val finishTimeoutMs: Long = 10_000,
     private val maxSessionMs: Long = 30 * 60_000L,
     timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : CloudCaptionSession, OpenAiSocketListener {
@@ -59,6 +59,7 @@ internal class OpenAiCaptionSession(
     private val completion = CompletableDeferred<Boolean>()
     private var socket: OpenAiSocket? = null
     private var state = State.NEW
+    private var shortClose = task == CloudCaptionTask.TRANSLATE
     @Volatile override var failureCode: String? = null
         private set
 
@@ -107,6 +108,7 @@ internal class OpenAiCaptionSession(
     override fun offerPcm(bytes: ByteArray, length: Int): Boolean {
         val update = synchronized(lock) {
             if (state != State.READY) return false
+            if (length > 0) shortClose = false
             applyLocked(protocol.offerPcm(bytes, length))
         }
         publish(update)
@@ -121,7 +123,10 @@ internal class OpenAiCaptionSession(
                     state = State.FINISHING
                     applyLocked(protocol.finishInput()).also {
                         if (state == State.FINISHING) {
-                            armDeadlineLocked(finishTimeoutMs, "connection", State.FINISHING)
+                            // A translation can still emit text before session.closed. Capture has
+                            // already stopped. Keep the shorter deadline for an empty translation.
+                            val waitMs = if (shortClose) minOf(4_000L, finishTimeoutMs) else finishTimeoutMs
+                            armDeadlineLocked(waitMs, "connection", State.FINISHING)
                         }
                     }
                 }
@@ -172,7 +177,10 @@ internal class OpenAiCaptionSession(
                 }
 
                 is CloudCaptionEvent.Committed, is CloudCaptionEvent.Delta, is CloudCaptionEvent.Final -> {
-                    if (event is CloudCaptionEvent.Delta && event.id == null) diagnostics?.translationReceived()
+                    if ((event is CloudCaptionEvent.Delta && event.text.isNotBlank()) ||
+                        (event is CloudCaptionEvent.Final && event.text.isNotBlank())) {
+                        diagnostics?.translationReceived()
+                    }
                     if (state == State.READY || state == State.FINISHING) events += event
                 }
 
@@ -214,7 +222,8 @@ internal class OpenAiCaptionSession(
     private fun failLocked(code: String) = terminateLocked(listOf(stableError(code)), finished = false)
 
     private fun stableError(code: String) = CloudCaptionEvent.Error(when (code) {
-        "auth", "config", "connection", "quota", "upstream", "backpressure", "server", "renew" -> code
+        "auth", "config", "connection", "quota", "busy", "upstream", "backpressure", "server", "renew",
+        "no_caption", "audio_wait", "time_exhausted" -> code
         else -> "upstream"
     })
 

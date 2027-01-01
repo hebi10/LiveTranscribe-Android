@@ -23,6 +23,9 @@ internal class CloudSpeechPipeline(
     private val onResync: () -> Unit = {},
     private val onResponseStall: (Boolean) -> Unit = {},
     val diagnostics: CaptionConnectionDiagnostics? = null,
+    private val metered: Boolean = false,
+    private val playback: Boolean = true,
+    private val onFirstSound: () -> Unit = {},
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
     private class Connection(
@@ -36,6 +39,7 @@ internal class CloudSpeechPipeline(
         var readyAt: Long? = null
         val ready get() = readyAt != null
         var closed = false
+        var soundSent = false
     }
 
     private class Recovery {
@@ -48,6 +52,7 @@ internal class CloudSpeechPipeline(
     private var current: Connection? = null
     private var recovery: Recovery? = null
     private var pauseGeneration = 0L
+    private var readyGeneration = 0L
     private var inputEnabled = true
     private var ended = false
     private var drainFailed = false
@@ -67,9 +72,12 @@ internal class CloudSpeechPipeline(
         }
     }
 
-    val isReady: Boolean get() = synchronized(lock) {
-        inputEnabled && current?.ready == true
+    /** A balance read belongs only to the connection that was ready when it began. */
+    val readyConnectionId: Long? get() = synchronized(lock) {
+        if (inputEnabled && current?.ready == true) readyGeneration else null
     }
+
+    val isReady: Boolean get() = readyConnectionId != null
 
     /** Drop the old path even while a ticket or configuration is pending. */
     fun networkChanged() = synchronized(lock) {
@@ -79,12 +87,13 @@ internal class CloudSpeechPipeline(
         fail(connection, "connection")
     }
 
-    // The capture coroutine owns all connection attempts. While suspended here it
-    // cannot read or enqueue PCM. Pause and stop wake it without starting a new job.
+    // One coroutine owns all attempts. Only the first uninterrupted video handshake
+    // may read the recorder locally. No PCM can reach the socket before Ready.
     suspend fun awaitReady(
         networkAvailable: () -> Boolean = { true },
         captureAllowed: () -> Boolean = { true },
-        onRecovering: (String) -> Unit = {}
+        onRecovering: (String) -> Unit = {},
+        onOpeningPlayback: ((Long) -> Unit)? = null
     ): Boolean {
         val generation = synchronized(lock) {
             if (!inputEnabled) return false
@@ -126,16 +135,33 @@ internal class CloudSpeechPipeline(
                 current ?: startConnection(captureAllowed)
             }
             // Each new connection has its own deadline. Time offline cannot consume it.
-            val ready = withTimeoutOrNull(READY_TIMEOUT_MS) { connection.readiness.await() }
+            val collect = if (playback && generation == 0L && retry == null) onOpeningPlayback else null
+            val ready = withTimeoutOrNull(READY_TIMEOUT_MS) {
+                // Poll below the native recorder's 800 ms capacity. A readiness event
+                // always wakes the owner immediately, including pause, stop and failure.
+                while (collect != null && withTimeoutOrNull(200L) { connection.readiness.await() } == null) {
+                    val active = synchronized(lock) {
+                        if (current === connection && inputEnabled && !captureAllowed()) stopFailed("permission")
+                        current === connection && inputEnabled
+                    }
+                    if (!active) break
+                    collect(nowMs())
+                }
+                connection.readiness.await()
+            }
             if (ready == null) fail(connection, "connection")
-            if (ready == true) return synchronized(lock) { current === connection && inputEnabled }
+            if (ready == true) {
+                if (synchronized(lock) { current !== connection || !inputEnabled }) return false
+                collect?.invoke(nowMs())
+                return synchronized(lock) { current === connection && inputEnabled }
+            }
         }
     }
 
     private fun startConnection(captureAllowed: () -> Boolean): Connection {
         val connection = Connection(CloudCaptionBuffer(task, nextId, publish), captureAllowed,
             if (task == CloudCaptionTask.TRANSLATE) TranslationSync() else null,
-            CaptionResponseWatchdog(onResponseStall))
+            CaptionResponseWatchdog(playback, onResponseStall))
         connection.session = createSession(task, language) { event -> receive(connection, event) }
         current = connection
         if (!connection.session.start()) fail(connection, "config")
@@ -145,10 +171,28 @@ internal class CloudSpeechPipeline(
     fun offerPcm(audio: ByteArray, length: Int): Boolean = synchronized(lock) {
         val connection = current ?: return@synchronized false
         if (!inputEnabled || !connection.ready) return@synchronized false
+        if (length !in 2..audio.size || length % 2 != 0) {
+            fail(connection, "config")
+            return@synchronized false
+        }
+        val energy = pcm16Energy(audio, length)
+        val hasSound = energy > 0L
+        if (hasSound && !connection.soundSent) {
+            if (!connection.captureAllowed()) {
+                stopFailed("permission")
+                return@synchronized false
+            }
+            diagnostics?.signalRead()
+        }
         if (connection.session.offerPcm(audio, length)) {
-            val hasSignal = pcm16Energy(audio, length) >= length / 2L * 240L * 240L
+            val hasSignal = energy >= length / 2L * 240L * 240L
+            if (hasSound && !connection.soundSent) {
+                connection.soundSent = true
+                diagnostics?.signalSent()
+                if (playback) onFirstSound()
+            }
             connection.sync?.sent(length, hasSignal)
-            connection.response.sent(length, hasSignal)
+            connection.response.sent(length, hasSignal, hasSound, nowMs())
             return@synchronized true
         }
         fail(connection, "connection")
@@ -222,6 +266,7 @@ internal class CloudSpeechPipeline(
                     return@synchronized
                 }
                 connection.readyAt = nowMs()
+                readyGeneration++
                 connection.readiness.complete(true)
             }
             is CloudCaptionEvent.Committed -> if (connection.ready) connection.buffer.committed(event.id)
@@ -304,7 +349,7 @@ internal class CloudSpeechPipeline(
         endInput()
         detach()
         discardDrafts()
-        if (report) onFailure(cloudErrorMessage(code))
+        if (report) onFailure(cloudErrorMessage(code, metered))
     }
 
     private fun detach() {
@@ -327,9 +372,17 @@ internal class CloudSpeechPipeline(
     }
 }
 
-internal fun cloudErrorMessage(code: String): String = when (code) {
+internal fun cloudErrorMessage(code: String, metered: Boolean = false): String = when (code) {
     "auth" -> "번역 서버에서 요청을 거부했습니다. 잠시 뒤 다시 시작해 주세요. (OA-01)"
-    "quota" -> "서비스 사용량 한도에 도달했습니다. 나중에 다시 시작해 주세요. (OA-02)"
+    "busy" -> "이 계정에서 다른 작업이 진행 중입니다. 종료한 뒤 다시 시작해 주세요."
+    "audio_wait" -> "첫 자막을 여러 번 받지 못했습니다. 영상이나 마이크 소리를 확인하고 1분 뒤 다시 시도해 주세요."
+    "no_caption" -> if (metered) "첫 자막 응답이 없어 중지했습니다. 이번 연결 시간은 차감되지 않았습니다."
+        else "첫 자막 응답이 없어 중지했습니다. 잠시 뒤 다시 시작해 주세요."
+    "quota", "time_exhausted" -> when {
+        !metered -> "서비스 사용량 한도에 도달했습니다. 나중에 다시 시작해 주세요. (OA-02)"
+        code == "time_exhausted" -> "번역 시간을 모두 사용했습니다. 남은 번역 시간을 확인해 주세요. (OA-02)"
+        else -> "사용 한도에 도달했습니다. 잔액이 남아 있으면 잠시 뒤 다시 시도해 주세요. (OA-02)"
+    }
     "config" -> "서비스 설정을 확인할 수 없습니다. 나중에 다시 시작해 주세요. (OA-03)"
     "upstream" -> "음성을 처리하지 못했습니다. 잠시 뒤 다시 시작해 주세요. (OA-04)"
     "server" -> "서버에 연결하지 못했습니다. 잠시 뒤 다시 시작해 주세요. (OA-06)"

@@ -151,12 +151,13 @@ internal fun applyDirectCaption(
         originalText = if (recognized) text else "",
         translatedText = if (recognized) "" else text,
         isFinal = isFinal,
-        onTranslationDrawn = if (recognized) null else onTranslationDrawn
+        onTranslationDrawn = onTranslationDrawn
     )).sortedBy { it.id }
     val retained = (ordered.filter { it.isFinal }.takeLast(MAX_OVERLAY_MESSAGES) +
         ordered.filterNot { it.isFinal }.takeLast(8)).sortedBy { it.id }
     return runtime.copy(
         transcriptLines = retained,
+        playbackStage = if (text.isNotBlank()) null else runtime.playbackStage,
         originalText = retained.lastOrNull()?.originalText.orEmpty(),
         translatedText = retained.lastOrNull()?.translatedText.orEmpty()
     )
@@ -204,7 +205,10 @@ internal fun buildOverlayUiState(runtime: CaptionRuntimeState, settings: Caption
         stopping = runtime.stopping,
         statusDetail = runtime.actionableNotice,
         remainingMinutes = runtime.remainingMinutes,
+        meteredTimes = runtime.meteredTimes,
         canReconnect = runtime.canReconnect,
+        reconnectRevision = runtime.reconnectRevision,
+        playbackGuide = runtime.playbackGuide,
         information = runtime.information,
         skippedTranslations = runtime.skippedTranslations,
         skippedSpeechSegments = runtime.skippedSpeechSegments,

@@ -189,6 +189,13 @@ jobs:
           python3 scripts/play/prepare_bundletool.py "$RUNNER_TEMP/bundletool.jar"
       - name: Verify online translation privacy contract
         run: python3 scripts/audit_privacy.py
+      - name: Require the production Firebase Android client for the Play signer
+        id: time_config
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          umask 077
+          python3 scripts/play/time_release.py prepare
       - name: Build release AAB and APK with the existing release signer
         env:
           ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code || inputs.version_code || '14' }}
@@ -201,9 +208,16 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon --no-build-cache --no-configuration-cache --max-workers=2 \
+            -PtimeMeteringEnabled=true -PtimeSalesEnabled=true \
+            -PcaptionRelayOrigin=https://baro-wallet-prod-801904060802.asia-northeast3.run.app \
             -PincludeAdsSdk=false -PrequireCaptionRelay=true -Dorg.gradle.jvmargs='-Xmx4g -Dfile.encoding=UTF-8' lintRelease bundleRelease assembleRelease
           java -cp "$RUNNER_TEMP/bundletool.jar" scripts/VerifyAdFreeBundle.java \
             app/build/outputs/bundle/release/app-release.aab "$ANDROID_VERSION_CODE"
+      - name: Check paid settings and login resources in the release bundle
+        run: python3 scripts/play/time_release.py verify
+      - name: Remove the temporary release Android client
+        if: always() && steps.time_config.outcome == 'success'
+        run: rm -f -- app/src/release/google-services.json
       - name: Verify AAB and APK match the existing app certificate
         run: |
           python3 scripts/play/preflight.py verify-bundle --bundle app/build/outputs/bundle/release/app-release.aab

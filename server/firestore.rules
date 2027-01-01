@@ -1,0 +1,11 @@
+rules_version = '2';
+// The wallet server alone manages timeAccounts, timeTrials, timeOrders,
+// timePending and timeDeletions. The app has no direct Firestore queries.
+// Server access is granted through IAM, including the Admin SDK transactions.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,5 +1,6 @@
 package com.charles.livecaptionn.ui
 
+import com.charles.livecaptionn.overlay.DELAYED_STATUS
 import com.charles.livecaptionn.overlay.OverlayCaptionMessage
 import com.charles.livecaptionn.overlay.visibleOverlayMessages
 import com.charles.livecaptionn.service.CaptionPhase
@@ -36,7 +37,9 @@ internal fun splitCaptionPresentation(
         phase == CaptionPhase.ERROR -> phase.label
         paused -> "일시정지됨"
         reconnecting -> "다시 연결 중"
+        runtime.canReconnect -> DELAYED_STATUS
         hint != null -> hint
+        runtime.playbackGuide != null -> requireNotNull(runtime.playbackGuide)
         !runtime.running && messages.isNotEmpty() -> if (translating) "번역 완료" else "자막 완료"
         !runtime.running -> "분할 자막"
         phase == CaptionPhase.PREPARING -> "연결 중"

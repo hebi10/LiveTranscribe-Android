@@ -44,10 +44,25 @@ class ResponsiveUiCaptureTest {
             abs(actualScale - expected.fontScale) < 0.08f)
         val output = File(context.getExternalFilesDir(null), "responsive-qa")
         assertTrue(output.isDirectory || output.mkdirs())
-        compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed()
+        compose.onNodeWithText("바로번역").assertIsDisplayed()
         val home = "qa-20-${variant}-home.png"
         val settings = "qa-21-${variant}-settings.png"
         capture(output, home, expected)
+        if (variant == "landscape") {
+            val metrics = compose.activity.resources.displayMetrics
+            assertEquals(420, metrics.densityDpi)
+            assertEquals(expected.fontScale, actualScale, 0.01f)
+            val startTop = compose.onNodeWithText("자막 시작").assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot.top
+            // A partially clipped selector can still pass assertIsDisplayed().
+            for (label in listOf("분할", "팝업", "버블")) {
+                val choice = compose.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode()
+                val visible = choice.boundsInRoot
+                assertTrue("$label must fit above Start before scrolling (visible=$visible, size=${choice.size}, start=$startTop)",
+                    visible.height + 1f >= choice.size.height && visible.width + 1f >= choice.size.width &&
+                        visible.height + 1f >= 48 * metrics.density && visible.bottom <= startTop)
+            }
+        }
 
         compose.onNodeWithContentDescription("설정").performClick()
         compose.onNodeWithText("개인정보처리방침 (외부 브라우저)").performScrollTo().assertIsDisplayed()

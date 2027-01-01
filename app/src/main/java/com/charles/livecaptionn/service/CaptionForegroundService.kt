@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -28,6 +29,8 @@ import com.charles.livecaptionn.LiveCaptionApp
 import com.charles.livecaptionn.MainActivity
 import com.charles.livecaptionn.R
 import com.charles.livecaptionn.cloud.CloudCaptionTask
+import com.charles.livecaptionn.cloud.TranslationAccount
+import com.charles.livecaptionn.monetization.TimeWallet
 import com.charles.livecaptionn.overlay.OverlayController
 import com.charles.livecaptionn.overlay.BubbleOverlayController
 import com.charles.livecaptionn.ui.l10n.KoreanUiStrings
@@ -41,6 +44,8 @@ import com.charles.livecaptionn.speech.SpeechEngine
 import com.charles.livecaptionn.speech.StreamingSttEngine
 import com.charles.livecaptionn.speech.CloudSpeechPipeline
 import com.charles.livecaptionn.speech.CAPTION_RESPONSE_WAIT
+import com.charles.livecaptionn.speech.PLAYBACK_HELP
+import com.charles.livecaptionn.speech.PLAYBACK_WAITING_HINT
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +81,8 @@ class CaptionForegroundService : Service() {
     private val lineIdCounter = java.util.concurrent.atomic.AtomicLong(0)
     private var setupJob: Job? = null
     private var expiryJob: Job? = null
+    private var balanceJob: Job? = null
+    private var account: TranslationAccount? = null
     private var cleanupJob: Job? = null
     private var destroyed = false
     private var ownedSessionId: Long? = null
@@ -141,7 +148,14 @@ class CaptionForegroundService : Service() {
             ACTION_PAUSE_RESUME -> togglePause()
             ACTION_NOTIFICATION_PAUSE -> if (!paused) togglePause()
             ACTION_NOTIFICATION_RESUME -> if (paused) togglePause()
-            ACTION_RECONNECT -> if (ownedSessionId == intent.getLongExtra(EXTRA_SESSION_ID, -1L)) reconnectCaptions()
+            ACTION_RECONNECT -> if (ownedSessionId == intent.getLongExtra(EXTRA_SESSION_ID, -1L)) {
+                reconnectCaptions(intent.getLongExtra(EXTRA_RECONNECT_REVISION, -1L))
+            }
+            ACTION_CHECK_SOUND -> if (isCaptureLive() && !paused &&
+                ownedSessionId == intent.getLongExtra(EXTRA_SESSION_ID, -1L) &&
+                app.container.runtimeStore.state.value.captureHint == PLAYBACK_WAITING_HINT) {
+                Toast.makeText(this, PLAYBACK_HELP, Toast.LENGTH_LONG).show()
+            }
             ACTION_TOGGLE_MINIMIZE -> toggleMinimized()
             ACTION_ACCEPT_LANGUAGE -> intent.getStringExtra(EXTRA_LANGUAGE_CODE)?.let(::acceptLanguageSuggestion)
             ACTION_DISMISS_LANGUAGE -> {
@@ -202,10 +216,13 @@ class CaptionForegroundService : Service() {
                 suggestedLanguageCode = null, changingLanguageCode = null, restartLanguageCode = null,
                 status = if (paused) RecognitionStatus.PAUSED else RecognitionStatus.PROCESSING,
                 lastError = null, skippedTranslations = 0, skippedSpeechSegments = 0,
+                playbackStage = PlaybackStage.PREPARING.takeIf { currentAudioSource == AudioSource.SYSTEM },
                 captionTask = requestedTask ?: CaptionTask.TRANSLATE)
         }
         val sessionId = app.container.runtimeStore.state.value.sessionId
         ownedSessionId = sessionId
+        val owner = app.container.cloudCaptionClient.captureAccount()
+        account = owner
         val duration = TranslationDuration.fromMinutes(
             intent.getIntExtra(EXTRA_DURATION_MINUTES, TranslationDuration.DEFAULT.minutes))
         expiryJob = serviceScope.launch {
@@ -234,6 +251,10 @@ class CaptionForegroundService : Service() {
             val cloudClient = app.container.cloudCaptionClient
             if (!cloudClient.isAvailable) {
                 failAndStop("번역 서버 주소가 설정되지 않았습니다. 앱 버전을 확인해 주세요.")
+                return@launch
+            }
+            if (owner != null && (!owner.valid || (TimeWallet.state.value.seconds ?: 0L) <= 0L)) {
+                failAndStop("로그인과 남은 번역 시간을 확인해 주세요.")
                 return@launch
             }
             // Placement is owned by this capture session, independent of later settings emissions.
@@ -285,7 +306,8 @@ class CaptionForegroundService : Service() {
                 override fun onStop() {
                     if (!captionSessionActive.get()) return
                     serviceScope.launch(Dispatchers.Main.immediate) {
-                        if (captionSessionActive.get()) {
+                        if (isCaptureLive() && ownedSessionId == captionSessionId &&
+                            preparedMediaProjection === mediaProjection) {
                             failAndStop("Android에서 음성 캡처가 종료되었습니다. 다시 시작해 주세요.")
                         }
                     }
@@ -298,11 +320,21 @@ class CaptionForegroundService : Service() {
                 }
             }
 
+            fun playbackStage(stage: PlaybackStage) {
+                app.container.runtimeStore.update {
+                    if (it.sessionId == captionSessionId && it.running && !it.stopping && !it.paused)
+                        it.copy(playbackStage = stage) else it
+                }
+            }
+
             val cloud = CloudSpeechPipeline(
                 createSession = { mode, language, callback ->
-                    cloudClient.createSession(mode, language, callback)
+                    cloudClient.createSession(mode, language, owner, callback)
                 },
                 diagnostics = cloudClient.diagnostics,
+                metered = owner != null,
+                playback = currentAudioSource == AudioSource.SYSTEM,
+                onFirstSound = { playbackStage(PlaybackStage.WAITING) },
                 task = if (task == CaptionTask.TRANSLATE) CloudCaptionTask.TRANSLATE else CloudCaptionTask.TRANSCRIBE,
                 language = if (task == CaptionTask.TRANSLATE) RecognitionLanguages.AUTO else sttLanguageCode,
                 nextId = lineIdCounter::incrementAndGet,
@@ -321,7 +353,8 @@ class CaptionForegroundService : Service() {
                     app.container.runtimeStore.update {
                         when {
                             it.sessionId != captionSessionId || it.paused || it.stopping -> it
-                            delayed -> it.copy(captureHint = CAPTION_RESPONSE_WAIT)
+                            delayed -> it.copy(captureHint = CAPTION_RESPONSE_WAIT,
+                                reconnectRevision = it.reconnectRevision + 1)
                             it.captureHint == CAPTION_RESPONSE_WAIT -> it.copy(captureHint = null)
                             else -> it
                         }
@@ -353,16 +386,64 @@ class CaptionForegroundService : Service() {
                 onHint = { hint -> app.container.runtimeStore.update {
                     if (it.sessionId == captionSessionId && !it.stopping && !it.paused) it.copy(captureHint = hint) else it
                 } },
-                cloud = cloud
+                cloud = cloud,
+                onPlaybackReady = { playbackStage(PlaybackStage.READY) },
+                onSilentPause = if (owner == null) null else ({
+                    if (isCaptureLive() && !paused && ownedSessionId == sessionId) {
+                        togglePause()
+                        usageNotice(SILENT_PAUSE_MESSAGE)
+                    }
+                })
             )
             speechEngine = engine
             observeEngineStatus(engine.status)
             pauseController.attach(engine)
+            if (owner != null && isCaptureLive()) observeBalance(owner, cloud)
 
             if (!stopping && captionSessionActive.get()) {
                 if (sessionPlacement == CaptionPlacement.POPUP) showOverlay()
                 if (sessionPlacement == CaptionPlacement.BUBBLE) showBubble()
             }
+        }
+    }
+
+    private fun usageNotice(message: String) {
+        if (!isCaptureLive()) return
+        app.container.runtimeStore.update {
+            if (it.sessionId == ownedSessionId && !it.stopping) it.copy(infoMessage = message) else it
+        }
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    private fun observeBalance(owner: TranslationAccount, cloud: CloudSpeechPipeline) {
+        balanceJob = serviceScope.launch {
+            launch {
+                TimeWallet.state.collect { wallet ->
+                    if (!isCaptureLive()) return@collect
+                    if (!owner.valid) {
+                        failAndStop("로그인 계정이 변경되어 자막을 종료했습니다.")
+                        return@collect
+                    }
+                    app.container.runtimeStore.update {
+                        if (it.sessionId == ownedSessionId && !it.stopping) it.copy(balanceSeconds = wallet.seconds)
+                        else it
+                    }
+                }
+            }
+            fun currentLink() = if (isCaptureLive() && !paused) cloud.readyConnectionId else null
+            val exhausted = pollVoiceBalance(
+                connectionId = ::currentLink,
+                remaining = { link ->
+                    val refreshed = TimeWallet.refresh { owner.valid && link == currentLink() }
+                    if (refreshed && owner.valid) TimeWallet.state.value.seconds else null
+                },
+                notify = { usageNotice("남은 번역 시간이 ${it}분 이하입니다.") },
+                initial = TimeWallet.state.value.seconds,
+            )
+            if (isCaptureLive()) failAndStop(
+                if (exhausted) "번역 시간을 모두 사용해 자막을 종료했습니다."
+                else "남은 시간을 확인하지 못해 자막을 종료했습니다. 연결을 확인해 주세요."
+            )
         }
     }
 
@@ -457,20 +538,31 @@ class CaptionForegroundService : Service() {
         }
     }
 
-    private fun reconnectCaptions() {
+    private fun reconnectCaptions(revision: Long) {
         val runtime = app.container.runtimeStore.state.value
-        if (!isCaptureLive() || paused || ownedSessionId != runtime.sessionId || !runtime.canReconnect) return
+        if (!isCaptureLive() || paused || !runtime.acceptsReconnect(ownedSessionId ?: return, revision)) return
         (speechEngine as? StreamingSttEngine)?.retryIfDelayed()
     }
 
     private fun togglePause() {
         if (!captionSessionActive.get() || stopping) return
         pauseController.toggle()
+        val owner = account
+        if (paused && pauseController.hasStarted && owner != null) {
+            val generation = pauseController.generation
+            serviceScope.launch {
+                TimeWallet.refreshAfterAudio {
+                    owner.valid && isCaptureLive() && paused && pauseController.generation == generation
+                }
+            }
+        }
         app.container.runtimeStore.update {
             val current = if (paused) retainCompletedCaptions(it) else it
             current.copy(
                 paused = paused,
+                playbackStage = PlaybackStage.PREPARING.takeIf { !paused && currentAudioSource == AudioSource.SYSTEM },
                 captureHint = null,
+                infoMessage = current.infoMessage?.takeUnless { !paused && it == SILENT_PAUSE_MESSAGE },
                 status = when {
                     paused -> RecognitionStatus.PAUSED
                     (speechEngine as? StreamingSttEngine)?.status?.value == RecognitionStatus.LISTENING ->
@@ -535,6 +627,8 @@ class CaptionForegroundService : Service() {
         stopping = true
         expiryJob?.cancel()
         expiryJob = null
+        balanceJob?.cancel()
+        balanceJob = null
         val engine = speechEngine as? StreamingSttEngine
         if (error == null) engine?.preventCloudInput() else engine?.abortCloud()
         val sessionId = ownedSessionId
@@ -585,6 +679,12 @@ class CaptionForegroundService : Service() {
                 if (it.sessionId == sessionId && it.infoMessage == waitingMessage) it.copy(infoMessage = null) else it
             }
             speechEngine = null
+            val owner = account
+            if (owner != null && owner.valid) serviceScope.launch(NonCancellable) {
+                TimeWallet.refreshAfterAudio {
+                    owner.valid && app.container.runtimeStore.state.value.sessionId == sessionId
+                }
+            }
             releaseUnstartedProjection()
             overlayController?.hide()
             overlayController = null
@@ -699,13 +799,17 @@ class CaptionForegroundService : Service() {
             if (presentation.canReconnect) {
                 val retry = PendingIntent.getService(
                     this, 5,
-                    Intent(this, CaptionForegroundService::class.java).apply {
-                        this.action = ACTION_RECONNECT
-                        putExtra(EXTRA_SESSION_ID, ownedSessionId ?: -1L)
-                    },
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    reconnectIntent(this, ownedSessionId ?: -1L, presentation.reconnectRevision),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT
                 )
                 builder.addAction(R.drawable.ic_overlay_captions, "다시 연결", retry)
+            } else if (presentation.message == PLAYBACK_WAITING_HINT) {
+                val help = PendingIntent.getService(this, 6,
+                    Intent(this, CaptionForegroundService::class.java).apply {
+                        this.action = ACTION_CHECK_SOUND
+                        putExtra(EXTRA_SESSION_ID, ownedSessionId ?: -1L)
+                    }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT)
+                builder.addAction(android.R.drawable.ic_menu_help, "소리 확인", help)
             }
             builder.addAction(R.drawable.ic_overlay_close, "종료", stopIntent)
         }
@@ -773,6 +877,7 @@ class CaptionForegroundService : Service() {
     }
 
     companion object {
+        private const val SILENT_PAUSE_MESSAGE = "10초 동안 소리가 없어 자막을 일시정지했습니다."
         const val ACTION_START = "caption.action.START"
         const val ACTION_STOP = "caption.action.STOP"
         const val ACTION_REVOKE_CLOUD_CONSENT = "caption.action.REVOKE_CLOUD_CONSENT"
@@ -788,7 +893,16 @@ class CaptionForegroundService : Service() {
 
         private const val ACTION_NOTIFICATION_PAUSE = "caption.action.PAUSE"
         private const val ACTION_NOTIFICATION_RESUME = "caption.action.RESUME"
+        internal fun reconnectIntent(context: Context, sessionId: Long, revision: Long): Intent =
+            Intent(context, CaptionForegroundService::class.java).apply {
+                action = ACTION_RECONNECT
+                putExtra(EXTRA_SESSION_ID, sessionId)
+                putExtra(EXTRA_RECONNECT_REVISION, revision)
+            }
+
+        private const val ACTION_CHECK_SOUND = "caption.action.CHECK_SOUND"
         private const val ACTION_RECONNECT = "caption.action.RECONNECT"
+        private const val EXTRA_RECONNECT_REVISION = "caption.extra.RECONNECT_REVISION"
         private const val EXTRA_SESSION_ID = "caption.extra.SESSION_ID"
         internal const val CHANNEL_ID = "caption_channel"
         internal const val ERROR_CHANNEL_ID = "caption_errors"

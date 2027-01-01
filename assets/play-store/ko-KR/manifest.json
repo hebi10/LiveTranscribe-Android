@@ -8,36 +8,41 @@
       "featureGraphic.png"
     ],
     "phoneScreenshots": [
-      "01-input-and-language.png",
-      "02-offline-model-setup.png",
-      "03-glossary-and-presets.png",
-      "04-split-caption-view.png",
-      "05-floating-caption.png",
-      "06-floating-controls.png",
-      "07-optional-history.png",
-      "08-caption-appearance.png"
+      "01-video.png",
+      "02-comic.png",
+      "03-source.png",
+      "04-placement.png",
+      "05-popup.png",
+      "06-reread.png",
+      "07-save.png",
+      "08-timer.png"
     ]
   },
   "provenance": {
-    "screenshots": "Real Android 15 emulator UI at exact main revision, with editorial headings outside the unmodified UI; no actual model inference",
-    "sourceRevision": "3e2df3b20e13f2e6d06eeffd70e412f21349d4bb",
-    "captureRun": "https://github.com/hebi10/LiveTranscribe-Android/actions/runs/43159075029",
-    "extraCaptureRun": "https://github.com/hebi10/LiveTranscribe-Android/actions/runs/43159074880",
-    "approvedReviewDate": "2026-11-12",
-    "improvements": "Replaced duplicate #3 with real glossary/preset screen; independent eight screenshot topics, unified monochrome typography",
-    "existingIconAndFeature": "Unchanged from current main; only phone screenshots updated",
-    "excluded": "Synthetic history test transcripts, generated translation claims, real STT inference evidence",
+    "status": "LIVE-018 local candidate. Listing upload and release require separate approval.",
+    "baseRevision": "f3a574d3bd4c84f2c4e8865608116c15a8194989",
+    "source": "Uncommitted feature/live-017-brand-time changes. No CI or Play release.",
+    "screenshots": "Android 15 and 16 emulator captures, 1080x1920. Proportional crops of real debug UI, including popup, bubble and comic overlays. Display text outside the UI illustrates the source dialogue. No accounts, orders, live microphone or actual streaming sessions pictured.",
+    "captures": [
+      "PlayStoreCaptureTest",
+      "OverlayVisualCaptureTest",
+      "BaroAccessTest",
+      "BaroComicDemoTest",
+      "BaroFerryCaptureTest"
+    ],
+    "examples": "Original generated ferry and train art. Real caption controls show fixed Korean examples, not live STT. On-device OCR of the comic, app-rendered Korean example overlay and saved PNG. Separate English captions in the graphic are editorial examples.",
+    "iconAndFeature": "User-selected mint phone and navy play symbol. 512x512 icon. 1024x500 feature graphic uses excerpted ferry popup and saved comic, not a single screen.",
     "sha256": {
-      "icon.png": "aba2c20d5869faff48141db178fdea0df33ae985ab94b57d615cf63d7d02e44f",
-      "featureGraphic.png": "73ee4b28102ae48cd6eea424e3600b050afc119ba613f4f0afe59cbb88651063",
-      "01-input-and-language.png": "48b86fb5f55038d6b0e2cc7bd5af67f51de3ba3cb202e5f28c6baef0d067f764",
-      "02-offline-model-setup.png": "93e84db25bf561cfee1dfb0778f700b407ad9e7c2901990ef60d69c83efdea47",
-      "03-glossary-and-presets.png": "c698f6d405ad1698faa5b90f7807e9b95f6d7ad7adea4e35b3a3bf3973ed1930",
-      "04-split-caption-view.png": "8fc722befd3c0ad45782a3e34dd7a59c4185143e9d77ef46543a5bd95be126ee",
-      "05-floating-caption.png": "c1d72c077e1a4af8a55bb836e410c74e27a7076b717dbced7e82048244862f15",
-      "06-floating-controls.png": "519cef9b53c719dae77eb19f7de019102b895e1d3d4e1e5053718eeeab3da5df",
-      "07-optional-history.png": "ffb7d8ba84047bba93e6e04b2493d6e63e441b3ad2fbbeb3a17e4439b0fd2d80",
-      "08-caption-appearance.png": "1a27cd04d3d3d6044e9cf241caf515fa3648894f9e6527bc76ac0aa7c53fb03b"
+      "icon.png": "fecc49de63ea30e76a3b5377295907729ef9315ca53285aa19b11def426014d0",
+      "featureGraphic.png": "e959e501d57b18fe7e8f9d31a738582f3d3d21c2714b876c8ef1017c0238c56e",
+      "01-video.png": "b28e17fcc19e3c04e1e6aa0d12f342712bada37c453741e2a971c2bd8a1aca4e",
+      "02-comic.png": "f6ef2ecf9a9b1388c1315f096d5f12167bd7275aa80004886cef20317f295444",
+      "03-source.png": "d497bae09217d7d76e1c6bc1e8735c2a9be1ec1e34fb93d1271db6a7315670dc",
+      "04-placement.png": "b604cc48cca5038d3b471f5e8af92a862d235c94d07741c3b1202541d97f3c4e",
+      "05-popup.png": "23d4b95ac25180a6ca17661cf6bacee94abf8d0fd970c1495f968159c30442a2",
+      "06-reread.png": "952d47f3f2ed01557e8e86560b263ea0ca1da832ad9cd5cd0b7a80497504d9a1",
+      "07-save.png": "4c0eddda573471deb2159be68cb19c70f7d91f6bc95ad8b08536553551de696c",
+      "08-timer.png": "ced9f4e6ff6374e77687fcb4bb58bf5b25d58242b5b594db311e301b79db6784"
     }
   }
 }

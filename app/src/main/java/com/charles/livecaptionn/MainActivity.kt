@@ -59,6 +59,8 @@ import com.charles.livecaptionn.ui.SplitScreenHelp
 import com.charles.livecaptionn.ui.canRequestAdjacentLaunch
 import com.charles.livecaptionn.ui.loadSplitAppChoices
 import com.charles.livecaptionn.monetization.SubscriptionController
+import com.charles.livecaptionn.monetization.TimeWallet
+import com.charles.livecaptionn.ui.translationBlock
 import com.charles.livecaptionn.monetization.AdsConsentController
 import com.charles.livecaptionn.ui.MainScreen
 import com.charles.livecaptionn.ui.MainViewModel
@@ -126,6 +128,7 @@ class MainActivity : ComponentActivity() {
             val granted = result.resultCode == Activity.RESULT_OK && result.data != null
             val requested = startGate.busy
             val start = startGate.projectionResult(granted)
+            if (start) (application as LiveCaptionApp).container.cloudCaptionClient.diagnostics?.projectionGranted()
             syncStartPending()
             if (start) {
                 lifecycleScope.launch {
@@ -160,6 +163,7 @@ class MainActivity : ComponentActivity() {
         syncStartPending()
         val app = application as LiveCaptionApp
         mainViewModel = ViewModelProvider(this, MainViewModelFactory(app.container, application))[MainViewModel::class.java]
+        TimeWallet.initialize(applicationContext)
         subscriptionController = SubscriptionController(applicationContext)
         adsConsent = AdsConsentController(applicationContext)
         subscriptionController.start()
@@ -224,6 +228,10 @@ class MainActivity : ComponentActivity() {
                                     onTextSizeChange = vm::updateTextSize,
                                     onDisplayModeChange = vm::updateCaptionDisplayMode,
                                     onStart = { startCaptioning() },
+                                    onReconnect = {
+                                        startService(CaptionForegroundService.reconnectIntent(
+                                            this@MainActivity, ui.runtime.sessionId, ui.runtime.reconnectRevision))
+                                    },
                                     onAcceptLanguage = { code -> sendCaptionAction(
                                         CaptionForegroundService.ACTION_ACCEPT_LANGUAGE, code) },
                                     onDismissLanguage = { sendCaptionAction(CaptionForegroundService.ACTION_DISMISS_LANGUAGE) },
@@ -305,6 +313,7 @@ class MainActivity : ComponentActivity() {
                                 task = settings.task,
                                 onAccept = {
                                     if (startGate.acceptCloudConsent()) {
+                                        app.container.cloudCaptionClient.diagnostics?.consentGranted()
                                         cloudConsentSettings = null
                                         continueStartCaptioning()
                                     }
@@ -374,6 +383,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        TimeWallet.onResume()
         if (::subscriptionController.isInitialized) subscriptionController.refresh()
         if (::mainViewModel.isInitialized) mainViewModel.refreshCloudState()
         refreshAudioPermissionAction()
@@ -483,6 +493,15 @@ class MainActivity : ComponentActivity() {
         continueStartCaptioning()
     }
 
+    private fun checkCaptionAccount(): Boolean {
+        val state = TimeWallet.state.value
+        val required = translationBlock(TimeWallet.enabled, state.signedIn, state.seconds, state.images)
+        if (required == null && !(TimeWallet.enabled && state.busy)) return true
+        MediaProjectionHolder.clear()
+        setError("설정의 ‘내 시간’에서 ${required ?: "계정 확인"} 후 다시 시작해 주세요.")
+        return false
+    }
+
     private fun continueStartCaptioning() {
         val app = application as LiveCaptionApp
         lifecycleScope.launch {
@@ -494,6 +513,7 @@ class MainActivity : ComponentActivity() {
                 setError(onlineUnavailableMessage())
                 return@launch
             }
+            if (!checkCaptionAccount()) return@launch
             if (startGate.awaitCloudConsent()) {
                 pendingCaptionSettings = settings
                 cloudConsentSettings = settings
@@ -539,6 +559,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startCaptionService(settings: CaptionSettings) {
+        if (!checkCaptionAccount()) return
         val cloud = (application as LiveCaptionApp).container.cloudCaptionClient
         if (!cloud.isAvailable || !startGate.takeCloudConsent()) {
             MediaProjectionHolder.clear()

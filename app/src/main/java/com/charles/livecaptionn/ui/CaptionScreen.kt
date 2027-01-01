@@ -66,6 +66,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.charles.livecaptionn.service.PlaybackStage
+import com.charles.livecaptionn.speech.PLAYBACK_HELP
 import com.charles.livecaptionn.speech.PLAYBACK_WAITING_HINT
 import com.charles.livecaptionn.overlay.OverlayScrollPosition
 import com.charles.livecaptionn.settings.CaptionDisplayMode
@@ -105,6 +107,7 @@ fun CaptionScreen(
     startPending: Boolean = false,
     reviewOnly: Boolean = false,
     onDismissError: () -> Unit = onSettings,
+    onReconnect: () -> Unit = {},
 ) {
     val displaySettings = if (reviewOnly) ui.settings.copy(
         captionDisplayMode = CaptionDisplayMode.CHAT,
@@ -125,17 +128,27 @@ fun CaptionScreen(
     val captionAction = if (currentTask == CaptionTask.TRANSCRIBE) "자막" else "번역"
     val focusCaption = displaySettings.readingFocusMode && displaySettings.captionDisplayMode == CaptionDisplayMode.CAPTIONS
     val offerReconnect = !reviewOnly && !busy && ui.canReconnect
+    val retryLive = !reviewOnly && !startPending && ui.runtime.canReconnect
     val status = when {
         reviewOnly -> "마지막 자막"
         offerReconnect -> "연결 끊김"
         else -> presentation.status
     }
+    val timers = ui.runtime.meteredTimes?.takeUnless { reviewOnly }
     val silent = status == PLAYBACK_WAITING_HINT
+    val guide = when {
+        reviewOnly -> null
+        retryLive -> "소리는 감지됐지만 자막 응답이 늦습니다. 대사가 계속된다면 다시 연결해 보세요."
+        silent -> PLAYBACK_HELP
+        ui.runtime.playbackGuide == PlaybackStage.PREPARING.label ->
+            "준비 완료가 표시된 뒤 재생하세요. 연결 중에는 첫 대사를 놓칠 수 있습니다."
+        else -> null
+    }
     val notice = listOfNotNull(when {
         presentation.reconnecting -> "인터넷 연결을 확인하세요. 연결되면 자막이 자동으로 이어집니다."
-        silent -> "소리가 들어오면 자동으로 인식합니다. 영상의 음량과 앱의 소리 캡처 허용 여부를 확인하세요."
+        guide != null -> guide
         else -> ui.runtime.actionableNotice?.takeUnless { it == status || it == "연결 복구 중" }
-    }, ui.runtime.restartNotice,
+    }, timers, ui.runtime.restartNotice,
         ui.runtime.information).distinct().joinToString("\n\n")
     val suggestion = ui.runtime.suggestedLanguageCode
     // Regular timing updates remain in the details dialog. They aren't user alerts.
@@ -187,11 +200,17 @@ fun CaptionScreen(
                                 if (presentation.paused) MaterialTheme.colorScheme.onSurfaceVariant
                                 else MaterialTheme.colorScheme.primary, CircleShape))
                         }
-                        Text(status, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                            style = if (compact || busy) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
-                            color = if (busy) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                            fontWeight = if (busy) FontWeight.Medium else FontWeight.SemiBold,
-                            maxLines = if (shortWindow) 2 else 3, overflow = TextOverflow.Ellipsis)
+                        Column(Modifier.weight(1f)) {
+                            Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                style = if (compact || busy) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+                                color = if (busy) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (busy) FontWeight.Medium else FontWeight.SemiBold,
+                                maxLines = if (shortWindow) 2 else 3, overflow = TextOverflow.Ellipsis)
+                            if (timers != null) {
+                                Text(timers, style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                     if (!reviewOnly) {
                         if (busy && !startPending && !stopping) {
@@ -223,6 +242,10 @@ fun CaptionScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
+                            if (guide != null) {
+                                Text(guide, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             if (reviewOnly) {
                                 Text("남아 있는 자막이 없습니다", textAlign = TextAlign.Center)
                             } else if (!split) {
@@ -238,7 +261,7 @@ fun CaptionScreen(
                                 Text("두 화면의 경계선을 끌어 크기를 조절하세요",
                                     textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            } else if (!silent && !presentation.reconnecting && !presentation.paused && !stopping) {
+                            } else if (guide == null && !presentation.reconnecting && !presentation.paused && !stopping) {
                                 Text(if (busy) "음성이 인식되면 자막이 여기에 표시됩니다."
                                     else "두 화면의 경계선을 끌어 크기를 조절하세요",
                                     style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
@@ -265,7 +288,22 @@ fun CaptionScreen(
                             textAlign = TextAlign.Center)
                     }
                 }
-                if (!reviewOnly && !showStopInHeader) {
+                if (retryLive || silent) {
+                    Row(Modifier.widthIn(max = 600.dp).fillMaxWidth()
+                        .padding(horizontal = sideInset, vertical = if (compact) 4.dp else 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (!showStopInHeader) {
+                            OutlinedButton(onClick = onStop, modifier = Modifier.heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp)) { Text(stopLabel) }
+                        }
+                        Button(onClick = { if (retryLive) onReconnect() else showDetails = true },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text(if (retryLive) "다시 연결" else "소리 확인", textAlign = TextAlign.Center)
+                        }
+                    }
+                } else if (!reviewOnly && !showStopInHeader) {
                     val actionModifier = Modifier.widthIn(max = 600.dp).fillMaxWidth()
                         .padding(horizontal = sideInset, vertical = if (compact) 6.dp else 12.dp)
                         .heightIn(min = 52.dp)

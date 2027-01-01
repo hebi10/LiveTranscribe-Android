@@ -12,7 +12,9 @@ The Android app sends consented audio or recognized comic text to the operator's
 | OkHttp | HTTPS and secure WebSocket connections to the operator's relay |
 | Google ML Kit Text Recognition for Latin, Japanese and Chinese scripts | Bundled on-device OCR for comic pages and selected images. Images stay on the device. |
 | Google Mobile Ads SDK (Next-Gen) and User Messaging Platform | Home banner and ad consent management |
-| Google Play Billing and Play Integrity | Ad-removal subscriptions and purchase verification. Translation does not require Play attestation. |
+| Google Play Billing and Play Integrity | Existing ad-removal subscriptions and verification. The gated time-pack checkout uses Play Billing and server purchase verification. |
+| AndroidX Credentials, Google Identity and Firebase Authentication | Google sign-in and reauthentication when time metering is enabled |
+| Firebase Admin SDK, Cloud Firestore client, Google Auth and cryptography | Optional server-side identity checks, transactional usage records, Play authorization and protected deletion retries |
 | Google Play In-App Updates | App update availability and installation prompts |
 
 See the [Android dependencies](app/build.gradle.kts), [relay dependencies](server/requirements-free-relay.txt) and [privacy audit](PRIVACY_AUDIT.md). Retain the applicable copyright notices and license terms for the components distributed in each build, including transitive dependencies.

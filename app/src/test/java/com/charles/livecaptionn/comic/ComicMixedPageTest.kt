@@ -81,6 +81,36 @@ class ComicMixedPageTest {
         assertEquals(listOf(ja, en, han), result)
     }
 
+    @Test fun aSeparateChineseBalloonCanCorrectItsJapaneseReadingWithoutChangingItsNeighbours() = runTest {
+        val wronglyRead = ComicBlock("火車来年！", 380, 710, 590, 762)
+        val name = ComicBlock("手紙", 540, 1120, 680, 1170)
+        val chinese = wronglyRead.copy(text = "火车来了！")
+        val detected = readComicPage("auto", 1080, 1920, detailed = false) { language, zoom ->
+            check(!zoom)
+            when (language) {
+                "ja" -> listOf(en, ja, wronglyRead, name)
+                "zh" -> listOf(chinese, name.copy(text = "手纸"), ja.copy(text = "你好吗"))
+                else -> listOf(en)
+            }
+        }
+        assertEquals(listOf(ja, en, chinese, name), detected)
+        val sent = mutableMapOf<String, List<String>>()
+        ComicTranslation("auto") { lang, texts ->
+            sent[lang] = texts
+            texts.map { "번역" }
+        }.run(detected) {}
+        assertEquals(listOf(chinese.text), sent["zh"])
+        assertEquals(listOf(ja.text, name.text), sent["ja"])
+        assertEquals(listOf(en.text), sent["en"])
+    }
+
+    @Test fun distinctSimplifiedCharactersBeatTheNextBalloonsKana() {
+        for (text in listOf("火车来了！", "在那边！", "我在车站", "门开了")) {
+            assertEquals(text, "zh", comicLanguage(text, hasKana = true, previousJapanese = true))
+        }
+        assertEquals("ja", comicLanguage("東京駅", hasKana = true, previousJapanese = false))
+    }
+
     @Test fun automaticRoutingRetainsAChineseLineAlongsideJapaneseAndEnglish() = runTest {
         val calls = mutableListOf<String>()
         val service = ComicTranslation("auto") { lang, texts ->

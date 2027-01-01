@@ -15,7 +15,6 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.CoroutineContext
 import androidx.core.content.ContextCompat
 import com.charles.livecaptionn.settings.AudioSource
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +27,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 
 /** Captures PCM for the active, consented relay session. */
 internal class StreamingSttEngine(
@@ -40,6 +38,8 @@ internal class StreamingSttEngine(
     private val onError: (String?) -> Unit = {},
     private val onHint: (String?) -> Unit = {},
     private val cloud: CloudSpeechPipeline,
+    private val onSilentPause: (() -> Unit)? = null,
+    private val onPlaybackReady: () -> Unit = {},
 ) : SpeechEngine {
 
     private val statusMutable = MutableStateFlow(RecognitionStatus.IDLE)
@@ -125,10 +125,17 @@ internal class StreamingSttEngine(
             check(localRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                 "오디오 캡처를 시작하지 못했습니다. 다시 시작해 주세요."
             }
+            cloud.diagnostics?.captureStarted()
+            val input = CaptureAudioInput(
+                ByteArray(CHUNK_BYTES), captureContext, audioSource, cloud, metered = onSilentPause != null,
+                readAvailable = { localRecord.read(it, 0, it.size, AudioRecord.READ_NON_BLOCKING) },
+                readLive = { bytes, size -> localRecord.read(bytes, 0, size) }
+            )
             val stopWatching = watchDefaultNetwork(cloud)
             try {
-                captureLoop(localRecord, resumeGenerationAtStart)
+                captureLoop(input, resumeGenerationAtStart)
             } finally {
+                input.reset()
                 stopWatching?.invoke()
             }
         } catch (t: CancellationException) {
@@ -148,21 +155,19 @@ internal class StreamingSttEngine(
     }
 
     private suspend fun captureLoop(
-        record: AudioRecord,
+        input: CaptureAudioInput,
         resumeGenerationAtStart: Long
     ) {
-        val buffer = ByteArray(CHUNK_BYTES) // Maximum read, including online transcription.
+        val buffer = input.buffer
         val playbackSignal = if (audioSource == AudioSource.SYSTEM) PlaybackSignalWatchdog(signals::hint) else null
         val audioBoundary = CaptureAudioBoundary(signals, resumeGenerationAtStart) {
             playbackSignal?.reset()
+            input.reset()
         }
-        val captureContext = currentCoroutineContext()
 
         while (currentCoroutineContext().isActive) {
             signals.fatalError?.let { throw IllegalStateException(it) }
-            if (!audioBoundary.prepareRead {
-                    discardPendingAudio(record, buffer, captureContext)
-                }) {
+            if (!audioBoundary.prepareRead(input::discardPendingAudio)) {
                 if (signals.paused) signals.awaitResumeOrDrain() else delay(10)
                 continue
             }
@@ -170,7 +175,7 @@ internal class StreamingSttEngine(
             if (!cloud.isReady) {
                 playbackSignal?.reset()
                 signals.connecting()
-                val ready = cloud.awaitReady(
+                val ready = input.awaitReady(
                     networkAvailable = ::hasInternetConnection,
                     captureAllowed = ::hasCapturePermission,
                     onRecovering = signals::hint
@@ -179,15 +184,12 @@ internal class StreamingSttEngine(
                     delay(20)
                     continue
                 }
-                // The recorder may have buffered sound while the remote session was opening.
-                while (!discardPendingAudio(record, buffer, captureContext)) {
-                    if (signals.paused || !cloud.isReady) break
-                }
                 if (!audioBoundary.acceptRead() || !cloud.isReady) continue
                 signals.ready(listening = false)
+                if (playbackSignal != null) onPlaybackReady()
             }
 
-            val read = record.read(buffer, 0, cloud.captureBytes(audioSource))
+            val read = input.read()
             currentCoroutineContext().ensureActive()
             signals.fatalError?.let { throw IllegalStateException(it) }
             cloud.diagnostics?.captureRead(read)
@@ -196,34 +198,29 @@ internal class StreamingSttEngine(
                 throw IllegalStateException("오디오 읽기에 실패했습니다 ($read). 오디오 소스를 확인하고 다시 시작해 주세요.")
             }
             if (!audioBoundary.acceptRead() || !cloud.isReady) continue
-            val avgAbs = averageAbsAmplitude(buffer, read)
-            playbackSignal?.observe(hasSignal = avgAbs > 0, nowMs = SystemClock.elapsedRealtime())
+            val now = SystemClock.elapsedRealtime()
+            playbackSignal?.observe(hasSignal = hasAudioSamples(buffer, read), nowMs = now)
+            when (input.decision(read, now)) {
+                AudioDecision.PAUSE -> {
+                    val generation = audioBoundary.generation
+                    withContext(Dispatchers.Main.immediate) {
+                        if (signals.accepts(generation) && cloud.isReady) onSilentPause?.invoke()
+                    }
+                    continue
+                }
+                AudioDecision.HOLD -> {
+                    if (read == 0) delay(10)
+                    continue
+                }
+                AudioDecision.SEND -> Unit
+            }
             if (read == 0) {
                 delay(10)
                 continue
             }
 
-            val isSilent = avgAbs < SILENCE_AVERAGE_ABS_THRESHOLD
-            if (cloud.offerPcm(buffer, read)) {
-                if (!isSilent) cloud.diagnostics?.signalSent()
-                signals.listening()
-            }
+            if (cloud.offerPcm(buffer, read)) signals.listening()
         }
-    }
-
-    private fun discardPendingAudio(
-        record: AudioRecord,
-        buffer: ByteArray,
-        captureContext: CoroutineContext
-    ): Boolean {
-        repeat(32) {
-            captureContext.ensureActive()
-            val read = record.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
-            captureContext.ensureActive()
-            if (read < 0) throw IllegalStateException("일시정지 오디오를 비우지 못했습니다 ($read). 다시 시작해 주세요.")
-            if (read == 0) return true
-        }
-        return false
     }
 
     private fun watchDefaultNetwork(pipeline: CloudSpeechPipeline): (() -> Unit)? {
@@ -317,22 +314,5 @@ internal class StreamingSttEngine(
     companion object {
         private const val SAMPLE_RATE = 16_000
         private const val CHUNK_BYTES = 3200
-        private const val SILENCE_AVERAGE_ABS_THRESHOLD = 120
-
-        private fun averageAbsAmplitude(pcmData: ByteArray, length: Int): Int {
-            var sum = 0L
-            var samples = 0
-            var i = 0
-            val end = minOf(length, pcmData.size) - 1
-            while (i < end) {
-                val low = pcmData[i].toInt() and 0xFF
-                val high = pcmData[i + 1].toInt()
-                val sample = (high shl 8) or low
-                sum += abs(sample)
-                samples += 1
-                i += 2
-            }
-            return if (samples == 0) 0 else (sum / samples).toInt()
-        }
     }
 }

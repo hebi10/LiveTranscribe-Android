@@ -26,6 +26,9 @@ import android.view.WindowManager.LayoutParams
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
+/** Page counts only. No source text, translated text or coordinates are retained here. */
+internal data class ComicLayoutCounts(val requested: Int = 0, val placed: Int = 0, val truncated: Int = 0)
+
 /** One drawing surface per projection session. The reader underneath owns every gesture. */
 internal class ComicOverlay(context: Context) {
     private val display = checkNotNull(context.getSystemService(DisplayManager::class.java)
@@ -43,13 +46,16 @@ internal class ComicOverlay(context: Context) {
             display.getRealSize(this)
         }
     }
-    private val renderer = ComicRenderer(screen, windowContext.resources.displayMetrics.density) { size ->
+    private val renderer = ComicRenderer(screen, windowContext.resources.displayMetrics.density,
+        translucentWindow = Build.VERSION.SDK_INT >= 31) { size ->
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size.toFloat(), windowContext.resources.displayMetrics)
     }
     private val layer = LetteringView(windowContext, renderer)
     private var attached = false
     private var closed = false
     private var mask = emptyList<Rect>()
+    var lastLayout = ComicLayoutCounts()
+        private set
 
     /** Includes padding and any displacement, in the capture's coordinate space. */
     val covered: List<Rect> get() = mask
@@ -67,13 +73,18 @@ internal class ComicOverlay(context: Context) {
         val top = height / 8
         val notice = ComicBlock(message, inset, top, width - inset, top + minOf(width, height) / 16, dark = true)
         show(listOf(notice), width, height)
+        lastLayout = ComicLayoutCounts()
     }
 
     fun show(blocks: List<ComicBlock>, frameWidth: Int, frameHeight: Int) {
         if (closed) return
         val appearing = layer.letters.isEmpty()
         val letters = renderer.arrange(blocks, frameWidth, frameHeight)
-        if (letters.isEmpty()) return hide()
+        if (letters.isEmpty()) {
+            hide()
+            lastLayout = ComicLayoutCounts(requested = blocks.size)
+            return
+        }
 
         prepare()
         mask = letters.flatMap { it.backdrop.captureMasks(it.box) }.mapNotNull { box ->
@@ -84,6 +95,7 @@ internal class ComicOverlay(context: Context) {
         layer.letters = letters
         layer.visibility = View.VISIBLE
         layer.invalidate()
+        lastLayout = ComicLayoutCounts(blocks.size, letters.size, letters.count { it.truncated })
         if (appearing) {
             layer.animate().cancel()
             layer.alpha = 0f
@@ -93,6 +105,7 @@ internal class ComicOverlay(context: Context) {
 
     fun hide() {
         mask = emptyList()
+        lastLayout = ComicLayoutCounts()
         layer.letters = emptyList()
         layer.animate().cancel()
         layer.visibility = View.INVISIBLE
@@ -162,11 +175,7 @@ internal class ComicImageLayout(val width: Int, val height: Int, translated: Lis
     private val renderer = ComicRenderer(Point(width, height), density) { size -> size * density }
     private val arranged = renderer.arrange(translated, width, height).also { require(it.isNotEmpty()) }
     private val margin = minOf((8 * density).roundToInt(), (width - 1) / 2)
-    private val overflow = arranged.filter { letter ->
-        val layout = letter.layout
-        letter.clipped || layout.height > letter.box.height ||
-            (0 until layout.lineCount).any { layout.getEllipsisCount(it) > 0 || layout.getLineWidth(it) > letter.box.width }
-    }
+    private val overflow = arranged.filter { it.truncated }
     private val letters = if (overflow.isEmpty()) arranged else {
         val references = overflow.withIndex().associate { (index, letter) -> letter to index + 1 }
         arranged.map { letter ->
@@ -196,6 +205,7 @@ internal class ComicImageLayout(val width: Int, val height: Int, translated: Lis
 private class ComicRenderer(
     private val screen: Point,
     private val density: Float,
+    private val translucentWindow: Boolean = false,
     private val sp: (Int) -> Float,
 ) {
     private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -293,9 +303,31 @@ private class ComicRenderer(
             drawBackground(canvas, box, source)
             canvas.translate(box.left + (box.width - layout.width) / 2f,
                 box.top + (box.height - layout.height) / 2f)
-            layout.draw(canvas)
+            drawLettering(canvas, layout, source.dark)
             canvas.restoreToCount(saved)
         }
+    }
+
+    private fun drawLettering(canvas: Canvas, layout: StaticLayout, dark: Boolean) {
+        if (!translucentWindow) {
+            layout.draw(canvas)
+            return
+        }
+
+        // Window alpha must let gestures through. Keep the paper tone outside the
+        // glyphs, but give their edges maximum contrast even on grey or tinted paper.
+        val paint = layout.paint
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.style = Paint.Style.STROKE
+        paint.color = if (dark) Color.BLACK else Color.WHITE
+        paint.strokeWidth = minOf(4f * density, 0.28f * paint.textSize)
+        layout.draw(canvas)
+
+        // A small increase in stroke weight keeps the counters in small Hangul open.
+        paint.style = Paint.Style.FILL_AND_STROKE
+        paint.color = if (dark) Color.WHITE else Color.BLACK
+        paint.strokeWidth = 0.02f * paint.textSize
+        layout.draw(canvas)
     }
 
     private fun drawBackground(canvas: Canvas, box: ComicBox, source: ComicBlock) {
@@ -308,7 +340,10 @@ private class ComicRenderer(
 private data class Lettering(
     val box: ComicBox, val layout: StaticLayout, val source: ComicBlock, val backdrop: ComicBox,
     val clipped: Boolean,
-)
+) {
+    val truncated: Boolean get() = clipped || layout.height > box.height ||
+        (0 until layout.lineCount).any { layout.getEllipsisCount(it) > 0 || layout.getLineWidth(it) > box.width }
+}
 
 private class LetteringView(context: Context, private val renderer: ComicRenderer) : View(context) {
     var letters = emptyList<Lettering>()

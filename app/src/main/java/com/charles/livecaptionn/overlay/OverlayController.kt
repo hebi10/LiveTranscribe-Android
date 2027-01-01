@@ -54,7 +54,7 @@ class OverlayController(
     private val onToggleMinimize: () -> Unit,
     private val onAcceptLanguageSuggestion: (String) -> Unit,
     private val onDismissLanguageSuggestion: (String) -> Unit,
-    private val onReconnect: () -> Unit = {},
+    private val onReconnect: (Long) -> Unit = {},
     private val uiStrings: () -> UiStrings = { UiStrings.EMPTY }
 ) {
     // A service context does not track the configuration of the overlay's display area.
@@ -62,7 +62,7 @@ class OverlayController(
     private val wm = this.context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var density = this.context.resources.displayMetrics.density
     private var root: FrameLayout? = null
-    private var normalHeader: LinearLayout? = null
+    private var normalHeader: FrameLayout? = null
     private var minimizedHeader: LinearLayout? = null
     private var minimizedPauseButton: PopupActionButton? = null
     private var minimizedCloseButton: PopupActionButton? = null
@@ -169,19 +169,18 @@ class OverlayController(
             setPadding(0, 0, 0, 0)
             layoutParams = FrameLayout.LayoutParams(-1, -1)
         }
-        val header = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            minimumHeight = dp(48)
-            gravity = Gravity.CENTER_HORIZONTAL
+        // Share the top row with the grip so showing Help won't shift the subtitle.
+        val header = FrameLayout(context).apply {
+            minimumHeight = dp(OverlayChromeMetrics.TOUCH_DP)
             layoutParams = LinearLayout.LayoutParams(-1, -2)
-            setPadding(dp(8), dp(8), dp(8), 0)
+            setPadding(dp(8), 0, dp(8), 0)
             setOnTouchListener(DragTouchListener())
         }
         normalHeader = header
         grip = View(context).apply {
             background = flatBackground(0x66FFFFFF).apply { cornerRadius = dp(2).toFloat() }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(4))
+            layoutParams = gripLayout()
         }
         statusText = OverlayStatusView(context).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -212,8 +211,9 @@ class OverlayController(
             }
         }
         pauseButton = PopupActionButton(context, "일시정지", uiStrings()["Pause captioning"],
-            primary = true, weight = 1.3f, onClick = onPauseResume)
-        menuButton = PopupActionButton(context, "메뉴", uiStrings()["Expand controls"], onClick = ::toggleControls).apply {
+            primary = true, compact = true, weight = 1.3f, onClick = onPauseResume)
+        menuButton = PopupActionButton(context, "메뉴", uiStrings()["Expand controls"],
+            compact = true, onClick = ::toggleControls).apply {
             setAction("메뉴", uiStrings()["Expand controls"], R.drawable.ic_overlay_expand)
         }
         val resizeHandle = makeButton(R.drawable.ic_overlay_resize, "끌어서 자막 창 크기 조절") {
@@ -236,7 +236,9 @@ class OverlayController(
             visibility = View.GONE
         }
         reconnectButton = PopupActionButton(context, "다시 연결", "자막 다시 연결",
-            weight = 0.8f, onClick = onReconnect).also { it.view.visibility = View.GONE }
+            weight = 0.8f, onClick = {
+                latestUi?.takeIf { it.canReconnect }?.let { onReconnect(it.reconnectRevision) }
+            }).also { it.view.visibility = View.GONE }
         header.addView(grip)
         header.addView(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -246,13 +248,13 @@ class OverlayController(
             addView(reconnectButton?.view)
             addView(latestAction)
             addView(speechHelpButton)
-        }, LinearLayout.LayoutParams(-1, -2))
+        }, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL))
         compactBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             // The menu label can auto-size when it changes. Align button bounds, not text baselines.
             isBaselineAligned = false
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), 0, dp(6), dp(2))
+            setPadding(dp(6), 0, dp(6), 0)
             addView(pauseButton?.view)
             addView(menuButton?.view)
             addView(resizeHandle)
@@ -369,17 +371,16 @@ class OverlayController(
             addView(translatedText)
             addView(chatContainer)
         }
-        body = ScrollView(context).apply {
+        body = object : ScrollView(context) {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelPendingScroll()
+                return super.dispatchTouchEvent(event)
+            }
+        }.apply {
             addView(scrollContent)
             layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
             isFillViewport = true
             isVerticalScrollBarEnabled = true
-            setOnTouchListener { _, event ->
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                    cancelPendingScroll()
-                }
-                false
-            }
             setOnScrollChangeListener { _, _, _, _, _ ->
                 if (pendingViewport == null && latestUi?.minimized != true) {
                     followingLatest = isAtBottom()
@@ -484,7 +485,7 @@ class OverlayController(
         speechHelpButton?.visibility = if (offerHelp) View.VISIBLE else View.GONE
         setButton(speechHelpButton, android.R.drawable.ic_menu_help,
             if (speechHelpOpen) "음성 인식 도움말 닫기" else "음성 인식 도움말")
-        val detail = if (speechHelpOpen) "영상의 음량을 확인하세요. 일부 앱은 소리 캡처를 허용하지 않습니다."
+        val detail = if (speechHelpOpen) com.charles.livecaptionn.speech.PLAYBACK_HELP
             else overlayNoticeDetail(ui).orEmpty()
         val suggestionVisibilityChanged = previous != null && ui.controlsExpanded && !ui.minimized &&
             (previous.suggestedLanguageCode != null) != (ui.suggestedLanguageCode != null)
@@ -512,9 +513,22 @@ class OverlayController(
         reconnectButton?.view?.visibility = if (ui.canReconnect) View.VISIBLE else View.GONE
         remainingTime?.apply {
             val minutes = ui.remainingMinutes
-            if (minutes != null && minutes != previous?.remainingMinutes) {
-                text = "${minutes}분 남음"
-                contentDescription = "자동 종료까지 ${minutes}분 남음"
+            if (minutes != null && (minutes != previous?.remainingMinutes || ui.meteredTimes != previous?.meteredTimes)) {
+                text = ui.meteredTimes?.replace(" · ", "\n") ?: "${minutes}분 남음"
+                contentDescription = ui.meteredTimes ?: "자동 종료까지 ${minutes}분 남음"
+            }
+        }
+        if (ui.minimized) {
+            val label = when {
+                ui.meteredTimes == null -> "이동"
+                ui.isPaused -> "정지됨"
+                ui.stopping || ui.canReconnect || overlayStatusLabel(ui) == RECOVERING_STATUS -> "대기"
+                else -> "사용 중"
+            }
+            moveHandle?.apply {
+                text = label
+                contentDescription = if (ui.meteredTimes == null) "자막 창 이동" else
+                    "자막 창 이동, $label, ${ui.meteredTimes}"
             }
         }
         statusDetail?.apply {
@@ -527,7 +541,7 @@ class OverlayController(
         statusInformation?.apply {
             // Keep time available in the menu when a notice occupies the compact header.
             val information = if (ui.remainingMinutes != null && showsOverlayNotice(ui)) {
-                listOfNotNull("자동 종료까지 ${ui.remainingMinutes}분 남음", ui.information).joinToString("\n")
+                listOfNotNull(ui.meteredTimes ?: "자동 종료까지 ${ui.remainingMinutes}분 남음", ui.information).joinToString("\n")
             } else ui.information.orEmpty()
             setTextColor(withAlpha(theme.textRgb, 200))
             setTypefaceIfChanged(this, font.typeface)
@@ -608,10 +622,12 @@ class OverlayController(
         val display = computeOverlayTextDisplay(ui).let {
             when {
                 it.translatedText != "…" || ui.messages.isNotEmpty() -> it
+                overlayStatusLabel(ui) == DELAYED_STATUS -> it.copy(
+                    translatedText = "소리는 감지됐어요.\n다시 연결한 뒤 대사를 재생하세요.", translatedTextSizeSp = minOf(ui.textSizeSp, 15f))
                 overlayStatusLabel(ui) == NO_SPEECH_STATUS -> it.copy(
-                    translatedText = "소리가 들리면 자동으로 인식합니다", translatedTextSizeSp = minOf(ui.textSizeSp, 15f))
+                    translatedText = "영상 음량을 확인하세요\n일부 앱은 소리 캡처를 막습니다", translatedTextSizeSp = minOf(ui.textSizeSp, 15f))
                 ui.isPaused -> it.copy(translatedText = "재개를 누르면 다시 듣습니다")
-                showsOverlayNotice(ui) -> it.copy(translatedText = "")
+                ui.playbackGuide != null || showsOverlayNotice(ui) -> it.copy(translatedText = "")
                 ui.stableCaptions -> it.copy(translatedText = s["Captions appear in short speech segments"])
                 else -> it
             }
@@ -871,10 +887,10 @@ class OverlayController(
         val container = frame.getChildAt(0) as? LinearLayout ?: return
         (container.foreground as? GradientDrawable)?.setStroke(dp(1), OverlayColors.BORDER)
         minimizedHeader?.layoutParams?.height = dp(OverlayChromeMetrics.MINIMIZED_HEIGHT_DP)
-        normalHeader?.minimumHeight = dp(48)
-        normalHeader?.setPadding(dp(8), dp(8), dp(8), 0)
-        compactBar?.setPadding(dp(6), 0, dp(6), dp(2))
-        grip?.layoutParams = LinearLayout.LayoutParams(dp(36), dp(4))
+        normalHeader?.minimumHeight = dp(OverlayChromeMetrics.TOUCH_DP)
+        normalHeader?.setPadding(dp(8), 0, dp(8), 0)
+        compactBar?.setPadding(dp(6), 0, dp(6), 0)
+        grip?.layoutParams = gripLayout()
         minimizedHeader?.setPadding(dp(8), 0, dp(8), 0)
         statusText?.apply {
             minimumHeight = dp(36)
@@ -928,6 +944,9 @@ class OverlayController(
     private fun setTypefaceIfChanged(view: TextView, typeface: Typeface) {
         if (view.typeface != typeface) view.typeface = typeface
     }
+
+    private fun gripLayout() = FrameLayout.LayoutParams(dp(32), dp(3), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+        .apply { topMargin = dp(5) }
 
     private fun makeButton(resId: Int, key: String, onClick: () -> Unit) = ImageButton(context).apply {
         setImageResource(resId)

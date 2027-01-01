@@ -84,7 +84,7 @@ class UiGap07FinalCaptureTest {
         }
 
         awaitVisibleHome(name)
-        compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed()
+        compose.onNodeWithText("바로번역").assertIsDisplayed()
         compose.onNodeWithText("자막 시작").assertIsDisplayed()
 
         // App theme defaults to DARK; toggling Android night mode alone is not a UI theme test.
@@ -100,7 +100,7 @@ class UiGap07FinalCaptureTest {
         compose.onNodeWithContentDescription("뒤로 가기").performClick()
         // A node with a full accessibility label can still show an ellipsis on a 320dp display.
         val titleLayouts = mutableListOf<TextLayoutResult>()
-        compose.onNodeWithText("실시간 영상 번역")
+        compose.onNodeWithText("바로번역")
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(titleLayouts) }
         assertTrue("The complete app title must be visible in $name", titleLayouts.isNotEmpty() &&
             titleLayouts.all { layout ->
@@ -239,7 +239,7 @@ class UiGap07FinalCaptureTest {
                 )
             }
             compose.waitUntil(timeoutMillis = 10_000) {
-                runCatching { compose.onNodeWithText("실시간 영상 번역").assertIsDisplayed() }.isSuccess
+                runCatching { compose.onNodeWithText("바로번역").assertIsDisplayed() }.isSuccess
             }
             compose.onNodeWithText("자막 시작").assertIsDisplayed()
         }
@@ -287,7 +287,7 @@ class UiGap07FinalCaptureTest {
                 readShell("input keyevent KEYCODE_WAKEUP")
             }
         }
-        val title = compose.onNodeWithText("실시간 영상 번역")
+        val title = compose.onNodeWithText("바로번역")
         var focused = false
         var visible = false
         do {

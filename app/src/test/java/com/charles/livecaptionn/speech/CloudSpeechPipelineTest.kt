@@ -219,6 +219,41 @@ class CloudSpeechPipelineTest {
         assertTrue(draftsCleared > 0)
     }
 
+    @Test fun onlyMeteredAccountExhaustionClaimsThatTimeRanOut() {
+        assertTrue(cloudErrorMessage("time_exhausted", metered = true).contains("모두 사용"))
+        assertFalse(cloudErrorMessage("time_exhausted").contains("모두 사용"))
+        assertFalse(cloudErrorMessage("quota", metered = true).contains("모두 사용"))
+        assertFalse(cloudErrorMessage("quota").contains("시간"))
+        assertTrue(cloudErrorMessage("busy", metered = true).contains("다른 작업"))
+        assertEquals(cloudErrorMessage("server"), cloudErrorMessage("server", metered = true))
+    }
+
+    @Test fun aRepeatedEmptyResponseDoesNotTriggerAnAutomaticRetry() = scope.runTest {
+        val link = connected()
+        link.send(CloudCaptionEvent.Error("audio_wait"))
+        assertFalse(pipeline.isReady)
+        assertFalse(pipeline.retryIfDelayed())
+        assertTrue(cloudErrorMessage("audio_wait", metered = true).contains("1분"))
+    }
+
+    @Test fun aProtectedFirstCaptionTimeoutIsTerminalAndOnlyItsNoticePromisesNoDebit() = scope.runTest {
+        val link = connected()
+        capture(8_100)
+        link.send(CloudCaptionEvent.Error("no_caption"))
+        assertFalse(pipeline.isReady)
+        assertFalse(pipeline.retryIfDelayed())
+        assertFalse(pipeline.awaitReady())
+        assertEquals(1, links.size)
+        assertTrue(errors.single().contains("첫 자막"))
+        assertFalse(errors.single().contains("차감"))
+        val message = cloudErrorMessage("no_caption", metered = true)
+        assertTrue(message.contains("첫 자막"))
+        assertTrue(message.contains("이번 연결 시간은 차감되지 않았습니다"))
+        for (code in listOf("connection", "server", "quota", "time_exhausted", "upstream")) {
+            assertFalse(cloudErrorMessage(code, metered = true).contains("차감"))
+        }
+    }
+
     @Test fun terminalErrorsGiveRecoveryActionsWithoutAskingUsersForCredentials() = scope.runTest {
         val ready = async(start = CoroutineStart.UNDISPATCHED) { pipeline.awaitReady() }
         links.single().send(CloudCaptionEvent.Error("quota"))
@@ -726,8 +761,63 @@ class CloudSpeechPipelineTest {
         pipeline.abort()
     }
 
+    @Test fun quietFirstSignalStartsOneDeadlineAndOnlyTextClearsIt() = scope.runTest {
+        val link = connected()
+        capture(12_000, silent = true)
+        val quiet = ByteArray(640) { if (it % 2 == 0) 239.toByte() else 0 }
+        fun send() = assertTrue(pipeline.offerPcm(quiet, quiet.size))
+        send()
+        repeat(399) { testScheduler.advanceTimeBy(20); send() }
+        link.send(CloudCaptionEvent.Delta(" ", null))
+        assertTrue(stalls.isEmpty())
+        testScheduler.advanceTimeBy(20)
+        send()
+        assertEquals(listOf(true), stalls)
+        capture(22_000)
+        assertEquals(listOf(true), stalls)
+        assertFalse(link.aborted)
+        link.caption("작은 목소리!", "null")
+        assertEquals(listOf(true, false), stalls)
+        assertFalse(pipeline.retryIfDelayed())
+        pipeline.abort()
+    }
+
+    @Test fun shortGapsDoNotRestartFirstCaptionWaitAndManualRetryDropsTheOldLink() = scope.runTest {
+        val link = connected()
+        val originalId = requireNotNull(pipeline.readyConnectionId)
+        repeat(3) { capture(1_000); capture(2_000, silent = true) }
+        assertEquals(listOf(true), stalls)
+        assertFalse(link.aborted)
+        assertTrue(pipeline.retryIfDelayed())
+        assertFalse(pipeline.retryIfDelayed())
+        assertNull(pipeline.readyConnectionId)
+        val fresh = connected()
+        assertNotEquals(originalId, requireNotNull(pipeline.readyConnectionId))
+        assertEquals(0, fresh.frames)
+        link.send(CloudCaptionEvent.Error("no_caption"))
+        capture(8_020)
+        link.caption("이전 연결!", "null")
+        assertEquals(listOf(true, false, true), stalls)
+        fresh.caption("현재 연결!", "null")
+        assertEquals(listOf(true, false, true, false), stalls)
+        assertEquals(listOf("현재 연결!"), messages)
+        pipeline.abort()
+    }
+
+    @Test fun longSilenceAfterBriefNoiseNeverAsksForReconnect() = scope.runTest {
+        connected()
+        capture(1_000)
+        capture(12_000, silent = true)
+        assertTrue(stalls.isEmpty())
+        assertFalse(pipeline.retryIfDelayed())
+        capture(1_000)
+        assertTrue(stalls.isEmpty())
+        pipeline.abort()
+    }
+
     @Test fun aLongResponseGapWarnsOnlyForSustainedSignalAndNeverRestartsAutomatically() = scope.runTest {
         val link = connected()
+        link.caption("첫 문장!", "null")
         capture(22_000, silent = true)
         repeat(8) {
             capture(200)

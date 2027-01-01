@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.charles.livecaptionn.LiveCaptionApp
+import com.charles.livecaptionn.monetization.TimeWallet
 import com.charles.livecaptionn.comic.ComicSession
 import com.charles.livecaptionn.comic.ComicStopReason
 import com.charles.livecaptionn.comic.ComicImageProgress
@@ -58,6 +59,7 @@ private const val COMIC_UNAVAILABLE = "번역 서버가 설정되지 않았습�
 internal fun ComicScreen(
     modifier: Modifier, ui: MainUiState, busy: Boolean, openOverlaySettings: () -> Unit,
     images: ComicImages, imageState: ComicImageProgress,
+    guideTarget: Boolean?, onGuideHandled: () -> Unit, onWallet: () -> Unit,
 ) {
     val context = LocalContext.current
     val app = (context.applicationContext as LiveCaptionApp).container
@@ -73,11 +75,20 @@ internal fun ComicScreen(
     var consentedDuration by rememberSaveable { mutableStateOf(ui.settings.duration) }
     var requestPending by rememberSaveable { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    val wallet by TimeWallet.state.collectAsStateWithLifecycle()
+    val blocked = translationBlock(TimeWallet.enabled, wallet.signedIn, wallet.seconds, wallet.images,
+        imageMode, savedRetry = imageState.partial > 0)
     val canChange = !session.active && !imageState.running && !busy && !requestPending
     val button = Modifier.fillMaxWidth().heightIn(min = 54.dp)
     val colors = MaterialTheme.colorScheme
     val scroll = rememberScrollState()
 
+    LaunchedEffect(guideTarget) {
+        if (guideTarget != null) {
+            if (canChange) imageMode = guideTarget
+            onGuideHandled()
+        }
+    }
     LaunchedEffect(imageMode, imageState.end) {
         if (!session.active) scroll.scrollTo(0)
     }
@@ -105,6 +116,7 @@ internal fun ComicScreen(
             busy || ComicSession.active || images.running -> "다른 번역을 종료한 뒤 다시 시작해 주세요."
             !Settings.canDrawOverlays(context) -> "다른 앱 위에 표시 권한이 필요합니다."
             !app.cloudCaptionClient.isAvailable -> COMIC_UNAVAILABLE
+            blocked != null || TimeWallet.enabled && wallet.busy -> "내 시간에서 계정을 확인한 뒤 다시 시작해 주세요."
             else -> {
                 ComicSession.start(context, source, consentedDuration, grant, book)
                 ""
@@ -119,6 +131,12 @@ internal fun ComicScreen(
                 HomeChoices(listOf(false to "화면 번역", true to "이미지 번역"), imageMode, canChange) {
                     imageMode = it
                     message = ""
+                }
+                if (TimeWallet.enabled && wallet.signedIn) {
+                    TextButton(onClick = onWallet, enabled = canChange, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (imageMode) "오늘 남은 이미지 ${wallet.remainingImages} · 내 시간"
+                            else "남은 시간 ${wallet.remainingTime} · 내 시간")
+                    }
                 }
                 if (imageMode) {
                     ComicImageStatus(imageState, canChange, pickImages)
@@ -139,7 +157,7 @@ internal fun ComicScreen(
                     message = ""
                 }
                 if (source == RecognitionLanguages.AUTO) {
-                    Text("말풍선마다 일본어·영어·중국어를 구분합니다. 한자 위나 옆의 작은 발음 표기는 본문과 분리해 읽습니다.",
+                    Text("말풍선마다 일본어·영어·중국어를 구분합니다. 한자 위나 옆의 작은 발음 표기는 본문과 분리해 읽습니다. 언어를 잘못 읽으면 위에서 원문 언어를 직접 고르세요.",
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 } else {
                     Text("선택한 언어의 대사만 읽습니다. 영어가 함께 나오면 자동을 선택하세요.",
@@ -160,7 +178,7 @@ internal fun ComicScreen(
                         Text("만화 앱을 전체 화면으로 열어 주세요.", fontWeight = FontWeight.Bold)
                         Text("스크롤을 멈추면 한국어가 말풍선에 표시됩니다. 번역문 위에서도 페이지를 넘기거나 확대할 수 있습니다.",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("버블을 누르면 사용 시간과 번역 메뉴가 보입니다. 끌었다 놓으면 가까운 화면 가장자리에 붙습니다.",
+                        Text("버블을 눌러 시간과 메뉴를 확인하세요. 경고 표시가 뜨면 메뉴에서 이유를 확인할 수 있어요. 끌어 놓으면 가장자리에 붙습니다.",
                             style = MaterialTheme.typography.bodyMedium)
                         Text("빠진 말풍선은 메뉴의 영역 다시 읽기를 누르고 손가락으로 둘러싸세요. 한 번 누르면 선택이 취소됩니다.",
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
@@ -178,6 +196,9 @@ internal fun ComicScreen(
                     }
                     session.active -> OutlinedButton(onClick = { ComicSession.stop(context) }, modifier = button) {
                         Text("만화 번역 종료")
+                    }
+                    blocked != null -> Button(onClick = onWallet, enabled = canChange, modifier = button) {
+                        Text(if (wallet.signedIn) blocked else "Google 로그인 · 첫 로그인 10분 무료")
                     }
                     imageMode && !imageState.selected -> Button(
                         onClick = pickImages, enabled = canChange, modifier = button
@@ -215,6 +236,10 @@ internal fun ComicScreen(
                 } else {
                     Text("만화 앱 하나만 공유해 주세요. 전체 화면을 선택하면 다른 앱과 알림에 있는 글자도 읽힐 수 있습니다.")
                 }
+                if (TimeWallet.enabled) {
+                    Text(if (imageMode) "저장에 성공한 원본만 한 장씩 차감합니다. 하루 5장으로 한국 시간 자정에 갱신되며, 충전 시간은 그대로 남습니다."
+                        else "첫 번역 성공 후 읽는 시간도 차감됩니다. 일시정지하면 차감이 멈춥니다. 화면 변화가 60초 동안 없으면 자동으로 일시정지합니다.")
+                }
                 Text(COMIC_NOTICE)
                 Text("앱 번역 서버에는 설치 식별자와 요청 식별자도 보냅니다. 화면과 이미지 파일은 보내지 않습니다.")
                 Text("문자 인식에는 Google ML Kit를 사용합니다. 기기와 앱 정보, 처리 시간 등 진단 정보가 Google로 전송될 수 있습니다.")
@@ -228,6 +253,10 @@ internal fun ComicScreen(
         confirmButton = {
             TextButton(onClick = {
                 confirm = false
+                if (!canChange || blocked != null || TimeWallet.enabled && wallet.busy) {
+                    message = "계정과 사용 가능량을 확인한 뒤 다시 시작해 주세요."
+                    return@TextButton
+                }
                 if (imageMode) {
                     message = if (canChange && images.start(source, consentedDuration)) ""
                         else "번역 설정을 확인하고 다시 시작해 주세요."
@@ -264,13 +293,15 @@ private fun ComicImageStatus(state: ComicImageProgress, canChange: Boolean, pick
     }
     if (state.running || state.end != null || state.results.isNotEmpty()) Text(state.summary, style = MaterialTheme.typography.bodyMedium)
     val detail = when (state.end) {
+        ImageEnd.QUOTA -> "오늘 남은 이미지 번역 한도를 확인해 주세요."
+        ImageEnd.SETTLEMENT -> "이미지 사용량을 확인하지 못해 멈췄습니다. 연결과 잔여 한도를 확인해 주세요."
         ImageEnd.AUTH -> "번역 요청이 거부되었습니다. 잠시 후 다시 시도하세요."
         ImageEnd.BUSY -> "온라인 요청이 많습니다. 잠시 후 다시 시도하세요."
         ImageEnd.STORAGE -> "저장 공간과 사진 저장 설정을 확인하세요."
         ImageEnd.ENGINE -> "이 기기에서 문자 인식이나 번역을 시작할 수 없습니다."
         ImageEnd.CANCELLED -> "중단하기 전에 저장한 이미지는 그대로 남습니다."
-        ImageEnd.EXPIRED -> "설정한 번역 시간이 끝났습니다. 저장된 이미지는 갤러리에 남습니다."
-        ImageEnd.COMPLETE -> if (state.saved > 0) "갤러리의 LiveTranscribe 앨범에서 확인하세요."
+        ImageEnd.EXPIRED -> "자동 종료 시간이 지났습니다. 저장된 이미지는 갤러리에 남습니다."
+        ImageEnd.COMPLETE -> if (state.saved > 0) "갤러리의 LiveTranscribe 앨범에서 저장된 이미지와 빠진 대사가 없는지 확인하세요."
             else if (state.retryPages.isEmpty()) "이름이나 약어만 있어 원문을 유지했습니다. 새 이미지를 저장하지 않았습니다."
             else "저장한 이미지가 없습니다. 원문 언어와 이미지 상태를 확인하세요."
         null -> "말풍선에 한국어를 입혀 갤러리의 LiveTranscribe 앨범에 한 장씩 저장합니다. 화면 공유는 필요하지 않습니다."

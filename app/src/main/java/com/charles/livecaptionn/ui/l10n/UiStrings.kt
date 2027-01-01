@@ -47,7 +47,7 @@ class UiStrings(private val map: Map<String, String> = emptyMap()) {
 
 /** Source keys still used by the local UI and overlay. No remote localization. */
 object UiStringCatalog {
-    const val appName = "실시간 영상 번역"
+    const val appName = "바로번역"
     val ALL: List<String> = listOf(
         appName,
         "Transcript History",

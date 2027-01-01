@@ -1,6 +1,8 @@
 # 무료 온라인 자막과 만화 번역 중계
 
-영상 자막과 만화 번역은 운영자 서버에서만 OpenAI에 연결합니다. Android 앱은 사용자에게 API 키를 요구하지 않고, 중계는 Google Play 설치·계정·기기 판정을 요청하지 않습니다. 사용료는 운영자가 부담합니다. 광고 제거 구독의 구매 검증은 별도 서비스에서 처리합니다.
+기본 무료 모드에서는 영상 자막과 만화 번역이 운영자 서버에서만 OpenAI에 연결됩니다. Android 앱은 사용자에게 API 키를 요구하지 않고, 중계는 Google Play 설치·계정·기기 판정을 요청하지 않습니다. 사용료는 운영자가 부담합니다. 광고 제거 구독의 구매 검증은 별도 서비스에서 처리합니다.
+
+[계정별 정산 모드](TIME_WALLET.md)는 별도 승인 후 활성화할 수 있습니다. 이 경우 아래 번역 요청에도 인증이 필요합니다. 기존 운영자 비용 상한은 정산 모드에서도 유지됩니다.
 
 **배포 순서**
 
@@ -27,7 +29,7 @@ python -m venv ..\live-relay-venv
 
 ## 운영 준비
 
-1. 중계 이미지에는 `server/Dockerfile.relay`, `free_relay.py`, `free_protocol.py`, `comic_protocol.py`, `requirements-free-relay.txt`만 준비합니다. 다른 Dockerfile과 구매 검증 모듈은 중계에 필요하지 않습니다.
+1. 중계 이미지에는 `server/Dockerfile.relay`, `free_relay.py`, `free_protocol.py`, `comic_protocol.py`, `time_backend.py`, `time_wallet.py`, `requirements-free-relay.txt`를 준비합니다. 광고 제거 구독의 구매 검증 모듈은 중계에 필요하지 않습니다.
 2. `OPENAI_API_KEY`는 서버 실행 환경에만 비밀 관리 서비스를 통해 주입합니다. 앱, Gradle, 저장소, 이미지, 시작 명령에 키를 넣지 않습니다. 실시간 전사·번역과 만화 번역의 모델 접근 권한과 비용 한도를 별도로 점검합니다.
 3. 중계는 **인스턴스 1개, 프로세스 1개**로 운영합니다. 재시작하면 메모리에 보관하는 연결권, 중복 방지 기록과 사용량이 초기화됩니다. 여러 인스턴스나 리비전을 운영하려면 공유 저장소에 원자적으로 사용량과 연결권을 기록하는 처리가 먼저 필요합니다.
 4. 외부 요청은 HTTPS와 WSS로만 받습니다. 격리된 내부망에서 필요한 경우 `RELAY_BIND`와 `PORT`를 지정합니다. 프록시에서 WebSocket 업그레이드와 최대 26 KiB 프레임을 지원하고 IP별 요청·연결 수와 헤더 수신 시간을 제한합니다.

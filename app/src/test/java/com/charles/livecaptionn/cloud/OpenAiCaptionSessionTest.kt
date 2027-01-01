@@ -15,6 +15,35 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class OpenAiCaptionSessionTest {
+    @Test fun onlyExplicitRelayNoCaptionProtectsTheCurrentConnection() {
+        for (task in CloudCaptionTask.entries) {
+            val diagnostic = CaptionConnectionDiagnostics { 0L }
+            val provider = FakeProvider(task = task, diagnostics = diagnostic)
+            provider.ready()
+            assertTrue(provider.session.offerPcm(ByteArray(3_200) { 5 }))
+            provider.message("""{"type":"error","error":{"code":"relay_no_caption"}}""")
+            assertEquals(CloudCaptionEvent.Error("no_caption"), provider.events.last())
+            assertEquals("no_caption", provider.session.failureCode)
+            assertEquals("no_caption", diagnostic.lastFailure?.reason)
+            assertFalse(provider.session.offerPcm(ByteArray(3_200)))
+        }
+    }
+
+    @Test fun repeatedNoCaptionAttemptsHaveAnExplicitTerminalWaitHint() {
+        val provider = FakeProvider()
+        provider.ready()
+        provider.message("""{"type":"error","error":{"code":"relay_audio_wait"}}""")
+        assertEquals(CloudCaptionEvent.Error("audio_wait"), provider.events.last())
+        assertEquals("audio_wait", provider.session.failureCode)
+    }
+
+    @Test fun accountExhaustionIsNotLostDuringTheTicketHandshake() {
+        val provider = FakeProvider()
+        provider.session.start()
+        provider.disconnect(captionHandshakeError(402))
+        assertEquals(CloudCaptionEvent.Error("time_exhausted"), provider.events.single())
+    }
+
     @Test fun relayRejectionDoesNotSuggestPlayRepair() {
         val diagnostic = CaptionConnectionDiagnostics { 0L }
         val provider = FakeProvider(diagnostics = diagnostic)
@@ -25,6 +54,86 @@ class OpenAiCaptionSessionTest {
         val message = com.charles.livecaptionn.speech.cloudErrorMessage("auth")
         assertFalse(message.contains("API 키"))
         assertFalse(message.contains("Play"))
+    }
+
+    @Test
+    fun firstCaptionStagesStayOnTheCurrentConnectionIncludingOriginalText() {
+        var now = 0L
+        val diagnostic = CaptionConnectionDiagnostics { now }
+        diagnostic.consentGranted()
+        now = 20L
+        diagnostic.projectionGranted()
+        now = 30L
+        diagnostic.captureStarted()
+        now = 50L
+        val provider = FakeProvider(diagnostics = diagnostic, task = CloudCaptionTask.TRANSCRIBE)
+        provider.session.start()
+        now = 100L
+        provider.open()
+        now = 160L
+        provider.acceptConfiguration()
+        now = 250L
+        diagnostic.captureRead(3200)
+        diagnostic.signalRead()
+        now = 260L
+        assertTrue(provider.session.offerPcm(ByteArray(3200) { 5 }))
+        diagnostic.signalSent()
+        repeat(6) { assertTrue(provider.session.offerPcm(ByteArray(3200))) }
+        now = 900L
+        provider.message("""{"type":"input_audio_buffer.committed","item_id":"x"}""")
+        assertEquals(null, diagnostic.onTranslationDrawn)
+        now = 1050L
+        provider.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"x","transcript":"quiet"}""")
+        now = 1070L
+        val oldDraw = requireNotNull(diagnostic.onTranslationDrawn)
+        oldDraw()
+        val timing = diagnostic.timing
+        assertEquals(30L, timing.consentToCaptureMs)
+        assertEquals(10L, timing.projectionToCaptureMs)
+        assertEquals(20L, timing.captureToConnectionMs)
+        assertEquals(110L, timing.readyMs)
+        assertEquals(200L, timing.firstInputMs)
+        assertEquals(210L, timing.firstAcceptedMs)
+        assertEquals(1_000L, timing.firstResponseMs)
+        assertEquals(1_020L, timing.firstDrawMs)
+        assertFalse(timing.toString().contains("quiet"))
+        provider.session.abort()
+        diagnostic.begin()
+        oldDraw()
+        assertEquals(timing.generation + 1, diagnostic.timing.generation)
+        assertEquals(null, diagnostic.timing.firstInputMs)
+        assertEquals(null, diagnostic.timing.firstResponseMs)
+        assertEquals(null, diagnostic.timing.firstDrawMs)
+
+        // A subsequent microphone session never inherits screen-sharing permission timing.
+        now = 2_000L
+        diagnostic.consentGranted()
+        now += 80L
+        diagnostic.captureStarted()
+        diagnostic.begin()
+        assertEquals(80L, diagnostic.timing.consentToCaptureMs)
+        assertEquals(null, diagnostic.timing.projectionToCaptureMs)
+    }
+
+    @Test
+    fun blankResponseDoesNotStartOrFinishFirstCaptionTiming() {
+        var now = 0L
+        val diagnostic = CaptionConnectionDiagnostics { now }
+        val provider = FakeProvider(diagnostics = diagnostic)
+        provider.ready()
+        assertTrue(provider.session.offerPcm(ByteArray(1280) { 1 }))
+        diagnostic.signalSent()
+        now = 125L
+        provider.message("""{"type":"session.output_transcript.delta","delta":"  "}""")
+        assertEquals(null, diagnostic.onTranslationDrawn)
+        assertEquals(null, diagnostic.timing.firstSignalToDeltaMs)
+        now = 300L
+        provider.message("""{"type":"session.output_transcript.delta","delta":"도착"}""")
+        now = 450L
+        requireNotNull(diagnostic.onTranslationDrawn).invoke()
+        assertEquals(300L, diagnostic.timing.firstSignalToDeltaMs)
+        assertEquals(listOf(150L), diagnostic.timing.renderMs)
+        provider.session.abort()
     }
 
     @Test
@@ -168,7 +277,7 @@ class OpenAiCaptionSessionTest {
 
     @Test
     fun firstClassifiedFailureSurvivesLateSocketShutdown() {
-        for (code in listOf("server", "connection", "backpressure", "auth", "quota", "config", "upstream")) {
+        for (code in listOf("server", "connection", "backpressure", "auth", "quota", "busy", "config", "upstream")) {
             val provider = FakeProvider()
             provider.ready()
             provider.disconnect(code)
@@ -226,6 +335,32 @@ class OpenAiCaptionSessionTest {
         assertTrue(provider.canceled)
         assertEquals(listOf("session.update"), provider.messageTypes())
         assertEquals(listOf(CloudCaptionEvent.Ready), provider.events)
+    }
+
+    @Test
+    fun translationWaitsForTheLastDeltaAfterPlaybackStopsButRejectsNewAudio() = runTest {
+        val provider = FakeProvider(StandardTestDispatcher(testScheduler))
+        provider.ready()
+        assertTrue(provider.session.offerPcm(ByteArray(3_200) { 2 }))
+        val done = async(start = CoroutineStart.UNDISPATCHED) { provider.session.finish() }
+        testScheduler.advanceTimeBy(7_300)
+        assertFalse(done.isCompleted)
+        assertFalse(provider.session.offerPcm(ByteArray(3_200)))
+        provider.message("""{"type":"session.output_transcript.delta","delta":"끝."}""")
+        provider.message("""{"type":"session.closed"}""")
+        assertTrue(done.await())
+        assertTrue(provider.events.any { it is CloudCaptionEvent.Delta && it.text == "끝." })
+        assertEquals(CloudCaptionEvent.Closed, provider.events.last())
+    }
+
+    @Test
+    fun completedPlaybackStillFailsWhenTheServerNeverConfirmsClose() = runTest {
+        val provider = FakeProvider(StandardTestDispatcher(testScheduler))
+        provider.ready()
+        assertTrue(provider.session.offerPcm(ByteArray(3_200) { 2 }))
+        assertFalse(provider.session.finish())
+        assertEquals(10_000L, testScheduler.currentTime)
+        assertTrue(provider.canceled)
     }
 
     @Test
@@ -291,11 +426,12 @@ class OpenAiCaptionSessionTest {
     private class FakeProvider(
         timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
         diagnostics: CaptionConnectionDiagnostics? = null,
+        task: CloudCaptionTask = CloudCaptionTask.TRANSLATE,
     ) : OpenAiSocket {
         private lateinit var listener: OpenAiSocketListener
         private val writes = mutableListOf<String>()
         val events = mutableListOf<CloudCaptionEvent>()
-        val session = OpenAiCaptionSession(CloudCaptionTask.TRANSLATE, "auto", connect = {
+        val session = OpenAiCaptionSession(task, "auto", connect = {
             listener = it
             OpenAiConnection.Connected(this)
         }, onEvent = events::add, timerDispatcher = timerDispatcher, diagnostics = diagnostics)

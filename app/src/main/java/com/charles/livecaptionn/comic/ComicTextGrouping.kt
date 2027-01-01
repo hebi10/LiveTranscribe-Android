@@ -21,6 +21,9 @@ internal class ComicReadStats {
     var excluded = 0
     var enlarged = false
     var balloons = 0
+    var recoveryAreas = 0
+    var recognizerCalls = 0
+    val acceptedLines get() = lines - small - excluded
 }
 
 private const val AUTO = RecognitionLanguages.AUTO
@@ -34,6 +37,7 @@ internal fun groupComicText(
     stats: ComicReadStats? = null,
     enlarged: Boolean = false,
     fullPage: Boolean = false,
+    primaryEnlarged: Boolean = false,
 ): List<ComicBlock> {
     if (width <= 0 || height <= 0) return emptyList()
     // Count the final set of candidates once, even if a specialist pass ran.
@@ -57,10 +61,14 @@ internal fun groupComicText(
                 else stats.excluded++
             }
         }
-        if (line in annotated) block?.copy(hasFurigana = true) else block
+        if (annotated.any { it.dark == line.dark && it.containsReading(line) }) {
+            block?.copy(hasFurigana = true)
+        } else block
     }
-    val regular = clean(lines, false)
-    val extra = clean(extraLines, enlarged).sortedByDescending { it.text.length }
+    val regular = clean(lines, primaryEnlarged)
+    val enlargedLines = clean(extraLines, enlarged)
+    val extra = (if (source == AUTO) enlargedLines.withoutKanaConflicts(regular) else enlargedLines)
+        .sortedByDescending { it.text.length }
     val candidates = mergeComicReadings(regular, extra, preferComplete = true).sortedByDescending { it.text.length }
     val distinct = mutableListOf<ComicBlock>()
     for (line in candidates) {
@@ -69,14 +77,14 @@ internal fun groupComicText(
     // Classify each line once. Keep embedded names and acronyms in the surrounding sentence.
     val result = if (source == AUTO) {
         val (latin, cjk) = distinct.partition { scriptOf(it.text) == "en" }
-        cjk.balloons("ja") + latin.balloons("en")
+        cjk.balloons("ja", separateLanguages = true) + latin.balloons("en")
     } else distinct.balloons(source)
     return result.filterNot { isPrivateOrChrome(it.text) }.sortedBy { it.top }.also {
         stats?.balloons = it.size
     }
 }
 
-private fun List<ComicBlock>.balloons(source: String): List<ComicBlock> {
+private fun List<ComicBlock>.balloons(source: String, separateLanguages: Boolean = false): List<ComicBlock> {
     // A single CJK character can be a fragment of either writing direction. Try a
     // column first, then pass unpaired square characters back to horizontal rows.
     val (upright, wide) = partition { source != "en" && it.height >= it.width * .8f }
@@ -88,7 +96,8 @@ private fun List<ComicBlock>.balloons(source: String): List<ComicBlock> {
     }
     val separator = if (source == "en") " " else ""
     val rows = (wide + singles).joinAdjacent(Join.ACROSS_ROW, separator)
-    val balloons = columns.joinAdjacent(Join.COLUMNS) + rows.joinAdjacent(Join.ROWS, separator)
+    val balloons = columns.joinAdjacent(Join.COLUMNS, separateLanguages = separateLanguages) +
+        rows.joinAdjacent(Join.ROWS, separator, separateLanguages)
     return balloons.sortedBy { it.top }.filter { block ->
         val letters = block.text.count { it.matchesSource(source) || it.matchesSource("en") }
         val single = source != "en" && block.text.length == 1 && letters == 1 &&
@@ -125,10 +134,19 @@ private fun furiganaPairs(
 ): Map<ComicBlock, ComicBlock> {
     if (parts.size < 2) return emptyMap()
     val bases = parts.filter { part ->
-        part.text.any { it.matchesSource("zh") } && part.text.none { it in CHINESE_MARKERS }
+        part.text.any { it.matchesSource("zh") } && !part.text.hasChineseCue()
     }
     if (bases.isEmpty()) return emptyMap()
-    val runs = if (inline) bases.joinAdjacent(Join.DOWN_COLUMN).joinAdjacent(Join.ACROSS_ROW) else bases
+    val runs = if (inline) {
+        bases.joinAdjacent(Join.DOWN_COLUMN).joinAdjacent(Join.ACROSS_ROW)
+    } else {
+        // ML Kit can split the base into individual characters while keeping
+        // one reading across the entire name. Compare against both geometries.
+        val glyphs = bases.filter { it.text.trim().length == 1 }
+        if (glyphs.size < 2) bases else bases +
+            glyphs.joinAdjacent(Join.DOWN_COLUMN).filter { it.text.length > 1 } +
+            glyphs.joinAdjacent(Join.ACROSS_ROW).filter { it.text.length > 1 }
+    }
     val pairs = mutableMapOf<ComicBlock, ComicBlock>()
     for (part in parts) {
         val kana = part.text.filterNot(Char::isWhitespace)
@@ -233,10 +251,14 @@ internal fun scriptOf(text: String): String? = when {
     else -> null
 }
 
-private const val CHINESE_MARKERS = "你您这们吗么说还对过为开见听让从给问谁经该时发"
+// Include simplified forms that the Japanese recognizer may substitute on mixed pages.
+private const val CHINESE_MARKERS = "你您这们吗么说还对过为开见听让从给问谁经该时发车边门马鸟气龙风书话电东动头长爱妳們嗎這麼"
+// Traditional characters shared with Japanese only disambiguate in context.
+private fun String.hasChineseCue() = any { it in CHINESE_MARKERS } || "謝謝" in this || "沒關係" in this
+
 internal fun comicLanguage(text: String, hasKana: Boolean, previousJapanese: Boolean): String? {
     val script = scriptOf(text)
-    if (script != "zh" || text.any { it in CHINESE_MARKERS }) return script
+    if (script != "zh" || text.hasChineseCue()) return script
     // A single short ambiguous label can follow a confirmed Japanese page.
     return if (hasKana || previousJapanese && text.count { it.matchesSource("zh") } <= 3) "ja" else "zh"
 }
@@ -304,13 +326,15 @@ private fun String.keepsNumbersFrom(old: String): Boolean {
     return values(this) == values(old)
 }
 
+private const val NEGATIONS = "不沒没無无勿別别非"
+
 /** Allow Latin spacing fixes and Han spelling corrections without dropping a clause. */
 internal fun ComicBlock.keepsDialogue(old: ComicBlock, language: String): Boolean {
     if (!text.keepsNumbersFrom(old.text)) return false
     val before = old.text.filter(Char::isLetterOrDigit)
     val after = text.filter(Char::isLetterOrDigit)
     if (language == "en") return after.contains(before, ignoreCase = true)
-    return after.length >= before.length && before.none { it in "不沒没無无勿別别非" && it !in after }
+    return after.length >= before.length && before.none { it in NEGATIONS && it !in after }
 }
 
 /** Two reads can disagree on spelling. Match by location, never text alone. */
@@ -339,14 +363,51 @@ internal fun mergeComicReadings(primary: List<ComicBlock>, extra: List<ComicBloc
     return combined.sortedBy { it.top }
 }
 
+/** Apply the same rule to specialist scans and enlarged crops in original coordinates. */
+internal fun List<ComicBlock>.withoutKanaConflicts(primary: List<ComicBlock>): List<ComicBlock> {
+    if (isEmpty()) return this
+    val japanese = primary.filter { it.hasFurigana || scriptOf(it.text) == "ja" }
+    if (japanese.isEmpty()) return this
+    return filterNot { alternative ->
+        !alternative.hasFurigana && scriptOf(alternative.text) != "ja" &&
+            japanese.any { it.sharesLineArea(alternative) }
+    }
+}
+
+/** Both boxes must cover most of each other. A fragment inside a larger line is not enough. */
+private fun ComicBlock.sharesLineArea(other: ComicBlock): Boolean {
+    val w = minOf(right, other.right) - maxOf(left, other.left)
+    val h = minOf(bottom, other.bottom) - maxOf(top, other.top)
+    return w > 0 && h > 0 && w * h >= .6f * maxOf(width * height, other.width * other.height)
+}
+
 internal fun ComicBlock.overlapsReading(other: ComicBlock): Boolean {
     val w = minOf(right, other.right) - maxOf(left, other.left)
     val h = minOf(bottom, other.bottom) - maxOf(top, other.top)
     return w > 0 && h > 0 && w * h >= .75f * minOf(width * height, other.width * other.height)
 }
 
-private fun ComicBlock.containsReading(other: ComicBlock) =
-    overlapsReading(other) && text.contains(other.text, ignoreCase = true)
+/** A different Han glyph in an otherwise identical vertical reading. */
+internal fun ComicBlock.disputedRubyGlyph(other: ComicBlock): Int? {
+    if (!hasFurigana || !isTall || !other.isTall || dark != other.dark || !sharesLineArea(other) ||
+        text.length < 2 || text.length != other.text.length) return null
+    val i = text.indices.singleOrNull { text[it] != other.text[it] } ?: return null
+    return i.takeIf { text[i].matchesSource("zh") && other.text[i].matchesSource("zh") &&
+        text[i] !in NEGATIONS && other.text[i] !in NEGATIONS }
+}
+
+private fun ComicBlock.containsReading(other: ComicBlock): Boolean {
+    if (overlapsReading(other)) return text.contains(other.text, ignoreCase = true)
+    // A second detection of one vertical kanji sometimes includes the ruby
+    // to its right. Only relax the overlap at that character's own position.
+    if (!hasFurigana || !isTall || text.length < 2 || dark != other.dark ||
+        other.text.length != 1 || !other.text[0].matchesSource("zh") ||
+        other.top < top || other.bottom > bottom || other.right <= right ||
+        right - maxOf(left, other.left) < other.width * (2f / 3f)) return false
+    val center = (other.top + other.bottom) / 2
+    val slot = (center - top) * text.length / height
+    return text.getOrNull(slot) == other.text[0]
+}
 
 // Distances scale with the shorter font dimension. Compare consecutive lines,
 // never the accumulated union, so a long row cannot pull in another balloon.
@@ -375,10 +436,23 @@ private fun Join.adjacent(a: ComicBlock, b: ComicBlock): Boolean {
     val overlap = if (down) minOf(a.right, b.right) - maxOf(a.left, b.left)
         else minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
     val length = if (down) minOf(a.width, b.width) else minOf(a.height, b.height)
+    // A handwritten glyph can drift sideways between two upright runs.
+    // Require close spacing and similar widths before relaxing alignment.
+    if (this == Join.DOWN_COLUMN && (a.isTall || b.isTall) &&
+        (a.text.length == 1 || b.text.length == 1) && gap in 0..size / 4 &&
+        maxOf(sizeA, sizeB) <= size * 1.2f && overlap >= length * .55f) return true
     return overlap >= length * if (this == Join.COLUMNS || this == Join.ROWS) .4f else .65f
 }
 
-private fun List<ComicBlock>.joinAdjacent(join: Join, separator: String = ""): List<ComicBlock> {
+private fun ComicBlock.conflictsWith(other: ComicBlock): Boolean {
+    fun ComicBlock.isJapanese() = hasFurigana || scriptOf(text) == "ja"
+    fun ComicBlock.isChinese() = !hasFurigana && scriptOf(text) == "zh" && text.hasChineseCue()
+    return isJapanese() && other.isChinese() || isChinese() && other.isJapanese()
+}
+
+private fun List<ComicBlock>.joinAdjacent(
+    join: Join, separator: String = "", separateLanguages: Boolean = false,
+): List<ComicBlock> {
     val ordered = sortedBy {
         when (join) {
             Join.COLUMNS -> -it.right
@@ -388,7 +462,9 @@ private fun List<ComicBlock>.joinAdjacent(join: Join, separator: String = ""): L
     }
     val groups = mutableListOf<MutableList<ComicBlock>>()
     for (line in ordered) {
-        val group = groups.lastOrNull { join.adjacent(it.last(), line) }
+        val group = groups.lastOrNull {
+            join.adjacent(it.last(), line) && (!separateLanguages || it.none { prior -> prior.conflictsWith(line) })
+        }
         if (group == null) groups.add(mutableListOf(line)) else group.add(line)
     }
     return groups.map { group ->

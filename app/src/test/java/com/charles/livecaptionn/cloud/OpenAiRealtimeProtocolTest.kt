@@ -111,6 +111,75 @@ class OpenAiRealtimeProtocolTest {
     }
 
     @Test
+    fun firstContinuousRecognitionCommitsBeforeTheFirstCaptionWarning() {
+        for (amplitude in listOf(239, 500)) {
+            val protocol = ready(CloudCaptionTask.TRANSCRIBE)
+            val sound = samples(*IntArray(1600) { amplitude })
+            val silence = ByteArray(sound.size)
+            // One entirely silent 12 s window, then another 3 s of leading silence.
+            repeat(150) {
+                assertFalse("input_audio_buffer.commit" in protocol.offerPcm(silence, silence.size).types())
+            }
+            val committedAt = mutableListOf<Int>()
+            repeat(170) { tick ->
+                if ("input_audio_buffer.commit" in protocol.offerPcm(sound, sound.size).types()) {
+                    committedAt += (tick + 1) * 100
+                }
+            }
+            // Only the first turn is shortened. Preserve the later 12 s limit.
+            assertEquals("amplitude $amplitude", listOf(5_000, 17_000), committedAt)
+        }
+    }
+
+    @Test
+    fun naturalFirstBoundaryKeepsLaterTurnsLongAndTranslationNeverCommits() {
+        val protocol = ready(CloudCaptionTask.TRANSCRIBE)
+        val sound = samples(*IntArray(1600) { 500 })
+        val silence = ByteArray(sound.size)
+        repeat(10) { protocol.offerPcm(sound, sound.size) }
+        repeat(5) { protocol.offerPcm(silence, silence.size) }
+        assertTrue("input_audio_buffer.commit" in protocol.offerPcm(silence, silence.size).types())
+        val translation = ready(CloudCaptionTask.TRANSLATE)
+        repeat(119) {
+            assertFalse("input_audio_buffer.commit" in protocol.offerPcm(sound, sound.size).types())
+            assertEquals(listOf("session.input_audio_buffer.append"), translation.offerPcm(sound, sound.size).types())
+        }
+        assertTrue("input_audio_buffer.commit" in protocol.offerPcm(sound, sound.size).types())
+    }
+
+    @Test
+    fun quietRecognitionCommitsOnceInTheSilentTailBeforeAutomaticPause() {
+        for (amplitude in listOf(239, 240, 241)) {
+            val protocol = ready(CloudCaptionTask.TRANSCRIBE)
+            val audio = com.charles.livecaptionn.speech.MeteredAudio()
+            val sound = ByteArray(3200) { if (it % 2 == 0) amplitude.toByte() else 0 }
+            val silence = ByteArray(3200)
+            var commits = 0
+            repeat(111) { tick ->
+                val bytes = if (tick < 10) sound else silence
+                val decision = audio.read(bytes, bytes.size, tick * 100L)
+                if (tick == 110) {
+                    assertEquals(com.charles.livecaptionn.speech.AudioDecision.PAUSE, decision)
+                } else {
+                    assertEquals(com.charles.livecaptionn.speech.AudioDecision.SEND, decision)
+                    commits += protocol.offerPcm(bytes, bytes.size).types().count { it == "input_audio_buffer.commit" }
+                }
+            }
+            assertEquals("amplitude $amplitude", 1, commits)
+        }
+    }
+
+    @Test
+    fun quietContinuousNoiseDoesNotTriggerFrequentRecognitionCommits() {
+        val protocol = ready(CloudCaptionTask.TRANSCRIBE)
+        val noise = ByteArray(3200) { if (it % 2 == 0) 70 else 0 }
+        repeat(96) {
+            val bytes = if (it % 5 == 0) noise else ByteArray(3200)
+            assertFalse("input_audio_buffer.commit" in protocol.offerPcm(bytes, bytes.size).types())
+        }
+    }
+
+    @Test
     fun protectedSilenceNeverCommitsARecognitionSegment() {
         val protocol = ready(CloudCaptionTask.TRANSCRIBE)
         val quiet = ByteArray(6400)

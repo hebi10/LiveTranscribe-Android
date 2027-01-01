@@ -5,6 +5,72 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComicTextGroupingTest {
+    @Test fun isolatedRubyChecksNeverChangeNumbersNegationOrSeveralLetters() {
+        val line = ComicBlock("円日も", 62, 55, 96, 171, hasFurigana = true)
+        fun other(text: String) = line.copy(text = text, left = 64, hasFurigana = false)
+        assertEquals(0, line.disputedRubyGlyph(other("部日も")))
+        assertEquals(0, line.disputedRubyGlyph(other("明日も")))
+        for (different in listOf("無日も", "不日も", "2日も", "先週も", "円日へ", "明日")) {
+            assertEquals(null, line.disputedRubyGlyph(other(different)))
+        }
+        assertEquals(null, line.copy(hasFurigana = false).disputedRubyGlyph(other("明日も")))
+        assertEquals(null, line.disputedRubyGlyph(other("明日も").copy(left = 120, right = 154)))
+    }
+
+    @Test fun aRepeatedKanjiWhoseBoxIncludesRubyIsRemovedOnlyAtItsOwnPosition() {
+        val body = ComicBlock("学校へ", 57, 36, 102, 184, hasFurigana = true)
+        val fragment = ComicBlock("学", 64, 54, 116, 89)
+        val repeat = fragment.copy(top = 268, bottom = 303)
+        for (source in listOf("ja", "auto")) {
+            fun group(child: ComicBlock) = groupComicText(source, 180, 360,
+                listOf(body, child, repeat), fullPage = true)
+            assertEquals(listOf(body, repeat), group(fragment))
+            val different = fragment.copy(text = "校")
+            assertEquals(listOf(body, different, repeat), group(different))
+            val dark = fragment.copy(dark = true)
+            assertEquals(listOf(body, dark, repeat), group(dark))
+        }
+    }
+
+    @Test fun verticalRubySpanningTwoSeparateKanjiIsNotSentAsDialogue() {
+        val east = ComicBlock("東", 240, 300, 280, 340, dark = true)
+        val capital = ComicBlock("京", 241, 343, 281, 383, dark = true)
+        val ending = ComicBlock("へ", 242, 386, 282, 426, dark = true)
+        val reading = ComicBlock("とうきょう", 284, 301, 298, 381, dark = true)
+        val expected = ComicBlock("東京へ", 240, 300, 282, 426, dark = true, hasFurigana = true)
+        for (source in listOf("ja", "auto")) {
+            val parts = listOf(capital, ending, east)
+            assertEquals(listOf(expected), groupComicText(source, 720, 1600, parts + reading))
+            assertEquals(listOf(expected), groupComicText(source, 720, 1600,
+                parts, listOf(reading), enlarged = true))
+            val separate = reading.copy(dark = false)
+            assertEquals(listOf(expected.copy(hasFurigana = false), separate),
+                groupComicText(source, 720, 1600, parts + separate))
+        }
+    }
+
+    @Test fun shortStaggeredKanaStayInTheirHandLetteredColumn() {
+        val head = ComicBlock("大丈", 510, 250, 550, 331)
+        val middle = ComicBlock("夫", 527, 334, 567, 374)
+        val end = ComicBlock("だよ", 510, 377, 550, 459)
+        val separate = ComicBlock("うん", 549, 469, 589, 551)
+        assertEquals(listOf(ComicBlock("大丈夫だよ", 510, 250, 567, 459), separate),
+            groupComicText("ja", 720, 1600, listOf(middle, head, separate, end)))
+    }
+
+    @Test fun adjacentTraditionalChineseAndJapaneseColumnsKeepTheirLanguages() {
+        val ja = ComicBlock("行こう", 460, 300, 498, 410)
+        val zh = ComicBlock("你們好嗎", 410, 305, 448, 460)
+        val en = ComicBlock("Wait!", 198, 712, 299, 745)
+        val result = groupComicText("auto", 720, 1600, listOf(zh, en, ja))
+        assertEquals(listOf(ja, zh, en), result)
+        for (traditional in listOf("我們走", "真的嗎", "謝謝", "沒關係", "這是什麼")) {
+            assertEquals(traditional, "zh", comicLanguage(traditional, hasKana = true, previousJapanese = true))
+        }
+        assertEquals("ja", comicLanguage("東京駅", hasKana = true, previousJapanese = false))
+        assertEquals("ja", comicLanguage("給食", hasKana = true, previousJapanese = false))
+    }
+
     @Test fun mixedOcrLineDropsOnlyRubySymbolsAndKeepsTheNameAndFollowingKana() {
         val line = ComicBlock("東とう京きょうへ", 200, 281, 320, 340)
         val parts = listOf(

@@ -105,8 +105,19 @@ internal fun dragBubble(button: View, dx: Int, dy: Int, cancel: Boolean = false)
         assertEquals(listOf(start[0] + dx, start[1] + dy), button.screenPosition())
     }
     send(if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, dx, dy)
-    test.waitForIdleSync()
-    test.uiAutomation.waitForIdle(300, 5000)
+    // Accessibility event silence can precede the last animator frame. These gestures
+    // cross the midpoint, so the return action appears only after the new side commits.
+    val returnAction = if (dx < 0) R.id.overlay_move_right else R.id.overlay_move_left
+    val deadline = SystemClock.uptimeMillis() + 5_000L
+    var settled = false
+    do {
+        test.runOnMainSync {
+            settled = if (cancel) button.screenPosition() == start
+                else button.createAccessibilityNodeInfo().actionList.any { it.id == returnAction }
+        }
+        if (!settled) SystemClock.sleep(32)
+    } while (!settled && SystemClock.uptimeMillis() < deadline)
+    assertTrue("Bubble never settled after drag ($dx, $dy), cancel=$cancel", settled)
     test.waitForIdleSync()
 }
 
@@ -455,12 +466,20 @@ class OverlayWindowCaptureTest {
                     it.text.toString() == "이제 산을 넘어갑니다."
                 })
                 assertEquals(null, visibleOverlayAction("번역 중"))
+                controller!!.update(active.copy(statusDetail = CAPTION_RESPONSE_WAIT, canReconnect = true,
+                    originalText = "", translatedText = "", messages = emptyList()))
+            }
+            capture(statuses, "popup-empty-response.png")
+            activity.scenario.onActivity {
+                val retry = requireNotNull(visibleOverlayAction("자막 다시 연결"))
+                assertFullyVisible(retry.rootView, "소리는 감지됐어요.\n다시 연결한 뒤 대사를 재생하세요.")
                 controller!!.update(active.copy(statusDetail = CAPTION_RESPONSE_WAIT, canReconnect = true))
             }
             instrumentation.waitForIdleSync()
             activity.scenario.onActivity {
                 val retry = requireNotNull(visibleOverlayAction("자막 다시 연결"))
                 assertFullyVisible(retry.rootView, "다시 연결")
+                assertFullyVisible(retry.rootView, "이제 산을 넘어갑니다.")
                 requireNotNull(visibleOverlayAction("자막 응답 지연"))
                 assertEquals(0, reconnectCount)
                 assertTrue(retry.performClick())
@@ -472,7 +491,8 @@ class OverlayWindowCaptureTest {
             activity.scenario.onActivity {
                 val badge = requireNotNull(visibleOverlayAction("재생 소리 대기 중"))
                 assertFalse(badge.visibleOverlayChildren().any { it is ProgressBar })
-                val help = "영상의 음량을 확인하세요. 일부 앱은 소리 캡처를 허용하지 않습니다."
+                assertFullyVisible(badge.rootView, "이제 산을 넘어갑니다.")
+                val help = "다른 앱에서 영상을 재생해 보세요. 소리 캡처가 제한되면 자막이 나오지 않습니다."
                 assertEquals(null, visibleOverlayAction(help))
                 assertTrue(requireNotNull(visibleOverlayAction("음성 인식 도움말")).performClick())
                 requireNotNull(visibleOverlayAction(help))
@@ -482,13 +502,21 @@ class OverlayWindowCaptureTest {
                 assertEquals(null, visibleOverlayAction("재생 소리 대기 중"))
                 controller!!.update(active.copy(messages = emptyList(), statusDetail = "재생 소리 대기 중"))
                 assertTrue(badge.rootView.visibleOverlayChildren().filterIsInstance<TextView>().any {
-                    it.text.toString() == "소리가 들리면 자동으로 인식합니다"
+                    it.text.toString() == "영상 음량을 확인하세요\n일부 앱은 소리 캡처를 막습니다"
                 })
             }
             capture(statuses, "12-popup-waiting.png")
             activity.scenario.onActivity {
                 val badge = requireNotNull(visibleOverlayAction("재생 소리 대기 중"))
-                assertFullyVisible(badge.rootView, "소리가 들리면 자동으로 인식합니다")
+                assertFullyVisible(badge.rootView, "영상 음량을 확인하세요\n일부 앱은 소리 캡처를 막습니다")
+                val help = requireNotNull(visibleOverlayAction("음성 인식 도움말"))
+                val density = badge.resources.displayMetrics.density
+                val target = (48 * density).roundToInt()
+                val room = position(menuButton)[1] - position(help)[1] - help.height
+                assertTrue("Waiting caption has only $room px", room >= (72 * density).roundToInt() - 1)
+                for (action in listOf(help, menuButton, requireNotNull(visibleOverlayAction("자막 일시정지")))) {
+                    assertTrue(action.width >= target && action.height >= target)
+                }
                 prefs.value = prefs.value.copy(overlayY = Int.MAX_VALUE, overlayWidthDp = 220)
                 controller!!.update(active)
             }
@@ -549,13 +577,18 @@ class OverlayWindowCaptureTest {
                 }
                 controller!!.update(active.copy(minimized = true, stopping = true))
                 assertFalse(requireNotNull(visibleOverlayAction("자막 일시정지")).isEnabled)
-                assertFalse(requireNotNull(visibleOverlayAction("번역 종료 후 자막 창 닫기")).isEnabled)
+                val disabledStop = requireNotNull(visibleOverlayAction("번역 종료 후 자막 창 닫기"))
+                assertFalse(disabledStop.isEnabled)
+                assertFalse(disabledStop.performClick())
+                assertEquals(0, stopCount)
             }
             readShell("mkdir -p /sdcard/Download/hebi-overlay-captures")
             readShell("cp -R /sdcard/Android/data/${context.packageName}/files/overlay-captures/. " +
                 "/sdcard/Download/hebi-overlay-captures/")
+            // captureTranslationUi exports separate QA screenshots into this shared directory.
             val exported = readShell("ls -1 /sdcard/Download/hebi-overlay-captures")
-                .lineSequence().filter { it.isNotBlank() }.toSet()
+                .lineSequence().filter { it.isNotBlank() }
+                .filterNot { it.startsWith("qa-translation-") && it.endsWith(".png") }.toSet()
             assertEquals(setOf("07-popup-compact.png", "08-popup-expanded.png", "09-popup-minimized.png"), exported)
             assertFalse(File(output, "07-popup-compact.png").readBytes().contentEquals(
                 File(output, "08-popup-expanded.png").readBytes()))

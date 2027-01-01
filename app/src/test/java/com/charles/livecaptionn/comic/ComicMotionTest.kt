@@ -364,6 +364,77 @@ class ComicMotionTest {
         assertTrue(motion.current(page))
     }
 
+    @Test fun lateLineBetweenSparseSamplesHasItsOwnBoundsAndIgnoresBothMasks() {
+        val beforeMask = ComicBox(400, 300, 520, 340)
+        val afterMask = ComicBox(30, 600, 140, 650)
+        fun picture(late: Boolean) = ComicLateInk(640, 960, listOf(if (late) afterMask else beforeMask)) { y, row ->
+            row.fill(0xffffff)
+            if (late) {
+                // No 64 x 96 sample falls on one of these pixels.
+                if (y in 508..513) for (x in 220..262 step 4) row[x] = 0
+                if (y in 300..334) for (x in 400..511 step 4) row[x] = 0
+                if (y in 620..636) for (x in 44..103 step 4) row[x] = 0
+                if (y in 14..25) for (x in 44..103 step 4) row[x] = 0
+                if (y in 710..735) row.fill(0, 552, 578) // A solid blinking badge.
+            }
+        }
+        val before = picture(false)
+        assertTrue(before.changes(picture(false)).isEmpty())
+        assertEquals(listOf(ComicBox(220, 508, 262, 514)), before.changes(picture(true)))
+    }
+
+    @Test fun thinLateStrokesSurviveOnePixelOffsetsWithoutLeakingOddEdgedMasks() {
+        val mask = ComicBox(91, 31, 107, 63)
+        fun page(offset: Int?) = ComicLateInk(161, 121, listOf(mask)) { y, row ->
+            row.fill(0xffffff)
+            if (offset != null) {
+                if (y in 40..59) for (x in 20..44 step 4) row[x + offset] = 0
+                if (y - offset in 82..94 step 4) row.fill(0, 100, 141)
+                if (y in 31..62) row.fill(0, 91, 107)
+            }
+        }
+        val original = page(null)
+        for (offset in 0..1) {
+            val boxes = original.changes(page(offset))
+            assertEquals("offset $offset", listOf(ComicBox(100, 82, 142, 96), ComicBox(20, 40, 46, 60)), boxes)
+        }
+    }
+
+    @Test fun oneSupplementPerClaimEvenIfFramesStopAndNoReadOnANewPage() = runTest {
+        val motion = ComicMotion()
+        var captures = 0
+        suspend fun check(page: Long) = motion.readSupplement(page,
+            capture = { captures++; null as String? },
+            recognize = { error("No frame to read") },
+            release = { error("No frame to release") })
+        motion.update(frame, 0)
+        val page = requireNotNull(motion.claim(280))
+        assertNull(check(page))
+        assertTrue(testScheduler.currentTime in 800L..1_200L)
+        assertNull(check(page))
+        assertEquals(1, captures)
+        motion.refresh(frame, 1_500)
+        val fresh = requireNotNull(motion.claim(1_780))
+        val waiting = async { check(fresh) }
+        delay(300)
+        motion.update(moved, 2_100)
+        assertNull(waiting.await())
+        assertEquals(1, captures)
+    }
+
+    @Test fun aDelayedReadCannotPublishOrHoldItsImageAfterVisibilityChanges() = runTest {
+        val motion = ComicMotion()
+        motion.update(frame, 0)
+        val page = requireNotNull(motion.claim(280))
+        val releases = mutableListOf<String>()
+        val answer = motion.readSupplement(page, capture = { "late" }, recognize = {
+            motion.reset()
+            listOf(ComicBlock("Wait!", 100, 120, 160, 144))
+        }, release = { releases += it })
+        assertNull(answer)
+        assertEquals(listOf("late"), releases)
+    }
+
     @Test fun slowDriftAccumulatesRelativeToLastAcceptedImage() {
         val motion = ComicMotion()
         motion.update(frame, 1)

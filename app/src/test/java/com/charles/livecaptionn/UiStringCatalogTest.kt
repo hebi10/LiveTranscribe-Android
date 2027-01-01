@@ -8,7 +8,7 @@ import org.junit.Test
 
 class UiStringCatalogTest {
     @Test fun catalogIsKoreanFirst() {
-        assertEquals("실시간 영상 번역", UiStringCatalog.appName)
+        assertEquals("바로번역", UiStringCatalog.appName)
         assertTrue(UiStringCatalog.ALL.contains("Transcript History"))
     }
 

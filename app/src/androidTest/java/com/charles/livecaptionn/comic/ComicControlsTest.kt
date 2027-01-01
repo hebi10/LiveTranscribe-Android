@@ -14,6 +14,7 @@ import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.charles.livecaptionn.MainActivity
+import com.charles.livecaptionn.R
 import com.charles.livecaptionn.captureTranslationUi
 import com.charles.livecaptionn.dragBubble
 import com.charles.livecaptionn.screenPosition
@@ -38,6 +39,77 @@ class ComicControlsTest {
 
     private fun label(text: String) = root().descendants.filterIsInstance<TextView>().single { it.text.toString() == text }
 
+    @Test fun pageChangesAndFailuresDoNotUnfoldTheBubble() {
+        val context = test.targetContext
+        assertEquals("com.hebi.livetranslate.debug", context.packageName)
+        if (!Settings.canDrawOverlays(context)) {
+            ParcelFileDescriptor.AutoCloseInputStream(test.uiAutomation.executeShellCommand(
+                "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow"
+            )).bufferedReader().use { it.readText() }
+        }
+        lateinit var testPosition: List<Int>
+        val ok = ComicControlState(1_000L, 1799000L)
+        lateinit var controls: ComicControls
+        lateinit var button: View
+        activity.scenario.onActivity {
+            controls = ComicControls(context, {}, {}, {}, {}, {})
+            controls.render(ok)
+        }
+        try {
+            test.waitForIdleSync()
+            test.runOnMainSync {
+                button = requireNotNull(visibleOverlayAction("만화 번역 메뉴 열기"))
+                val original = button.screenPosition()
+                assertTrue("No accessible down action on the comic bubble",
+                    button.createAccessibilityNodeInfo().actionList.any { it.label == "버블 아래로 이동" })
+                assertTrue(button.performAccessibilityAction(R.id.overlay_move_down, null))
+                testPosition = original
+            }
+            test.waitForIdleSync()
+            test.runOnMainSync {
+                assertTrue(button.screenPosition()[1] > testPosition[1])
+                assertTrue(button.performAccessibilityAction(R.id.overlay_move_up, null))
+                requireNotNull(visibleOverlayAction("만화 번역 메뉴 열기"))
+                repeat(20) {
+                    controls.render(ok.copy(failed = true))
+                    assertFalse(label("다시 번역").isShown)
+                    controls.render(ok)
+                }
+                controls.setDialogue(listOf(ComicBlock("정상 번역", 40, 120, 500, 170)))
+                val missing = ok.copy(pageNotice = "한 줄을 읽지 못했습니다.")
+                controls.render(missing)
+                assertFalse(label("누락만 다시 읽기").isShown)
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    assertTrue(button.stateDescription.toString().contains(missing.pageNotice))
+                }
+                button.performClick()
+                assertTrue(label(missing.pageNotice).isShown)
+                assertTrue(label("빠진 말풍선은 ‘영역 다시 읽기’로 선택하세요. 언어가 틀리면 홈에서 원문 언어를 직접 고르세요.").isShown)
+                assertTrue(label("누락만 다시 읽기").isEnabled)
+                controls.render(missing.copy(pageNotice = "두 줄을 읽지 못했습니다."))
+                assertTrue(label("두 줄을 읽지 못했습니다.").isShown)
+                label("누락만 다시 읽기").performClick()
+                controls.hide()
+                controls.render(ok.copy(limited = true, failed = true))
+                controls.render(ok.copy(failed = true))
+                assertFalse(label("일시정지").isShown)
+                controls.render(ok.copy(blocked = true, paused = true))
+                assertFalse(label("공유 종료").isShown)
+                button.performClick()
+                assertTrue(label("공유 종료").isShown)
+                assertFalse(label("번역 시작").isEnabled)
+                button.performClick()
+            }
+            test.waitForIdleSync()
+            test.runOnMainSync {
+                assertEquals(button.width, root().width)
+                assertEquals(button.height, root().height)
+            }
+        } finally {
+            test.runOnMainSync { controls.close() }
+        }
+    }
+
     @Test fun onlyTheSmallToolbarAcceptsTouchesAndRetryRequiresAnActivePage() {
         val context = test.targetContext
         assertEquals("com.hebi.livetranslate.debug", context.packageName)
@@ -47,6 +119,9 @@ class ComicControlsTest {
             )).bufferedReader().use { it.readText() }
         }
         assertTrue(Settings.canDrawOverlays(context))
+        val page = test.context.assets.open("baro-train.png").use {
+            requireNotNull(android.graphics.BitmapFactory.decodeStream(it))
+        }
         var toggles = 0
         var retries = 0
         var regions = 0
@@ -62,7 +137,7 @@ class ComicControlsTest {
         }
         try {
             activity.scenario.onActivity {
-                it.showSampleFrame()
+                it.showSampleFrame().setImageBitmap(page)
                 controls.render(running)
             }
             test.waitForIdleSync()
@@ -117,6 +192,8 @@ class ComicControlsTest {
             test.runOnMainSync {
                 label("영역 다시 읽기").performClick()
                 assertEquals(1, regions)
+                assertFalse(label("일시정지").isShown)
+                assertTrue(button.performClick())
                 controls.setDialogue(listOf(ComicBlock("긴 말풍선 끝까지", 80, 100, 180, 160)))
                 label("원문 보기").performClick()
                 assertTrue(original)
@@ -128,6 +205,8 @@ class ComicControlsTest {
                 assertFalse(label("전체 번역 보기").isShown)
                 label("다시 번역").performClick()
                 assertEquals(1, retries)
+                assertFalse(label("일시정지").isShown)
+                assertTrue(button.performClick())
                 controls.render(running.copy(busy = true))
                 assertFalse(label("영역 다시 읽기").isEnabled)
                 controls.setDialogue(listOf(ComicBlock("첫 답변", 80, 100, 180, 160)))
