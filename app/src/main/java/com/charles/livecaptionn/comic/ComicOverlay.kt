@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.text.LineBreaker
@@ -46,6 +48,11 @@ internal class ComicOverlay(context: Context) {
             display.getRealSize(this)
         }
     }
+    private val windowAlpha = if (Build.VERSION.SDK_INT >= 31) {
+        // Input dispatch considers the entire window, including its transparent pixels.
+        checkNotNull(windowContext.getSystemService(InputManager::class.java)).maximumObscuringOpacityForTouch * .98f
+    } else 1f
+
     private val renderer = ComicRenderer(screen, windowContext.resources.displayMetrics.density,
         translucentWindow = Build.VERSION.SDK_INT >= 31) { size ->
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size.toFloat(), windowContext.resources.displayMetrics)
@@ -76,10 +83,19 @@ internal class ComicOverlay(context: Context) {
         lastLayout = ComicLayoutCounts()
     }
 
-    fun show(blocks: List<ComicBlock>, frameWidth: Int, frameHeight: Int) {
+    fun paper(bitmap: Bitmap, blocks: List<ComicBlock>) =
+        bitmap.comicPaper(blocks, screen, windowAlpha, renderer.padding)
+
+    fun show(
+        blocks: List<ComicBlock>, frameWidth: Int, frameHeight: Int,
+        paper: Map<ComicBox, ComicPaper> = emptyMap(),
+    ) {
         if (closed) return
         val appearing = layer.letters.isEmpty()
-        val letters = renderer.arrange(blocks, frameWidth, frameHeight)
+        val letters = renderer.arrange(blocks, frameWidth, frameHeight, paper).map { letter ->
+            val patch = paper[letter.source.bounds] ?: return@map letter
+            letter.copy(paper = patch, backdrop = patch.balloon ?: letter.backdrop)
+        }
         if (letters.isEmpty()) {
             hide()
             lastLayout = ComicLayoutCounts(requested = blocks.size)
@@ -138,11 +154,7 @@ internal class ComicOverlay(context: Context) {
         } else {
             layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
-        if (Build.VERSION.SDK_INT >= 31) {
-            // Input dispatch checks the opacity of the window, including its transparent pixels.
-            val input = checkNotNull(windowContext.getSystemService(InputManager::class.java))
-            alpha = input.maximumObscuringOpacityForTouch * 0.98f
-        }
+        alpha = windowAlpha
     }
 }
 
@@ -208,12 +220,17 @@ private class ComicRenderer(
     private val translucentWindow: Boolean = false,
     private val sp: (Int) -> Float,
 ) {
-    private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val inkPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+    }
     private val radius = 8 * density
+    val padding = (4 * density).roundToInt().coerceAtMost((minOf(screen.x, screen.y) - 1) / 2)
 
-    fun arrange(blocks: List<ComicBlock>, frameWidth: Int, frameHeight: Int): List<Lettering> {
-        val padding = (4 * density).roundToInt()
-            .coerceAtMost((minOf(screen.x, screen.y) - 1) / 2)
+    fun arrange(
+        blocks: List<ComicBlock>, frameWidth: Int, frameHeight: Int,
+        paper: Map<ComicBox, ComicPaper> = emptyMap(),
+    ): List<Lettering> {
         val dialogue = blocks.mapNotNull { block ->
             if (block.text.isBlank()) return@mapNotNull null
             val source = ComicBox(block.left, block.top, block.right, block.bottom)
@@ -223,7 +240,11 @@ private class ComicRenderer(
 
         val occupied = mutableListOf<ComicBox>()
         return dialogue.map { (block, source) ->
-            val width = source.textWidth(block.text.length, sp(15), screen.x - 2 * padding)
+            val balloon = paper[block.bounds]?.balloon
+            val available = if (balloon == null) screen.x - 2 * padding
+                else (2 * minOf((source.left + source.right) / 2 - balloon.left,
+                    balloon.right - (source.left + source.right) / 2) - 2 * padding).coerceAtLeast(source.width)
+            val width = source.textWidth(block.text.length, sp(15), available)
             val (layout, clipped) = typeset(block, width, source.height, screen.y - 2 * padding)
             val box = source.place(layout.inkWidth() + 2 * padding, layout.height + 2 * padding,
                 screen.x, screen.y, occupied) ?: return reflow(dialogue, padding)
@@ -270,7 +291,7 @@ private class ComicRenderer(
         val target = maxOf(height, (sp(15) * 1.4f).roundToInt()).coerceAtMost(available)
         for (size in 15 downTo 12) {
             paint.textSize = sp(size)
-            if (height > width && ' ' in block.text) {
+            if ((height > width || block.verticalColumns) && ' ' in block.text) {
                 val wrapped = comicWrap(block.text) { paint.measureText(it) <= width }
                 if (wrapped != block.text) {
                     val wholeWords = measure(text = wrapped)
@@ -279,6 +300,15 @@ private class ComicRenderer(
             }
             val layout = measure()
             if (layout.height <= target) return Fit(layout)
+        }
+        // On a short balloon prefer normal word wrapping to losing a sentence.
+        if ('\n' in block.text) {
+            val compact = block.text.replace('\n', ' ')
+            for (size in 15 downTo 12) {
+                paint.textSize = sp(size)
+                val layout = measure(text = compact)
+                if (layout.height <= target) return Fit(layout)
+            }
         }
         paint.textSize = sp(11)
         val layout = measure()
@@ -296,14 +326,42 @@ private class ComicRenderer(
     fun draw(canvas: Canvas, letters: List<Lettering>) {
         // Every original must be covered before drawing any Korean text. A later source
         // can extend underneath an earlier translation, even when the labels are disjoint.
-        for (letter in letters) drawBackground(canvas, letter.backdrop, letter.source)
-        for ((box, layout, source) in letters) {
+        for (letter in letters) drawBackground(canvas, letter.backdrop, letter)
+        for (letter in letters) {
+            val (box, layout, source) = letter
             val saved = canvas.save()
             canvas.clipRect(box.left, box.top, box.right, box.bottom)
-            drawBackground(canvas, box, source)
-            canvas.translate(box.left + (box.width - layout.width) / 2f,
-                box.top + (box.height - layout.height) / 2f)
-            drawLettering(canvas, layout, source.dark)
+            // The source correction is already painted. Keep a solid backing on
+            // displaced labels without stamping a second grey shape across a column.
+            if (letter.paper == null) drawBackground(canvas, box, letter)
+            else {
+                val clip = canvas.save()
+                val area = letter.backdrop
+                canvas.clipOutRect(area.left, area.top, area.right, area.bottom)
+                drawBackground(canvas, box, letter.copy(paper = null))
+                canvas.restoreToCount(clip)
+            }
+            val dx = box.left + (box.width - layout.width) / 2f
+            val dy = box.top + (box.height - layout.height) / 2f
+            if (letter.paper == null) {
+                canvas.translate(dx, dy)
+                drawLettering(canvas, layout, source.dark)
+            } else {
+                // TextLayout may reset a paint filter between lines. Draw all
+                // glyphs as a single alpha mask, then tint in screen coordinates.
+                val ink = canvas.saveLayer(box.left.toFloat(), box.top.toFloat(),
+                    box.right.toFloat(), box.bottom.toFloat(), null)
+                canvas.translate(dx, dy)
+                layout.draw(canvas)
+                canvas.translate(-dx, -dy)
+                inkPaint.shader = letter.paper.shader
+                inkPaint.colorFilter = letter.paper.ink
+                canvas.drawRect(box.left.toFloat(), box.top.toFloat(),
+                    box.right.toFloat(), box.bottom.toFloat(), inkPaint)
+                inkPaint.shader = null
+                inkPaint.colorFilter = null
+                canvas.restoreToCount(ink)
+            }
             canvas.restoreToCount(saved)
         }
     }
@@ -330,16 +388,20 @@ private class ComicRenderer(
         layout.draw(canvas)
     }
 
-    private fun drawBackground(canvas: Canvas, box: ComicBox, source: ComicBlock) {
+    private fun drawBackground(canvas: Canvas, box: ComicBox, letter: Lettering) {
+        val source = letter.source
         backgroundPaint.color = source.background ?: if (source.dark) Color.rgb(22, 22, 24) else Color.WHITE
+        backgroundPaint.shader = letter.paper?.shader
         canvas.drawRoundRect(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(),
             box.bottom.toFloat(), radius, radius, backgroundPaint)
+        backgroundPaint.shader = null
     }
 }
 
 private data class Lettering(
     val box: ComicBox, val layout: StaticLayout, val source: ComicBlock, val backdrop: ComicBox,
     val clipped: Boolean,
+    val paper: ComicPaper? = null,
 ) {
     val truncated: Boolean get() = clipped || layout.height > box.height ||
         (0 until layout.lineCount).any { layout.getEllipsisCount(it) > 0 || layout.getLineWidth(it) > box.width }

@@ -47,6 +47,7 @@ internal class ComicFrames(
     private val onPageChanged: () -> Unit = {},
     private val onNoTranslation: () -> Unit = {},
     private val readSupplement: suspend (Bitmap) -> List<ComicBlock> = readRegion,
+    private val redrawPage: () -> Unit = {},
 ) : Closeable {
     private val handler = Handler(Looper.getMainLooper())
     private val motion = ComicMotion()
@@ -54,6 +55,7 @@ internal class ComicFrames(
     private var pending: Image? = null
     private var exclusions = emptyList<Rect>()
     private var displayed = emptyList<ComicBlock>()
+    private var displayedPaper = emptyMap<ComicBox, ComicPaper>()
     private var missingOnly = false
     private var awaitingRetry = false
     private var pendingRegion: ComicBox? = null
@@ -85,6 +87,7 @@ internal class ComicFrames(
             waitingForSurface = false
             // We cannot verify that the previous page is still visible.
             displayed = emptyList()
+            displayedPaper = emptyMap()
             onDialogue(emptyList())
             onNotice("화면을 다시 읽지 못했어요.")
             onPageFailed()
@@ -138,7 +141,7 @@ internal class ComicFrames(
             if (original) {
                 stopSupplement()
                 overlay.hide()
-            } else if (displayed.isNotEmpty()) overlay.show(displayed, reader.width, reader.height)
+            } else if (displayed.isNotEmpty()) overlay.show(displayed, reader.width, reader.height, displayedPaper)
         }
     }
 
@@ -236,6 +239,12 @@ internal class ComicFrames(
                 }
                 pending = image
                 exclusions = mask + controls
+                if (changed && mask.isNotEmpty()) {
+                    // A scrolling reader supplies a clean frame on its own.
+                    handler.postDelayed({
+                        if (active && !closed && pending === image && !awaitingRetry) redrawPage()
+                    }, ComicMotion.SAMPLE_MS)
+                }
                 recognize(image.width, image.height, refresh)
             } else if (motion.pendingId != null || recognizingPage?.let(motion::current) == true) {
                 pending?.close()
@@ -303,6 +312,11 @@ internal class ComicFrames(
         setBusy(true)
         translating = scope.launch {
             var reading = true
+            var paper = emptyMap<ComicBox, ComicPaper>()
+            suspend fun prepare(bitmap: Bitmap, blocks: List<ComicBlock>): List<ComicBlock> {
+                paper = withContext(Dispatchers.Default) { overlay.paper(bitmap, blocks) }
+                return blocks
+            }
             var progress: Job? = null
             var showingProgress = false
             fun recover(message: String, failed: Boolean = true, emptyPage: Boolean = false) {
@@ -316,7 +330,7 @@ internal class ComicFrames(
                 if (useNotice) onNotice(message)
                 if (showingProgress) overlay.hide()
                 if (refresh && displayed.isNotEmpty() && overlay.covered.isEmpty()) {
-                    guard { overlay.show(displayed, width, height) }
+                    guard { overlay.show(displayed, width, height, displayedPaper) }
                 }
                 // Only an empty page needs the zoom hint. Errors stay in the controls.
                 if (useNotice) onStatus(message) else hint(message, width, height)
@@ -334,7 +348,10 @@ internal class ComicFrames(
                         refresh -> mergeComicReadings(lettered, displayed).comicReadingOrder(book.rightToLeft)
                         else -> lettered
                     }
-                    overlay.show(next, width, height)
+                    val visible = next.mapTo(mutableSetOf()) { it.bounds }
+                    val nextPaper = (displayedPaper + paper).filterKeys { it in visible }
+                    overlay.show(next, width, height, nextPaper)
+                    displayedPaper = nextPaper
                     displayed = next
                     onDialogue(displayed)
                 } catch (_: RuntimeException) {
@@ -359,7 +376,7 @@ internal class ComicFrames(
                             baseline = ink
                             backgrounds
                         }
-                        found.comicReadingOrder(book.rightToLeft)
+                        prepare(bitmap, found.comicReadingOrder(book.rightToLeft))
                     },
                     samePixels = { first, latest ->
                         withContext(Dispatchers.Default) { first.sameAs(latest) }
@@ -391,7 +408,7 @@ internal class ComicFrames(
                 if (refresh && displayed.isNotEmpty()) {
                     // The original is now captured and the page hasn't moved. Keep the
                     // previous translation readable while the new batches are in flight.
-                    guard { overlay.show(displayed, width, height) }
+                    guard { overlay.show(displayed, width, height, displayedPaper) }
                     ensureActive()
                 }
                 onStatus("말풍선을 번역하고 있습니다.")
@@ -432,7 +449,7 @@ internal class ComicFrames(
                 setBusy(false)
                 reading = true
                 val late = motion.readSupplement(page, capture = ::capture,
-                    recognize = { additions(it, initial, blocks) }, release = Bitmap::recycle)
+                    recognize = { prepare(it, additions(it, initial, blocks)) }, release = Bitmap::recycle)
                     ?: return@launch
                 if (late.isEmpty()) return@launch
                 sample()
@@ -522,6 +539,7 @@ internal class ComicFrames(
         awaitingRetry = false
         waitingForSurface = false
         displayed = emptyList()
+        displayedPaper = emptyMap()
         missingOnly = false
         onNotice("")
         onDialogue(emptyList())

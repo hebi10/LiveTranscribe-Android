@@ -6,6 +6,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComicLayoutTest {
+    @Test fun keepsSourcePixelsAlignedWhenTallScreensFitTheExistingPixelBudget() {
+        assertEquals(1f, comicCaptureScale(1080, 2424), 0f)
+        assertEquals(1f, comicCaptureScale(2424, 1080), 0f)
+        assertEquals(2240f / 3200, comicCaptureScale(1440, 3200), 0f)
+        assertEquals(1200f / 1600, comicCaptureScale(1600, 1920), 0f)
+    }
+
     @Test fun verticalKoreanTranslationPrefersWholeWordsWhenRoomRemains() {
         assertEquals("이제\n도착할\n거예요", comicWrap("이제 도착할 거예요") { it.length <= 4 })
         assertEquals("서둘러!", comicWrap("서둘러!") { it.length <= 4 })
