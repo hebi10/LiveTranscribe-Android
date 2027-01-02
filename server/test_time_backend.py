@@ -71,6 +71,50 @@ class ServerGateTest(unittest.TestCase):
                     free_relay.wallet_from_environment()
                 init.assert_not_called()
 
+    def test_review_configuration_requires_production_and_exact_lowercase_sha256(self):
+        key = "TIME_REVIEW_CODE_SHA256"
+        qa = {**PRODUCTION, "TIME_TEST_PURCHASES": "true", "TIME_FIRESTORE_DATABASE": "(default)"}
+        for env in ({key: "a" * 64}, {**qa, key: "a" * 64},
+                    *({**PRODUCTION, key: bad} for bad in ("", "0" * 63, "A" * 64, "z" * 64, "0" * 65))):
+            with patch("os.environ", env), patch("firebase_admin.initialize_app") as init, \
+                    patch("firebase_admin.firestore.client"):
+                with self.assertRaises(RuntimeError):
+                    time_backend.wallet_from_environment()
+                init.assert_not_called()
+
+    def test_without_review_configuration_review_credentials_do_not_reach_firebase(self):
+        qa = {**PRODUCTION, "TIME_TEST_PURCHASES": "true", "TIME_FIRESTORE_DATABASE": "(default)"}
+        for env in (PRODUCTION.copy(), qa):
+            with patch("os.environ", env), patch("firebase_admin.initialize_app"), \
+                    patch("firebase_admin.firestore.client"), patch("firebase_admin.auth.verify_id_token") as verify:
+                service = time_backend.wallet_from_environment()
+                with self.assertRaises(time_backend.WalletError) as error:
+                    service.authenticate("review-v1." + "a" * 32)
+                self.assertEqual(401, error.exception.status)
+                self.assertFalse(verify.called)
+
+    def test_production_review_login_validates_only_exact_version_and_code(self):
+        from hashlib import sha256
+        from uuid import uuid4
+
+        code = uuid4().hex
+        env = {**PRODUCTION, "TIME_REVIEW_CODE_SHA256": sha256(code.encode()).hexdigest()}
+        with patch("os.environ", env), patch("firebase_admin.initialize_app"), \
+                patch("firebase_admin.firestore.client"), patch("firebase_admin.auth.verify_id_token") as verify:
+            service = time_backend.wallet_from_environment()
+            for token in ("review-v1.", "review-v2." + code, "review-v1." + code[:-1],
+                          "review-v1." + code + "a", "review-v1." + uuid4().hex):
+                with self.assertRaises(time_backend.WalletError) as error:
+                    service.authenticate(token)
+                self.assertEqual(401, error.exception.status)
+            try:
+                owner, claims = service.authenticate("review-v1." + code)
+            except time_backend.WalletError:
+                self.fail("Review account unavailable")
+            self.assertRegex(owner, "^[a-f0-9]{64}$")
+            self.assertFalse(claims)
+            self.assertFalse(verify.called)
+
     def test_existing_qa_configuration_stays_on_default_database(self):
         env = {**PRODUCTION, "TIME_TEST_PURCHASES": "true", "TIME_QA_EMAIL_SHA256": "a"*64}
         del env["TIME_FIRESTORE_DATABASE"]

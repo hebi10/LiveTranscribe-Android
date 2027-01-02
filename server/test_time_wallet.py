@@ -1,6 +1,7 @@
 """Exercise metering through the relay with loopback HTTP and isolated transactions."""
 import asyncio
 import copy
+from hashlib import sha256
 import json
 from threading import Lock
 import unittest
@@ -88,6 +89,7 @@ class TimeWalletTest(unittest.IsolatedAsyncioTestCase):
         self.deleted = []
         self.sales = True
         self.trial = False
+        self.review_hash = None
         self.enterContext(patch("os.environ", {"OPENAI_API_KEY": "fixture", "TIME_METERING_ENABLED": "true"}))
         self.enterContext(patch.object(relay, "wallet_from_environment", self.wallet, create=True))
         self.translate = self.enterContext(patch.object(relay, "translate_page", return_value=["안녕", "반가워"]))
@@ -98,7 +100,7 @@ class TimeWalletTest(unittest.IsolatedAsyncioTestCase):
         self.store.claimed = not self.trial
         self.service = Wallet(self.store, self.play, self.identity, self.deleted.append,
                               lambda uid: uid not in self.deleted, sales=self.sales,
-                              trial_key=b"x" * 32, clock=lambda: self.now)
+                              trial_key=b"x" * 32, clock=lambda: self.now, review_code_sha256=self.review_hash)
         return self.service
 
     def identity(self, token):
@@ -146,6 +148,89 @@ class TimeWalletTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(402, (await self.post(relay.TICKET, json.loads(BODY))).status)
         self.assertEqual(400, (await self.post(relay.COMIC, {**PAGE, 'nonce': str(uuid4())})).status)
         self.translate.assert_not_awaited()
+
+    async def start_review(self):
+        code = uuid4().hex
+        self.review_hash = sha256(code.encode()).hexdigest()
+        self.trial = True
+        await self.start()
+        return "review-v1." + code
+
+    async def test_review_is_separate_from_trial_and_cannot_buy_restore_or_delete(self):
+        from time_wallet import WalletError
+
+        token = await self.start_review()
+        data = await self.ok(token=token)
+        owner = data["accountId"]
+        self.assertEqual({"accountId": owner, "seconds": 3600, "images": 5, "salesEnabled": False}, data)
+        self.assertEqual(["timeReviewAccounts"], [group for group, _ in self.store.docs])
+        before = copy.deepcopy(self.store.docs)
+        proof = self.play.add(owner)
+        self.assertEqual(403, (await self.post("purchase", proof, token)).status)
+        self.assertEqual(403, (await self.post("delete", token=token)).status)
+        for retry in (False, True):
+            with self.assertRaises(WalletError) as error:
+                self.service.purchase(owner, proof["productId"], proof["purchaseToken"], retry=retry)
+            self.assertEqual(403, error.exception.status)
+        self.assertEqual([], self.play.calls)
+        self.assertEqual([], self.deleted)
+        self.assertEqual(before, self.store.docs)
+        customer = await self.ok()
+        self.assertNotEqual(owner, customer["accountId"])
+        self.assertEqual(600, customer["seconds"])
+        self.assertTrue(customer["salesEnabled"])
+        self.assertEqual(2400, (await self.buy(token="purchase.fixture.002"))["seconds"])
+        self.assertEqual(data, await self.ok(token=token))
+        self.assertEqual(1, sum(key == "timeTrials" for key, _ in self.store.docs))
+        for value in (token.partition(".")[2], self.review_hash):
+            self.assertFalse(value in repr(self.store.docs) or value in repr(data))
+
+    async def test_review_meter_preserves_audio_lease_and_failure_limits_when_reopened(self):
+        from time_wallet import WalletError
+
+        token = await self.start_review()
+        login = await self.ok(token=token)
+        self.assertEqual(3600, login["seconds"])
+        owner = login["accountId"]
+        session = str(uuid4())
+        self.service.audio_start(owner, session)
+        self.service.audio_settle(owner, session, 1, 96_000)
+        active = await self.ok(token=token)
+        self.assertTrue(active["audioActive"])
+        self.assertEqual(3598, active["seconds"])
+        self.assertEqual(409, (await self.page("comic", str(uuid4()), token)).status)
+        self.service.audio_settle(owner, session, 2, 0, end=True)
+        self.assertEqual(3600, (await self.ok(token=token))["seconds"])
+        for _ in range(3):
+            self.service.audio_start(owner, session)
+            self.service.audio_settle(owner, session, 1, 0, end=True, unanswered=True)
+            await self.ok(token=token)
+        with self.assertRaises(WalletError) as error:
+            self.service.audio_check(owner, None)
+        self.assertEqual(429, error.exception.status)
+        self.now += 60_001
+        self.service.audio_check(owner, None)
+
+    async def test_review_meter_reopens_only_after_image_or_comic_work_finishes(self):
+        token = await self.start_review()
+        await self.ok(token=token)
+        image = str(uuid4())
+        self.assertEqual(200, (await self.page("image", image, token)).status)
+        await self.ok(token=token)
+        saved = await self.ok("image/finish", {"id": image, "saved": True}, token)
+        self.assertEqual(4, saved["images"])
+        comic = str(uuid4())
+        self.assertEqual(200, (await self.page("comic", comic, token)).status)
+        await self.ok("comic/pulse", {"id": comic, "active": True}, token)
+        self.now += 5000
+        active = await self.ok("comic/pulse", {"id": comic, "active": True}, token)
+        self.assertEqual((3595, 4, False), (active["seconds"], active["images"], active["salesEnabled"]))
+        self.assertEqual(active, await self.ok(token=token))
+        self.assertEqual(active, await self.ok("comic/end", {"id": comic}, token))
+        refreshed = await self.ok(token=token)
+        self.assertEqual((3600, 5), (refreshed["seconds"], refreshed["images"]))
+        self.assertEqual(refreshed, await self.ok("image/finish", {"id": image, "saved": True}, token))
+        self.assertEqual(["timeReviewAccounts"], [group for group, _ in self.store.docs])
 
     async def test_parallel_redelivery_is_one_credit_and_other_accounts_cannot_claim(self):
         snapshot = await self.ok()

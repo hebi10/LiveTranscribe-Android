@@ -25,6 +25,12 @@ PENDING = "timePending"
 DELETIONS = "timeDeletions"
 ACCOUNTS = "timeAccounts"
 ORDERS = "timeOrders"
+REVIEW_OWNER = sha256(b"livetranslate-time-v1\nreview").hexdigest()
+REVIEW_ACCOUNTS = "timeReviewAccounts"
+
+
+def account_collection(owner):
+    return REVIEW_ACCOUNTS if owner == REVIEW_OWNER else ACCOUNTS
 
 
 class WalletError(Exception):
@@ -88,17 +94,26 @@ def check_purchase(purchase, owner, product, test):
 
 class Wallet:
     def __init__(self, store, play, verify, delete_user, auth_exists, *, trial_key, sales=False,
-                 test=False, cutoff_ms=None, clock=lambda: time_ns() // 1_000_000):
+                 test=False, cutoff_ms=None, review_code_sha256=None,
+                 clock=lambda: time_ns() // 1_000_000):
         from cryptography.fernet import Fernet
 
         self.store, self.play = store, play
         self.verify, self.delete_user, self.auth_exists = verify, delete_user, auth_exists
         self.sales, self.test, self.clock, self.cutoff_ms = sales, test, clock, cutoff_ms
         self.trial_key = trial_key
+        self.review_code_sha256 = review_code_sha256
         key = hmac.digest(trial_key, b"livetranslate-delete-queue-v1", "sha256")
         self.deletion_cipher = Fernet(urlsafe_b64encode(key))
 
     def authenticate(self, token):
+        if token.startswith("review-"):
+            match = re.fullmatch(r"review-v1\.([A-Za-z0-9]{32})", token)
+            if (self.test or not self.review_code_sha256 or not match
+                    or not hmac.compare_digest(digest(match[1]), self.review_code_sha256)):
+                raise WalletError(401)
+            # A fixed, non-secret account handle survives credential rotation.
+            return REVIEW_OWNER, {}
         claims = self.verify(token)
         uid = claims.get("uid")
         if not isinstance(uid, str) or not 1 <= len(uid) <= 128:
@@ -129,7 +144,7 @@ class Wallet:
         return owner, claims
 
     def _account(self, tx, owner, now):
-        account = tx.get(ACCOUNTS, owner)
+        account = tx.get(account_collection(owner), owner)
         if account is None:
             account = {"lots": []}
         if account.get("deleted"):
@@ -152,19 +167,32 @@ class Wallet:
             now = self.clock()
             account = self._account(tx, owner, now)
             result = change(account, now)
-            tx.set(ACCOUNTS, owner, account)
+            tx.set(account_collection(owner), owner, account)
             return result
         return self.store.run(transact)
 
     def _summary(self, owner, account):
         result = {"accountId": owner, "seconds": (balance(account) + PCM_RATE - 1) // PCM_RATE,
-                  "images": DAILY_IMAGES - len(account["images"]), "salesEnabled": self.sales}
+                  "images": DAILY_IMAGES - len(account["images"]),
+                  "salesEnabled": self.sales and owner != REVIEW_OWNER}
         if (account.get("lease") or {}).get("kind") == "audio":
             result["audioActive"] = True
         return result
 
     def snapshot(self, owner):
         return self.store.run(lambda tx: self._summary(owner, self._account(tx, owner, self.clock())))
+
+    def _review_balance(self):
+        def refresh(account, now):
+            # Reopen the demo only when idle. Keep pending sessions and the
+            # unanswered-audio cooldown intact across sign-ins and renewals.
+            if not account.get("lease"):
+                account["lots"] = [{"key": "review", "units": 3600 * PCM_RATE}]
+                recent = account["recent"] | account["images"]
+                account["recent"] = {k: until for k, until in recent.items() if until > now}
+                account["images"] = {}
+            return self._summary(REVIEW_OWNER, account)
+        return self._edit(REVIEW_OWNER, refresh)
 
     def request(self, token, op, body):
         owner, claims = self.authenticate(token)
@@ -174,6 +202,11 @@ class Wallet:
                 or ("id" in body and not UUID4.fullmatch(str(body["id"])))
                 or any(type(body[k]) is not bool for k in ("active", "saved") if k in body)):
             raise WalletError(400)
+        if owner == REVIEW_OWNER:
+            if op == "balance":
+                return self._review_balance()
+            if op in ("delete", "purchase"):
+                raise WalletError(403)
         if op == "delete":
             auth_time = claims.get("auth_time")
             if type(auth_time) is not int or not -30 <= self.clock() // 1000 - auth_time <= 300:
@@ -229,6 +262,9 @@ class Wallet:
         self.store.run(finish)
 
     def purchase(self, owner, product, token, *, retry=False):
+        # Also reject the private reconciliation path, including existing orders.
+        if owner == REVIEW_OWNER:
+            raise WalletError(403)
         if (not isinstance(product, str) or product not in PRODUCTS or not isinstance(token, str)
                 or not TOKEN.fullmatch(token)):
             raise WalletError(400)

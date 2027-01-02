@@ -45,7 +45,8 @@ internal fun WalletPanel(activity: Activity, sessionBusy: Boolean, onBack: () ->
     val latestSessionBusy by rememberUpdatedState(sessionBusy)
     val scope = rememberCoroutineScope()
     val controlsEnabled = !sessionBusy && !wallet.busy
-    val canDelete = controlsEnabled && !wallet.checkoutPending && wallet.accountId != null
+    val canDelete = controlsEnabled && !wallet.demo && !wallet.checkoutPending && wallet.accountId != null
+    var showDemo by remember(wallet.signedIn, sessionBusy) { mutableStateOf(false) }
     var confirmDelete by remember(wallet.accountId) { mutableStateOf(false) }
     val button = Modifier.fillMaxWidth().heightIn(min = 48.dp)
     LaunchedEffect(Unit) { TimeWallet.onResume() }
@@ -73,9 +74,12 @@ internal fun WalletPanel(activity: Activity, sessionBusy: Boolean, onBack: () ->
                 Text("로그인하면 같은 계정으로 다른 기기에서도 남은 번역 시간을 확인할 수 있습니다.")
                 Button(onClick = { TimeWallet.signIn(activity) }, enabled = controlsEnabled && wallet.loginReady,
                     shape = MaterialTheme.shapes.medium, modifier = button) { Text("Google 계정으로 로그인") }
+                OutlinedButton(onClick = { showDemo = true }, enabled = controlsEnabled && wallet.loginReady,
+                    shape = MaterialTheme.shapes.medium, modifier = button) { Text("데모 계정 / Demo") }
                 DetailText("로그인 전에도 설정과 저장된 번역 기록, 예문을 볼 수 있습니다.")
             } else {
-                TimeWallet.accountLabel()?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+                val label = if (wallet.demo) "데모 계정 / Demo" else TimeWallet.accountLabel()
+                label?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
                 Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
                     Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("남은 번역 시간", style = MaterialTheme.typography.titleMedium)
@@ -90,12 +94,16 @@ internal fun WalletPanel(activity: Activity, sessionBusy: Boolean, onBack: () ->
                     }
                 }
 
-                wallet.billingMessage?.let { StatusText(it) }
+                if (!wallet.demo) wallet.billingMessage?.let { StatusText(it) }
                 OutlinedButton(onClick = { TimeWallet.refreshPurchases(reconnect) },
                     enabled = controlsEnabled, modifier = button,
-                    shape = MaterialTheme.shapes.medium) { Text("잔액과 구매 내역 다시 확인") }
+                    shape = MaterialTheme.shapes.medium) {
+                    Text(if (wallet.demo) "잔액 다시 확인" else "잔액과 구매 내역 다시 확인")
+                }
 
-                if (BuildConfig.TIME_SALES_ENABLED && wallet.salesEnabled) {
+                if (wallet.demo) {
+                    DetailText("구매 없이 번역을 이용할 수 있습니다. No purchase is required.")
+                } else if (BuildConfig.TIME_SALES_ENABLED && wallet.salesEnabled) {
                     Text("시간 충전", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     DetailText("분당 100원입니다. Google Play에서 한 번 결제하면 자동 갱신되지 않습니다.")
                     for (pack in TimePack.entries) {
@@ -120,15 +128,20 @@ internal fun WalletPanel(activity: Activity, sessionBusy: Boolean, onBack: () ->
                 HorizontalDivider()
                 OutlinedButton(onClick = TimeWallet::signOut, enabled = controlsEnabled, modifier = button,
                     shape = MaterialTheme.shapes.medium) { Text("로그아웃") }
-                TextButton(onClick = { confirmDelete = true }, enabled = canDelete, modifier = button) {
-                    Text("계정 삭제")
+                if (!wallet.demo) {
+                    TextButton(onClick = { confirmDelete = true }, enabled = canDelete, modifier = button) {
+                        Text("계정 삭제")
+                    }
                 }
             }
             TextButton(onClick = onBack, modifier = button) { Text("닫기") }
         }
     }
 
-    if (confirmDelete) {
+    if (showDemo && !wallet.signedIn && !sessionBusy) {
+        DemoSignInDialog(wallet) { showDemo = false }
+    }
+    if (confirmDelete && !wallet.demo) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("바로번역 계정을 삭제할까요?") },
