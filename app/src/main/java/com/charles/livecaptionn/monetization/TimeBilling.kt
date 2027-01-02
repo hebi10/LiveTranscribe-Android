@@ -39,6 +39,7 @@ internal class TimeBilling(private val ledger: WalletLedger, private val scope: 
     }
 
     private fun unavailable() {
+        if (mutable.value.demo || !mutable.value.signedIn) return
         // Losing Play connectivity cannot resolve a pending order or invalidate server credit.
         mutable.value = mutable.value.copy(prices = emptyMap(),
             billingMessage = "Google Play 연결을 확인한 뒤 ‘잔액과 구매 내역 다시 확인’을 눌러 주세요.")
@@ -49,6 +50,7 @@ internal class TimeBilling(private val ledger: WalletLedger, private val scope: 
     }
 
     fun onPurchasesUpdated(result: BillingResult, purchases: List<Purchase>): Boolean {
+        if (mutable.value.demo) return purchases.none { AdPlacementPolicy.PRODUCT_ID in it.products }
         val relevant = purchases.filter { purchase -> purchase.products.any { TimePack.find(it) != null } }
         if (relevant.isEmpty() && (!launched || purchases.isNotEmpty())) return false
         launched = false
@@ -65,6 +67,7 @@ internal class TimeBilling(private val ledger: WalletLedger, private val scope: 
 
     /** Play returns unconsumed INAPP tokens after an interrupted payment, even if new sales are off. */
     suspend fun restore(delivered: List<Purchase> = emptyList(), feedback: String? = null) {
+        if (mutable.value.demo) return
         val owner = mutable.value.accountId ?: return
         val session = ledger.generation
         val billing = client
@@ -120,6 +123,7 @@ internal class TimeBilling(private val ledger: WalletLedger, private val scope: 
     }
 
     suspend fun purchase(activity: Activity, pack: TimePack, sessionBusy: () -> Boolean) {
+        if (mutable.value.demo) return
         val billing = client?.takeIf { it.isReady } ?: return unavailable()
         val initial = mutable.value
         val owner = initial.accountId ?: return

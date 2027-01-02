@@ -28,7 +28,8 @@ internal data class WalletState(
     val prices: Map<TimePack, String> = emptyMap(),
     val checkoutPending: Boolean = false,
     val billingMessage: String? = null,
-    val audioActive: Boolean = false
+    val audioActive: Boolean = false,
+    val demo: Boolean = false
 ) {
     val remainingTime: String get() {
         val total = seconds ?: return "확인 필요"
@@ -48,7 +49,7 @@ internal data class WalletState(
     }
 
     fun canBuy(pack: TimePack, salesBuild: Boolean, sessionBusy: Boolean): Boolean =
-        salesBuild && salesEnabled && signedIn && accountId != null && afterPurchase(pack) != null &&
+        !demo && salesBuild && salesEnabled && signedIn && accountId != null && afterPurchase(pack) != null &&
             !busy && !sessionBusy && !checkoutPending && !prices[pack].isNullOrBlank()
 
     fun failed(status: Int): WalletState = copy(

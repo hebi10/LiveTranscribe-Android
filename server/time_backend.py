@@ -110,8 +110,11 @@ def require_production():
 def wallet_from_environment():
     sales = flag("TIME_SALES_ENABLED")
     test = flag("TIME_TEST_PURCHASES")
+    review_hash = os.getenv("TIME_REVIEW_CODE_SHA256")
+    if review_hash is not None and (test or not re.fullmatch(r"[a-f0-9]{64}", review_hash)):
+        raise RuntimeError("Invalid review account configuration")
     if not flag("TIME_METERING_ENABLED"):
-        if sales or test or "TIME_FIRESTORE_DATABASE" in os.environ:
+        if sales or test or review_hash is not None or "TIME_FIRESTORE_DATABASE" in os.environ:
             raise RuntimeError("A metered relay is required")
         return None
     if test:
@@ -164,7 +167,8 @@ def wallet_from_environment():
     # Reconciliation streams pending work across a database, not just one account.
     db = firestore.client(app) if test else firestore.client(app, database_id=PRODUCTION_DATABASE)
     return Wallet(FirestoreLedger(db), Publisher(), verify, delete_user, auth_exists,
-                  sales=sales, trial_key=secret.encode("ascii"), test=test, cutoff_ms=cutoff_ms)
+                  sales=sales, trial_key=secret.encode("ascii"), test=test, cutoff_ms=cutoff_ms,
+                  review_code_sha256=review_hash)
 
 
 if __name__ == "__main__":

@@ -91,7 +91,7 @@ internal object TimeWallet {
         }
     }
 
-    suspend fun token(): String? = withContext(Dispatchers.Main.immediate) { idToken(false) }
+    suspend fun token(): String? = withContext(Dispatchers.Main.immediate) { ledger.accessToken() }
 
     suspend fun refresh(current: () -> Boolean): Boolean = withContext(Dispatchers.Main.immediate) {
         ledger.execute(WalletRequest.balance, current)
@@ -109,12 +109,12 @@ internal object TimeWallet {
     fun onResume() {
         if (!enabled || !mutable.value.signedIn || mutable.value.busy || checking?.isActive == true) return
         checking = scope.launch {
-            if (ledger.execute(WalletRequest.balance)) play.restore()
+            if (ledger.execute(WalletRequest.balance) && !mutable.value.demo) play.restore()
         }
     }
 
     fun refreshPurchases(reconnect: () -> Unit) {
-        if (!play.ready) reconnect()
+        if (!mutable.value.demo && !play.ready) reconnect()
         onResume()
     }
 
@@ -144,6 +144,11 @@ internal object TimeWallet {
     // Used only on the account screen. Do not copy the email into wallet storage or relay bodies.
     fun accountLabel(): String? = auth?.currentUser?.takeIf { it.uid == uid }?.email
 
+    suspend fun signInDemo(code: String) {
+        if (!enabled || auth == null || auth?.currentUser != null || uid != null) return
+        if (ledger.signInDemo(code)) play.accountChanged()
+    }
+
     fun signIn(activity: Activity) = authenticate(activity, deleting = false)
 
     fun deleteAccount(activity: Activity) = authenticate(activity, deleting = true)
@@ -152,7 +157,7 @@ internal object TimeWallet {
         val firebase = auth ?: return
         val manager = credentials ?: return
         val current = mutable.value
-        if (current.busy || deleting != current.signedIn || activity.isFinishing || activity.isDestroyed) return
+        if (current.demo || current.busy || deleting != current.signedIn || activity.isFinishing || activity.isDestroyed) return
         if (deleting && (current.checkoutPending || current.accountId == null)) return
         val session = ledger.generation
         mutable.value = current.copy(busy = true, message = null)
@@ -199,7 +204,11 @@ internal object TimeWallet {
 
     fun signOut() {
         if (!mutable.value.signedIn || mutable.value.busy) return
-        clearAccount(null)
+        if (mutable.value.demo) {
+            checking?.cancel()
+            ledger.changeAccount(false)
+            play.accountChanged()
+        } else clearAccount(null)
     }
 
     private fun clearAccount(message: String?) {

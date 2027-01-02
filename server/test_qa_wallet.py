@@ -108,8 +108,26 @@ class QaWalletTest(unittest.IsolatedAsyncioTestCase):
             with patch("os.environ", {**self.options, "TIME_QA_TRANSLATION_ENABLED": flag}), self.assertRaises(RuntimeError):
                 create_app()
 
+    def test_online_window_required_and_at_most_one_hour(self):
+        for invalid in ("", "1.5", "1800000000", "1800003601"):
+            with patch("os.environ", {**self.options, "TIME_QA_TRANSLATION_ENABLED": "true",
+                                      "TIME_QA_UNTIL": invalid, "OPENAI_API_KEY": "loopback-only"}), \
+                    patch("time.time", return_value=1800000000), self.assertRaises(RuntimeError):
+                create_app()
+
+    async def test_expiration_blocks_translation_but_not_the_wallet(self):
+        await self.translation_qa()
+        with patch("time.time", return_value=1800003600):
+            for path in (free_relay.TICKET, free_relay.COMIC):
+                response = await self.client.post(path, headers={"Authorization": "Bearer tester"}, json={})
+                self.assertEqual(403, response.status)
+            self.assertEqual(403, (await self.client.get(free_relay.STREAM)).status)
+            self.assertEqual(200, (await self.post()).status)
+
     async def translation_qa(self):
-        self.options.update(TIME_QA_TRANSLATION_ENABLED="true", OPENAI_API_KEY="loopback-only")
+        self.enterContext(patch("time.time", return_value=1800000000))
+        self.options.update(TIME_QA_TRANSLATION_ENABLED="true", TIME_QA_UNTIL="1800003600",
+                            OPENAI_API_KEY="loopback-only")
         self.enterContext(patch("os.environ", self.options.copy()))
         await self.start(sales=True)
 
