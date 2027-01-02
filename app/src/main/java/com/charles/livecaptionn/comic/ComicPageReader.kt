@@ -18,6 +18,7 @@ internal suspend fun readComicPage(
     stats: ComicReadStats = ComicReadStats(),
     recoverSmall: (suspend (String, List<ComicBlock>, List<ComicBlock>) -> List<ComicBlock>)? = null,
     fullPage: Boolean = false,
+    columnDivider: (ComicBlock, ComicBlock) -> Boolean = { _, _ -> false },
     read: suspend (language: String, enlarged: Boolean) -> List<ComicBlock>,
 ): List<ComicBlock> {
     val automatic = source == RecognitionLanguages.AUTO
@@ -25,7 +26,7 @@ internal suspend fun readComicPage(
     val zoomFirst = !detailed && fullPage && tinyComicCrop(width, height)
     if (zoomFirst) stats.enlarged = true
     fun group(lines: List<ComicBlock>) = groupComicText(source, width, height, lines,
-        stats = stats, fullPage = fullPage, primaryEnlarged = zoomFirst)
+        stats = stats, fullPage = fullPage, primaryEnlarged = zoomFirst, columnDivider = columnDivider)
     var regular = read(primary, zoomFirst)
     var blocks = group(regular)
     var language = if (automatic) detectComicLanguage(blocks) else source
@@ -81,7 +82,7 @@ internal suspend fun readComicPage(
     if (zoomFirst) {
         // The entire input was enlarged. A local recovery would read it again.
         if (blocks.isNotEmpty()) return blocks
-        return groupComicText(source, width, height, read(primary, false), stats = stats, fullPage = true)
+        return groupComicText(source, width, height, read(primary, false), stats = stats, fullPage = true, columnDivider = columnDivider)
     }
     val model = language ?: primary
     val extra = when {
@@ -92,5 +93,5 @@ internal suspend fun readComicPage(
     }
     if (extra.isEmpty()) return blocks
     stats.enlarged = true
-    return groupComicText(source, width, height, regular, extra, stats, enlarged = true, fullPage = fullPage)
+    return groupComicText(source, width, height, regular, extra, stats, enlarged = true, fullPage = fullPage, columnDivider = columnDivider)
 }

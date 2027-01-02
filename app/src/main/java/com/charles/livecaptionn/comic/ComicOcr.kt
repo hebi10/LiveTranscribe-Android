@@ -64,6 +64,7 @@ internal class ComicOcr(private val source: String, private val fullPage: Boolea
         val checkRuby = detailed && includeEdges && tinyComicCrop(bitmap.width, bitmap.height)
         var zoomedJapanese = emptyList<ComicBlock>()
         val page = readComicPage(source, bitmap.width, bitmap.height, detailed, stats, fullPage = includeEdges,
+            columnDivider = bitmap::hasComicDivider,
             recoverSmall = { language, lines, blocks ->
                 val areas = bitmap.smallAreas(lines, blocks)
                 val mixed = blocks.any { scriptOf(it.text) == "en" }
@@ -80,7 +81,10 @@ internal class ComicOcr(private val source: String, private val fullPage: Boolea
                 }
                 recovered
             }) { language, enlarged ->
-            if (!enlarged) recognize(bitmap, bitmap, null, language, stats) else {
+            if (!enlarged) {
+                val lines = recognize(bitmap, bitmap, null, language, stats)
+                if (language == "ja") verifyColumns(bitmap, lines, stats) else lines
+            } else {
                 val zoom = readStrips(bitmap, language, stats)
                 if (checkRuby && language == "ja") zoomedJapanese = zoom
                 if (!detailed) zoom else zoom + readReduced(bitmap, language, stats)
@@ -91,6 +95,93 @@ internal class ComicOcr(private val source: String, private val fullPage: Boolea
         } else page
         lastRead = stats
         result
+    }
+
+    // A vertical run can lose a stop or confuse one square kanji. Re-tile
+    // neighbouring columns upright into a single small image. Never use its
+    // coordinates, or accept a new reading that also changes the kana.
+    private suspend fun verifyColumns(
+        page: Bitmap, lines: List<ComicBlock>, stats: ComicReadStats,
+    ): List<ComicBlock> {
+        val candidates = lines.filter { line ->
+            val w = line.right - line.left
+            w >= 12 && line.bottom - line.top > 2 * w && !line.hasFurigana &&
+                line.text.length in 3..14 && (scriptOf(line.text) == "ja" || line.text.last() in ")）") &&
+                line.text.all { it in 'ぁ'..'ヿ' || it in '㐀'..'鿿' || it in 'A'..'Z' || it in "|！!。.?？)） " } &&
+                line.text.count { it in 'A'..'Z' || it == '|' } <= 1
+        }
+        val columns = candidates.filter { a ->
+            candidates.any { b ->
+                a !== b && a.dark == b.dark && kotlin.math.abs(a.top - b.top) < a.right - a.left &&
+                    kotlin.math.abs(a.left - b.left) in 1..3 * (a.right - a.left)
+            }
+        }.take(8)
+        if (columns.size < 2) return lines
+        val row = 112
+        val tile = 76
+        val ribbon = Bitmap.createBitmap((columns.maxOf { it.text.length } + 3) * tile,
+            columns.size * row, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(ribbon)
+            val brush = Paint(Paint.FILTER_BITMAP_FLAG)
+            for ((index, line) in columns.withIndex()) {
+                val y = index * row
+                brush.color = if (line.dark) Color.BLACK else Color.WHITE
+                canvas.drawRect(0f, y.toFloat(), ribbon.width.toFloat(), (y + row).toFloat(), brush)
+                val w = line.right - line.left
+                val h = line.bottom - line.top
+                val compact = line.text.replace(" ", "")
+                val body = compact.takeWhile { it.isLetter() || it == '|' }
+                val count = body.length + when {
+                    compact.last() in ")）" -> 2
+                    body != compact || h > body.length * w * 1.32f -> 1
+                    else -> 0
+                }
+                if (count < 3 || h.toFloat() / (count * w) !in .8f..1.55f) continue
+                // Center the cells on ink rather than the recognizer's uneven margins.
+                val gap = maxOf(w / 10, (h / count - w) / 2 + 3)
+                fun ink(y: Int) = (maxOf(0, line.left) until minOf(page.width, line.right) step 2).any {
+                    (Color.green(page.getPixel(it, y)) > 128) == line.dark
+                }
+                val range = maxOf(0, line.top) until minOf(page.height, line.bottom)
+                val top = range.firstOrNull(::ink) ?: continue
+                val end = range.lastOrNull(::ink)!! + 1
+                val pad = w / 10
+                fun edge(i: Int) = (top - pad + i * (end - top + 2 * pad) / count).coerceIn(0, page.height)
+                for (i in 0 until count) {
+                    val src = Rect(maxOf(0, line.left - gap), edge(i), minOf(page.width, line.right + gap), edge(i + 1))
+                    val x = (i + 1) * tile
+                    canvas.drawBitmap(page, src, Rect(x, y + 20, x + tile, y + row - 20), brush)
+                }
+            }
+            val rows = recognize(ribbon, ribbon, null, "ja", stats).groupBy { (it.top + it.bottom) / (2 * row) }
+            val replacements = mutableMapOf<ComicBlock, ComicBlock>()
+            for ((index, line) in columns.withIndex()) {
+                val reading = rows[index]?.singleOrNull()?.text ?: continue
+                val compact = line.text.replace(" ", "")
+                val original = compact.takeWhile { it.isLetter() || it == '|' }
+                val revised = reading.takeWhile(Char::isLetter)
+                if (compact.last() in ")）" && reading.firstOrNull() in listOf('(', '（') &&
+                    reading.last() in ")）" && reading.drop(1).dropLast(1) == original) {
+                    replacements[line] = line.copy(text = reading)
+                    continue
+                }
+                if (original.length < 2 || revised.length != original.length) continue
+                val changes = original.indices.filter { original[it] != revised[it] }
+                if (changes.size > 1 || changes.any {
+                    val old = original[it]
+                    val new = revised[it]
+                    old in NEGATIONS || new in NEGATIONS || new !in '㐀'..'鿿' ||
+                        (old !in '㐀'..'鿿' && !((old in 'A'..'Z' || old == '|') && original.length >= 3))
+                }) continue
+                val mark = reading.drop(revised.length)
+                val suffix = compact.drop(original.length)
+                val stop = if (mark in listOf("!", "！", "?", "？") &&
+                    (suffix.isEmpty() || suffix == "$mark.")) mark else suffix
+                replacements[line] = line.copy(text = revised + stop)
+            }
+            return lines.map { replacements[it] ?: it }
+        } finally { ribbon.recycle() }
     }
 
     // On a manual reread only, a small kana immediately to the right can
@@ -308,4 +399,26 @@ internal suspend fun Bitmap.smallAreas(lines: List<ComicBlock>, blocks: List<Com
         }
     }
     return areas
+}
+
+/** Sample the gap between columns for a border, ignoring occasional ruby marks. */
+internal fun Bitmap.hasComicDivider(right: ComicBlock, left: ComicBlock): Boolean {
+    val gap = right.left - left.right
+    if (gap <= 2) return false
+    val top = maxOf(right.top, left.top)
+    val bottom = minOf(right.bottom, left.bottom)
+    val inset = gap / 8
+    var hits = 0
+    for (i in 1..7) {
+        val y = (top + (bottom - top) * i / 8).coerceIn(0, height - 1)
+        for (x in (left.right + inset).coerceAtLeast(0) until (right.left - inset).coerceAtMost(width)) {
+            val color = getPixel(x, y)
+            val luma = Color.red(color) + 2 * Color.green(color) + Color.blue(color)
+            if (if (right.dark) luma > 4 * 175 else luma < 4 * 100) {
+                if (++hits >= 6) return true
+                break
+            }
+        }
+    }
+    return false
 }

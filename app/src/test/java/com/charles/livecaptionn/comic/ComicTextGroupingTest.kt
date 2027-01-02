@@ -255,7 +255,7 @@ class ComicTextGroupingTest {
         )
 
         assertEquals(listOf(
-            ComicBlock("一緒に行こう！", 490, 200, 560, 316),
+            ComicBlock("一緒に行こう！", 490, 200, 560, 316, verticalColumns = true),
             ComicBlock("待って！", 175, 225, 208, 348)
         ), groupComicText("ja", 720, 1600, lines))
     }
@@ -269,7 +269,7 @@ class ComicTextGroupingTest {
         )
 
         assertEquals(listOf(
-            ComicBlock("今すぐ帰ろう", 352, 210, 428, 369),
+            ComicBlock("今すぐ帰ろう", 352, 210, 428, 369, verticalColumns = true),
             ComicBlock("早安", 70, 530, 141, 562)
         ), groupComicText("ja", 720, 1600, lines))
     }

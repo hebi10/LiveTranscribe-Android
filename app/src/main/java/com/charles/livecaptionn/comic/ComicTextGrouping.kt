@@ -38,6 +38,7 @@ internal fun groupComicText(
     enlarged: Boolean = false,
     fullPage: Boolean = false,
     primaryEnlarged: Boolean = false,
+    columnDivider: (ComicBlock, ComicBlock) -> Boolean = { _, _ -> false },
 ): List<ComicBlock> {
     if (width <= 0 || height <= 0) return emptyList()
     // Count the final set of candidates once, even if a specialist pass ran.
@@ -77,14 +78,20 @@ internal fun groupComicText(
     // Classify each line once. Keep embedded names and acronyms in the surrounding sentence.
     val result = if (source == AUTO) {
         val (latin, cjk) = distinct.partition { scriptOf(it.text) == "en" }
-        cjk.balloons("ja", separateLanguages = true) + latin.balloons("en")
-    } else distinct.balloons(source)
-    return result.filterNot { isPrivateOrChrome(it.text) }.sortedBy { it.top }.also {
+        cjk.balloons("ja", separateLanguages = true, columnDivider) + latin.balloons("en")
+    } else distinct.balloons(source, columnDivider = columnDivider)
+    return result.map { block ->
+        val text = block.text.trimComicParentheses()
+        if (text == block.text) block else block.copy(text = text)
+    }.filterNot { isPrivateOrChrome(it.text) }.sortedBy { it.top }.also {
         stats?.balloons = it.size
     }
 }
 
-private fun List<ComicBlock>.balloons(source: String, separateLanguages: Boolean = false): List<ComicBlock> {
+private fun List<ComicBlock>.balloons(
+    source: String, separateLanguages: Boolean = false,
+    columnDivider: (ComicBlock, ComicBlock) -> Boolean = { _, _ -> false },
+): List<ComicBlock> {
     // A single CJK character can be a fragment of either writing direction. Try a
     // column first, then pass unpaired square characters back to horizontal rows.
     val (upright, wide) = partition { source != "en" && it.height >= it.width * .8f }
@@ -96,7 +103,7 @@ private fun List<ComicBlock>.balloons(source: String, separateLanguages: Boolean
     }
     val separator = if (source == "en") " " else ""
     val rows = (wide + singles).joinAdjacent(Join.ACROSS_ROW, separator)
-    val balloons = columns.joinAdjacent(Join.COLUMNS, separateLanguages = separateLanguages) +
+    val balloons = columns.joinAdjacent(Join.COLUMNS, separateLanguages = separateLanguages, divider = columnDivider) +
         rows.joinAdjacent(Join.ROWS, separator, separateLanguages)
     return balloons.sortedBy { it.top }.filter { block ->
         val letters = block.text.count { it.matchesSource(source) || it.matchesSource("en") }
@@ -326,11 +333,14 @@ private fun String.keepsNumbersFrom(old: String): Boolean {
     return values(this) == values(old)
 }
 
-private const val NEGATIONS = "不沒没無无勿別别非"
+internal const val NEGATIONS = "不沒没無无勿別别非"
 
 /** Allow Latin spacing fixes and Han spelling corrections without dropping a clause. */
 internal fun ComicBlock.keepsDialogue(old: ComicBlock, language: String): Boolean {
     if (!text.keepsNumbersFrom(old.text)) return false
+    // A second model may mistake just one half of an aside for a kanji.
+    fun String.enclosed() = length >= 2 && first() in "(（" && last() in ")）"
+    if (old.text.enclosed() && !text.enclosed()) return false
     val before = old.text.filter(Char::isLetterOrDigit)
     val after = text.filter(Char::isLetterOrDigit)
     if (language == "en") return after.contains(before, ignoreCase = true)
@@ -432,7 +442,15 @@ private fun Join.adjacent(a: ComicBlock, b: ComicBlock): Boolean {
     val maxOverlap = if (this == Join.ACROSS_ROW && b.text.equals("home", ignoreCase = true)) {
         a.height / 3 + b.height / 3
     } else size / 4
-    if (gap < -maxOverlap || gap > size * (if (fragment) .5f else .8f)) return false
+    // Only relax spacing for aligned Japanese columns, not ruby or horizontal text.
+    val maxGap = when {
+        fragment -> .5f
+        this == Join.COLUMNS && a.isTall && b.isTall &&
+            (scriptOf(a.text) == "ja" || scriptOf(b.text) == "ja") &&
+            kotlin.math.abs(a.top - b.top) <= size -> 1.6f
+        else -> .8f
+    }
+    if (gap < -maxOverlap || gap > size * maxGap) return false
     val overlap = if (down) minOf(a.right, b.right) - maxOf(a.left, b.left)
         else minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
     val length = if (down) minOf(a.width, b.width) else minOf(a.height, b.height)
@@ -452,6 +470,7 @@ private fun ComicBlock.conflictsWith(other: ComicBlock): Boolean {
 
 private fun List<ComicBlock>.joinAdjacent(
     join: Join, separator: String = "", separateLanguages: Boolean = false,
+    divider: (ComicBlock, ComicBlock) -> Boolean = { _, _ -> false },
 ): List<ComicBlock> {
     val ordered = sortedBy {
         when (join) {
@@ -463,7 +482,10 @@ private fun List<ComicBlock>.joinAdjacent(
     val groups = mutableListOf<MutableList<ComicBlock>>()
     for (line in ordered) {
         val group = groups.lastOrNull {
-            join.adjacent(it.last(), line) && (!separateLanguages || it.none { prior -> prior.conflictsWith(line) })
+            join.adjacent(it.last(), line) && (!separateLanguages || it.none { prior -> prior.conflictsWith(line) }) &&
+                (join != Join.COLUMNS || (it.all { prior ->
+                    minOf(prior.bottom, line.bottom) - maxOf(prior.top, line.top) >= .4f * minOf(prior.height, line.height)
+                } && !divider(it.last(), line)))
         }
         if (group == null) groups.add(mutableListOf(line)) else group.add(line)
     }
@@ -473,7 +495,8 @@ private fun List<ComicBlock>.joinAdjacent(
             left = group.minOf { it.left }, top = group.minOf { it.top },
             right = group.maxOf { it.right }, bottom = group.maxOf { it.bottom },
             dark = group.first().dark,
-            hasFurigana = group.any { it.hasFurigana }
+            hasFurigana = group.any { it.hasFurigana },
+            verticalColumns = join == Join.COLUMNS,
         )
     }
 }

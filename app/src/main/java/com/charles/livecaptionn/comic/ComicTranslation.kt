@@ -92,6 +92,9 @@ private val acronyms = setOf("AI", "DNA", "FBI", "CIA", "GPS", "NASA", "TV", "UF
 private val namedLabel = Regex("""(?:[A-Z]\.){2,6}|(?:Mr|Mrs|Ms|Dr|Prof)\.? [A-Z][a-z]+(?: [A-Z][a-z]+)?""")
 private fun String.hasHangul() = any { it in '가'..'힣' || it in '\u1100'..'\u11ff' || it in '\u3130'..'\u318f' }
 
+// Separate Korean display sentences without splitting the request or decimal numbers.
+private val sentenceEnd = Regex("""([。!！?？]+|(?<!\d)\.|\.(?!\d))([”’」』"）)]*)[ \t]*(?=[가-힣A-Za-z0-9“‘「『"（(])""")
+
 private fun unchanged(original: String, result: String): Boolean {
     val source = original.filter { it.isLetterOrDigit() }
     return source.isNotEmpty() && source.equals(result.filter { it.isLetterOrDigit() }, ignoreCase = true)
@@ -180,7 +183,11 @@ internal class ComicTranslation(
             val visible = blocks.mapIndexedNotNull { index, block ->
                 val sequence = parts[index]
                 if (original(sequence) || sequence.any { it !in page }) return@mapIndexedNotNull null
-                block.copy(text = sequence.joinToString(" ") { page.getValue(it) })
+                val text = sequence.joinToString(" ") { page.getValue(it) }.trimComicParentheses()
+                val vertical = block.verticalColumns || block.bottom - block.top > (block.right - block.left) * 1.3f
+                block.copy(text = if (vertical && sequence.first().language == "ja") {
+                    sentenceEnd.replace(text) { it.groupValues[1] + it.groupValues[2] + "\n" }
+                } else text)
             }
             if (visible.size > published) {
                 published = visible.size

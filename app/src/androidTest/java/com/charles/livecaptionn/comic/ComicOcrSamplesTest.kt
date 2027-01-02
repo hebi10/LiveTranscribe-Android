@@ -21,6 +21,33 @@ import org.junit.runner.RunWith
 class ComicOcrSamplesTest {
     private enum class Style { SMALL, INVERTED, FAINT, STYLIZED, COLUMN_OR_EDGE }
 
+    @Test fun threeVerticalColumnsUseOneBalloonUntilAnInkDividerSeparatesThem() = runBlocking {
+        val page = Bitmap.createBitmap(920, 740, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(page)
+            canvas.drawColor(Color.WHITE)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textLocale = Locale.JAPANESE
+                textSize = 74f
+                typeface = Typeface.DEFAULT_BOLD
+                textAlign = Paint.Align.CENTER
+            }
+            listOf("雨だよ！", "急いで！", "走ろう！").forEachIndexed { j, text ->
+                text.forEachIndexed { i, c ->
+                    canvas.drawText(c.toString(), 609f - j * 149f, 274f + i * 81f, paint)
+                }
+            }
+            ComicOcr("auto").use { reader ->
+                fun words(blocks: List<ComicBlock>) = blocks.map { it.text.filter(Char::isLetter) }
+                assertEquals(listOf("雨だよ急いで走ろう"), words(reader.read(page)))
+                canvas.drawRect(380f, 100f, 387f, 620f, paint)
+                val separate = reader.read(page)
+                assertEquals(listOf("雨だよ急いで", "走ろう"), words(separate.comicReadingOrder(true)))
+                assertEquals(listOf("走ろう", "雨だよ急いで"), words(separate.comicReadingOrder(false)))
+            }
+        } finally { page.recycle() }
+    }
+
     @Test fun verticalRubyDoesNotDuplicateOrChangeTheUnderlyingKanji() = runBlocking {
         val page = Bitmap.createBitmap(180, 360, Bitmap.Config.ARGB_8888)
         try {

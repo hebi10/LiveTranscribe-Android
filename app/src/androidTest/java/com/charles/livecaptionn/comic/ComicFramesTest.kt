@@ -35,7 +35,7 @@ import org.junit.runner.RunWith
 class ComicFramesTest {
     @get:Rule val activity = ActivityScenarioRule(MainActivity::class.java)
 
-    @Test fun rapidScrollPublishesOnlyTheFinalPageEvenWhenEarlierRepliesArriveLast() {
+    private fun allowTestOverlay() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         assertEquals("com.hebi.livetranslate.debug", context.packageName)
@@ -44,6 +44,49 @@ class ComicFramesTest {
                 "appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow"
             )).bufferedReader().use { it.readText() }
         }
+    }
+
+    @Test fun stillPageTurnCanReadTheSameSpotUnderThePreviousTranslation() {
+        allowTestOverlay()
+        val input = ImageReader.newInstance(360, 600, PixelFormat.RGBA_8888, 4)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val shown = LinkedBlockingQueue<String>()
+        val redraws = AtomicInteger()
+        lateinit var overlay: ComicOverlay
+        lateinit var frames: ComicFrames
+        fun draw(color: Int) {
+            val canvas = input.surface.lockCanvas(null)
+            try { canvas.drawColor(color) } finally { input.surface.unlockCanvasAndPost(canvas) }
+        }
+        try {
+            activity.scenario.onActivity { screen ->
+                overlay = ComicOverlay(screen)
+                frames = ComicFrames(scope, input, { bitmap ->
+                    val shade = Color.red(bitmap.getPixel(180, 300))
+                    val word = if (shade > 220) "First" else "Next"
+                    listOf(ComicBlock(word, 75, 250, 285, 350, dark = shade < 100))
+                }, ComicTranslation("en") { _, words -> words.map { "번역 $it" } }, overlay, {}, { shown.offer(it) },
+                    onDialogue = { lines -> lines.firstOrNull()?.let { shown.offer(it.text) } },
+                    redrawPage = {
+                        redraws.incrementAndGet()
+                        draw(Color.BLACK)
+                    })
+                frames.setVisible(true)
+            }
+            draw(Color.WHITE)
+            assertEquals("번역 First", shown.poll(5, TimeUnit.SECONDS))
+            draw(Color.BLACK)
+            assertEquals("번역 Next", shown.poll(5, TimeUnit.SECONDS))
+            assertEquals(1, redraws.get())
+        } finally {
+            activity.scenario.onActivity { frames.close(); overlay.close() }
+            scope.cancel()
+            input.close()
+        }
+    }
+
+    @Test fun rapidScrollPublishesOnlyTheFinalPageEvenWhenEarlierRepliesArriveLast() {
+        allowTestOverlay()
         val runs = InstrumentationRegistry.getArguments().getString("comicScrollRuns")?.toInt() ?: 1
         require(runs in 1..10)
         repeat(runs) {

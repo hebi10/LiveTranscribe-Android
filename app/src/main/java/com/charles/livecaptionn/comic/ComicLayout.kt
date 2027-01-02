@@ -3,6 +3,13 @@ package com.charles.livecaptionn.comic
 import kotlin.math.ceil
 import kotlin.math.sqrt
 
+/** Avoid resampling glyph edges when a tall phone fits the existing capture pixel budget. */
+internal fun comicCaptureScale(width: Int, height: Int): Float {
+    val short = minOf(width, height)
+    if (short <= 1200 && width.toLong() * height <= 1200L * 2240) return 1f
+    return minOf(2240f / maxOf(width, height), 1200f / short)
+}
+
 /** Pixel bounds with exclusive right and bottom edges, in either capture or display coordinates. */
 internal data class ComicBox(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     val width get() = right - left

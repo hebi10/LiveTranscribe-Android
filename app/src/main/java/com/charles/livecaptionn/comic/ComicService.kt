@@ -45,7 +45,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -293,6 +295,27 @@ internal class ComicService : Service() {
         }
     }
 
+    // A freshly turned static page may emit only one frame, while the previous
+    // translation was still visible. Ask the existing display for one clean frame
+    // after hiding it. Never unmask the old capture or request new consent.
+    private fun redrawPage() {
+        if (ending || retryCapture || !visible || time?.reading != true) return
+        val display = virtual ?: return
+        scope.launch {
+            try {
+                display.surface = null
+                delay(45)
+                if (!ending && !retryCapture && visible && time?.reading == true && virtual === display) {
+                    display.surface = reader?.surface
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: RuntimeException) {
+                if (!ending) end("화면을 읽지 못했습니다. 만화 앱을 다시 선택해 주세요.")
+            }
+        }
+    }
+
     // Reuse the consented display. Never request a second projection or reuse its token.
     private fun retry(region: ComicBox? = null) {
         if (ending || retryCapture || time?.reading != true || !visible) return
@@ -383,7 +406,7 @@ internal class ComicService : Service() {
         time = ComicReadingTime(SystemClock.elapsedRealtime(), session.duration, metered = account != null)
         screenSize(screen)
         // Cap capture bandwidth on high-resolution phones without cropping the display.
-        val scale = minOf(1f, 2240f / maxOf(screen.x, screen.y), 1200f / minOf(screen.x, screen.y))
+        val scale = comicCaptureScale(screen.x, screen.y)
         val w = (screen.x * scale).roundToInt()
         val h = (screen.y * scale).roundToInt()
         val input = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4)
@@ -420,6 +443,7 @@ internal class ComicService : Service() {
             readDetailed = recognizer::readDetailed,
             readRegion = recognizer::readRegion,
             readSupplement = recognizer::readSupplement,
+            redrawPage = ::redrawPage,
             book = session.book,
             onPageFailed = { pageFailed(true) },
             onPageChanged = { time?.changed(SystemClock.elapsedRealtime()) },
